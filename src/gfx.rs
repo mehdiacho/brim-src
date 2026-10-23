@@ -1,0 +1,224 @@
+//! D3D11 device → DXGI composition swap chain → DirectComposition visual, with Direct2D and
+//! DirectWrite drawing into the back buffer.
+//!
+//! Baseline choices match Nusa: default adapter (HARDWARE, then WARP), BGRA support, flip-sequential
+//! two-buffer swap chain with premultiplied alpha and a frame-latency waitable object (default
+//! latency 1) that each frame waits on before drawing. Like Nusa, every frame re-wraps the back
+//! buffer as a D2D target and releases it before presenting.
+
+use std::mem::ManuallyDrop;
+
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, HWND};
+use windows::Win32::Graphics::Direct2D::Common::*;
+use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::Direct3D::*;
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::DirectComposition::*;
+use windows::Win32::Graphics::DirectWrite::*;
+use windows::Win32::Graphics::Dxgi::Common::*;
+use windows::Win32::Graphics::Dxgi::*;
+use windows::Win32::System::Threading::WaitForSingleObjectEx;
+use windows::core::{Interface, Result, w};
+
+pub struct Gfx {
+    _d3d: ID3D11Device,
+    pub dc: ID2D1DeviceContext,
+    pub dwrite: IDWriteFactory,
+    swap: IDXGISwapChain1,
+    latency: HANDLE,
+    _dcomp: IDCompositionDevice,
+    _target: IDCompositionTarget,
+    _visual: IDCompositionVisual,
+    pub width: u32,
+    pub height: u32,
+    pub scale: f32,
+    pub fonts: Fonts,
+}
+
+const SWAP_FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+
+pub struct Fonts {
+    pub title: IDWriteTextFormat,
+    pub body: IDWriteTextFormat,
+    pub small: IDWriteTextFormat,
+    pub clock: IDWriteTextFormat,
+    pub icon: IDWriteTextFormat,
+    pub icon_large: IDWriteTextFormat,
+    pub osd: IDWriteTextFormat,
+}
+
+fn create_device() -> Result<ID3D11Device> {
+    let mut last = None;
+    for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
+        let mut device = None;
+        let hr = unsafe {
+            D3D11CreateDevice(
+                None,
+                driver,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                None,
+            )
+        };
+        match hr {
+            Ok(()) => return Ok(device.unwrap()),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap())
+}
+
+fn text_format(
+    dwrite: &IDWriteFactory,
+    family: &windows::core::PCWSTR,
+    weight: DWRITE_FONT_WEIGHT,
+    size: f32,
+) -> Result<IDWriteTextFormat> {
+    unsafe {
+        let f = dwrite.CreateTextFormat(*family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en-us"))?;
+        f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+        f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+        Ok(f)
+    }
+}
+
+impl Fonts {
+    fn new(dwrite: &IDWriteFactory) -> Result<Self> {
+        let ui = w!("Segoe UI Variable Text");
+        let display = w!("Segoe UI Variable Display");
+        let icons = w!("Segoe Fluent Icons");
+        let fonts = Self {
+            title: text_format(dwrite, &display, DWRITE_FONT_WEIGHT_SEMI_BOLD, 15.0)?,
+            body: text_format(dwrite, &ui, DWRITE_FONT_WEIGHT_NORMAL, 12.5)?,
+            small: text_format(dwrite, &ui, DWRITE_FONT_WEIGHT_NORMAL, 10.5)?,
+            clock: text_format(dwrite, &display, DWRITE_FONT_WEIGHT_SEMI_BOLD, 34.0)?,
+            icon: text_format(dwrite, &icons, DWRITE_FONT_WEIGHT_NORMAL, 14.0)?,
+            icon_large: text_format(dwrite, &icons, DWRITE_FONT_WEIGHT_NORMAL, 20.0)?,
+            osd: text_format(dwrite, &ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.5)?,
+        };
+        for f in [&fonts.icon, &fonts.icon_large] {
+            unsafe { f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)? };
+        }
+        Ok(fonts)
+    }
+}
+
+impl Gfx {
+    pub fn new(hwnd: HWND, width: u32, height: u32, scale: f32) -> Result<Self> {
+        unsafe {
+            let d3d = create_device()?;
+            let dxgi: IDXGIDevice = d3d.cast()?;
+            let factory: IDXGIFactory2 = dxgi.GetAdapter()?.GetParent()?;
+
+            let desc = DXGI_SWAP_CHAIN_DESC1 {
+                Width: width,
+                Height: height,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                BufferUsage: DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                BufferCount: 2,
+                SwapEffect: DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+                AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
+                Flags: SWAP_FLAGS.0 as u32,
+                ..Default::default()
+            };
+            let swap = factory.CreateSwapChainForComposition(&d3d, &desc, None)?;
+            let latency = swap.cast::<IDXGISwapChain2>()?.GetFrameLatencyWaitableObject();
+
+            let d2d: ID2D1Factory1 = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let dc = d2d.CreateDevice(&dxgi)?.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+
+            let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
+            let target = dcomp.CreateTargetForHwnd(hwnd, true)?;
+            let visual = dcomp.CreateVisual()?;
+            visual.SetContent(&swap)?;
+            target.SetRoot(&visual)?;
+            dcomp.Commit()?;
+
+            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let fonts = Fonts::new(&dwrite)?;
+
+            let gfx = Self { _d3d: d3d, dc, dwrite, swap, latency, _dcomp: dcomp, _target: target, _visual: visual, width, height, scale, fonts };
+            Ok(gfx)
+        }
+    }
+
+    /// Wait for the swap chain (at most 100 ms), bind the current back buffer and begin drawing.
+    pub fn begin_frame(&self) -> Result<()> {
+        unsafe {
+            WaitForSingleObjectEx(self.latency, 100, true);
+        }
+        self.bind_target()?;
+        unsafe { self.dc.BeginDraw() };
+        Ok(())
+    }
+
+    fn bind_target(&self) -> Result<()> {
+        unsafe {
+            let surface: IDXGISurface = self.swap.GetBuffer(0)?;
+            let dpi = 96.0 * self.scale;
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: dpi,
+                dpiY: dpi,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+                colorContext: ManuallyDrop::new(None),
+            };
+            let bmp = self.dc.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
+            self.dc.SetTarget(&bmp);
+            self.dc.SetDpi(dpi, dpi);
+        }
+        Ok(())
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32, scale: f32) -> Result<()> {
+        if (width, height, scale) == (self.width, self.height, self.scale) {
+            return Ok(());
+        }
+        unsafe {
+            self.dc.SetTarget(None);
+            self.swap.ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, SWAP_FLAGS)?;
+        }
+        self.width = width;
+        self.height = height;
+        self.scale = scale;
+        Ok(())
+    }
+
+    /// End the D2D frame, unbind the back buffer and present after `interval` vblanks. An error
+    /// means the device was lost.
+    pub fn end_frame(&self, interval: u32) -> Result<()> {
+        unsafe {
+            let ended = self.dc.EndDraw(None, None);
+            self.dc.SetTarget(None);
+            ended?;
+            self.swap.Present(interval, DXGI_PRESENT(0)).ok()?;
+        }
+        Ok(())
+    }
+
+    /// Upload premultiplied BGRA pixels as a drawable bitmap.
+    pub fn bitmap(&self, pixels: &[u8], w: u32, h: u32) -> Result<ID2D1Bitmap1> {
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+            colorContext: ManuallyDrop::new(None),
+        };
+        unsafe { self.dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(pixels.as_ptr() as _), w * 4, &props) }
+    }
+}
+
+impl Drop for Gfx {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.latency);
+        }
+    }
+}
