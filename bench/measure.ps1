@@ -1,5 +1,5 @@
 # Sample a process's steady-state cost: CPU over a window, per-thread CPU, memory, threads, GPU.
-# Usage: pwsh bench/measure.ps1 -Name notch [-Seconds 15] [-Warmup 6]
+# Usage: pwsh bench/measure.ps1 -Name brim [-Seconds 15] [-Warmup 6]
 param(
     [Parameter(Mandatory)] [string] $Name,
     [int] $Seconds = 15,

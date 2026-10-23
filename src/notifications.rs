@@ -77,7 +77,9 @@ fn poll(seen: &mut Option<HashSet<u32>>, asked: &mut bool) -> Result<()> {
         now.insert(id);
         if seen.as_ref().is_some_and(|s| !s.contains(&id)) {
             if let Ok(t) = toast(&n) {
-                fresh.push(t);
+                if !t.app.to_ascii_lowercase().starts_with("brim") {
+                    fresh.push(t);
+                }
             }
         }
     }

@@ -31,6 +31,7 @@ use crate::notifications::{self, Toast};
 use crate::power::{self, Alert, Battery};
 use crate::settings::Settings;
 use crate::spring::{Spring, preset, substeps};
+use crate::update::{self, Status};
 use crate::util::{self, from_wide, log, rgba};
 use crate::{audio, bluetooth, hooks, tray};
 
@@ -44,6 +45,7 @@ pub const WM_FULLSCREEN: u32 = WM_APP + 8;
 pub const WM_CAPS: u32 = WM_APP + 10;
 pub const WM_LAYOUT: u32 = WM_APP + 11;
 pub const WM_ART: u32 = WM_APP + 12;
+pub const WM_UPDATE: u32 = WM_APP + 13;
 pub const WM_TRAY: u32 = WM_APP + 20;
 
 // Lives in Win32_UI_Controls, which is otherwise unneeded.
@@ -80,6 +82,8 @@ const TOAST_MS: u32 = 4000;
 /// Network changes arrive in bursts; wait this long after the last one before reading status.
 const NETWORK_SETTLE_MS: u32 = 1000;
 const AUTO_COLLAPSE_MS: u32 = 10_000;
+/// With automatic installs on, a ready update waits for this much input idle time.
+const AUTO_INSTALL_IDLE_MS: u32 = 120_000;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Osd {
@@ -91,6 +95,7 @@ pub enum Osd {
     Network,
     Bluetooth,
     Toast,
+    Update,
 }
 
 impl Osd {
@@ -114,7 +119,7 @@ pub struct App {
     pub settings: Settings,
     pub start: Instant,
     last_frame: Instant,
-    /// (frames, window start) for the `NOTCH_LOG` frame-rate line.
+    /// (frames, window start) for the `BRIM_LOG` frame-rate line.
     fps: (u32, Instant),
 
     pub w: Spring,
@@ -151,6 +156,11 @@ pub struct App {
     pub clock: (String, String),
 
     media_tx: Sender<Cmd>,
+    update_tx: Sender<update::Req>,
+    /// Version already announced by a tray balloon, so each release is announced once.
+    announced: String,
+    /// Set when this run is the first after an update, for a notice once the intro finishes.
+    updated: bool,
     dirty: bool,
     hidden: bool,
     region: (i32, i32, i32, i32),
@@ -225,7 +235,7 @@ impl App {
                 lpfnWndProc: Some(wndproc),
                 hInstance: hinstance,
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
-                lpszClassName: w!("NotchWindow"),
+                lpszClassName: w!("BrimWindow"),
                 ..Default::default()
             };
             RegisterClassExW(&class);
@@ -233,8 +243,8 @@ impl App {
             let (x, y, pw, ph, scale) = placement();
             let hwnd = CreateWindowExW(
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE,
-                w!("NotchWindow"),
-                w!("Notch"),
+                w!("BrimWindow"),
+                w!("Brim"),
                 WS_POPUP,
                 x,
                 y,
@@ -249,7 +259,15 @@ impl App {
 
             let gfx = Gfx::new(hwnd, pw as u32, ph as u32, scale)?;
             let brush = gfx.dc.CreateSolidColorBrush(&rgba(0, 0, 0, 1.0), None)?;
-            let settings = Settings::load();
+            let mut settings = Settings::load();
+            let current = env!("CARGO_PKG_VERSION");
+            let updated = !settings.version.is_empty() && settings.version != current;
+            if settings.version != current {
+                settings.version = current.to_string();
+                settings.save();
+            }
+            update::AUTO_DOWNLOAD.store(settings.auto_download, std::sync::atomic::Ordering::Relaxed);
+            let update_tx = update::spawn();
             let media_tx = media::spawn();
             hooks::spawn_keyboard();
             hooks::install_win_events();
@@ -302,6 +320,9 @@ impl App {
                 marquee: false,
                 clock: clock_strings(),
                 media_tx,
+                update_tx,
+                announced: String::new(),
+                updated,
                 dirty: true,
                 hidden: false,
                 region: (0, 0, 0, 0),
@@ -438,7 +459,7 @@ impl App {
         self.osd_text = text.into();
         self.osd_detail = detail.into();
         let ms = match kind {
-            Osd::Toast => TOAST_MS,
+            Osd::Toast | Osd::Update => TOAST_MS,
             Osd::Battery | Osd::Network | Osd::Bluetooth => STATUS_MS,
             _ => OSD_MS,
         };
@@ -504,6 +525,61 @@ impl App {
         self.show_osd(Osd::Toast, "\u{EA8F}", app, "");
     }
 
+    fn on_update(&mut self, code: usize) {
+        let current = format!("v{}", env!("CARGO_PKG_VERSION"));
+        match (code, update::status()) {
+            (update::READY, Status::Ready(r, _)) => {
+                let v = format!("v{}", r.version);
+                self.show_osd(Osd::Update, "\u{E896}", "Update ready", v.clone());
+                if self.announced != r.version {
+                    self.announced = r.version.clone();
+                    let how = if self.settings.auto_install {
+                        "It will install by itself when you're away, or click here to install it now."
+                    } else {
+                        "Click here, or choose Install update from the Brim tray menu."
+                    };
+                    tray::balloon(self.hwnd, &format!("Brim {v} is ready to install"), how);
+                }
+            }
+            (update::AVAILABLE, Status::Available(r)) => {
+                let v = format!("v{}", r.version);
+                self.show_osd(Osd::Update, "\u{E896}", "Update available", v.clone());
+                if self.announced != r.version {
+                    self.announced = r.version.clone();
+                    tray::balloon(self.hwnd, &format!("Brim {v} is available"), "Click here to download and install it.");
+                }
+            }
+            (update::UP_TO_DATE, _) => self.show_osd(Osd::Update, "\u{E930}", "Brim is up to date", current),
+            (update::FAILED, _) => self.show_osd(Osd::Update, "\u{E783}", "Couldn't reach the update server", ""),
+            _ => {}
+        }
+    }
+
+    /// Install the downloaded update, or start downloading one that was only found.
+    fn install_update(&mut self) {
+        match update::status() {
+            Status::Ready(r, path) => match update::install(&path) {
+                Ok(()) => {
+                    log(format!("update: installing {}", r.version));
+                    if !util::packaged() {
+                        unsafe {
+                            let _ = DestroyWindow(self.hwnd);
+                        }
+                    }
+                }
+                Err(e) => {
+                    log(format!("update: install failed: {e}"));
+                    self.show_osd(Osd::Update, "\u{E783}", "Couldn't install the update", "");
+                    update::open(update::PAGE);
+                }
+            },
+            Status::Available(_) => {
+                let _ = self.update_tx.send(update::Req::Download);
+            }
+            _ => {}
+        }
+    }
+
     fn on_timer(&mut self, id: usize) {
         let hwnd = Some(self.hwnd);
         match id {
@@ -518,6 +594,13 @@ impl App {
                     self.hover = false;
                     self.retarget();
                 }
+                if self.settings.auto_install
+                    && !self.hover
+                    && idle > AUTO_INSTALL_IDLE_MS
+                    && matches!(update::status(), Status::Ready(..))
+                {
+                    self.install_update();
+                }
             }
             T_TRIM => unsafe {
                 let _ = KillTimer(hwnd, T_TRIM);
@@ -529,6 +612,9 @@ impl App {
                 }
                 self.intro.set(1.0);
                 self.retarget();
+                if std::mem::take(&mut self.updated) {
+                    self.show_osd(Osd::Update, "\u{E930}", "Updated to", format!("v{}", env!("CARGO_PKG_VERSION")));
+                }
             }
             T_VOLUME => {
                 unsafe {
@@ -687,6 +773,10 @@ impl App {
     }
 
     fn click(&mut self, x: f32, y: f32) {
+        if self.osd == Some(Osd::Update) {
+            self.install_update();
+            return;
+        }
         let cmd = match self.button_at(x, y) {
             Some(Button::Prev) => Cmd::Prev,
             Some(Button::PlayPause) => Cmd::PlayPause,
@@ -714,6 +804,19 @@ impl App {
                 self.settings.minimal = !self.settings.minimal;
                 self.settings.save();
                 self.retarget();
+            }
+            tray::ID_CHECK => {
+                let _ = self.update_tx.send(update::Req::Check);
+            }
+            tray::ID_INSTALL | tray::ID_DOWNLOAD => self.install_update(),
+            tray::ID_AUTO_DOWNLOAD => {
+                self.settings.auto_download = !self.settings.auto_download;
+                self.settings.save();
+                update::AUTO_DOWNLOAD.store(self.settings.auto_download, std::sync::atomic::Ordering::Relaxed);
+            }
+            tray::ID_AUTO_INSTALL => {
+                self.settings.auto_install = !self.settings.auto_install;
+                self.settings.save();
             }
             _ => {}
         }
@@ -806,7 +909,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_TRAY => {
             let ev = (lp.0 & 0xFFFF) as u32;
-            if ev == WM_RBUTTONUP || ev == WM_LBUTTONUP {
+            if ev == tray::NIN_BALLOONUSERCLICK {
+                with_app(|a| a.install_update());
+            } else if ev == WM_RBUTTONUP || ev == WM_LBUTTONUP {
                 // The menu runs a modal loop that dispatches back into this wndproc, so it must be
                 // shown without holding the app borrow.
                 let state = with_app(|a| {
@@ -814,7 +919,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     a.settings.clone()
                 });
                 if let Some(settings) = state {
-                    let cmd = tray::menu(hwnd, &settings, tray::autostart_enabled());
+                    let cmd = tray::menu(hwnd, &settings, tray::autostart_enabled(), &update::status());
                     unsafe {
                         let _ = KillTimer(Some(hwnd), T_MENU);
                     }
@@ -898,6 +1003,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_NOTIFICATION => {
                 a.on_notification();
+                true
+            }
+            WM_UPDATE => {
+                a.on_update(wp.0);
                 true
             }
             WM_LAYOUT => {

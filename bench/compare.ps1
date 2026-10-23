@@ -7,7 +7,7 @@ param(
     [int] $Warmup = 6,
     [hashtable] $Targets = [ordered]@{
         nusa  = "$env:LOCALAPPDATA\Programs\Nusa\nusa.exe"
-        notch = "$PSScriptRoot\..\target\release\notch.exe"
+        brim  = "$PSScriptRoot\..\target\release\brim.exe"
     }
 )
 

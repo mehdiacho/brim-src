@@ -56,12 +56,12 @@ pub fn contains(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
-/// `%LOCALAPPDATA%\Notch`, created on first use.
+/// `%LOCALAPPDATA%\Brim`, created on first use.
 pub fn data_dir() -> PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
         let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        let dir = base.join("Notch");
+        let dir = base.join("Brim");
         let _ = std::fs::create_dir_all(&dir);
         dir
     })
@@ -70,15 +70,15 @@ pub fn data_dir() -> PathBuf {
 
 fn log_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("NOTCH_LOG").is_some())
+    *ON.get_or_init(|| std::env::var_os("BRIM_LOG").is_some())
 }
 
-/// Append a line to `%LOCALAPPDATA%\Notch\notch.log` when `NOTCH_LOG` is set.
+/// Append a line to `%LOCALAPPDATA%\Brim\brim.log` when `BRIM_LOG` is set.
 pub fn log(msg: impl AsRef<str>) {
     if !log_enabled() {
         return;
     }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(data_dir().join("notch.log")) {
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(data_dir().join("brim.log")) {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
         // One write per line, so lines from different threads don't interleave.
         let line = format!("{}.{:03} {}\n", t.as_secs(), t.subsec_millis(), msg.as_ref());
@@ -89,6 +89,17 @@ pub fn log(msg: impl AsRef<str>) {
 /// Log the calling thread's id under a name, so benchmark per-thread CPU can be attributed.
 pub fn log_thread(name: &str) {
     log(format!("thread {name} tid={}", unsafe { windows::Win32::System::Threading::GetCurrentThreadId() }));
+}
+
+/// True when running from the MSIX package (it has package identity).
+pub fn packaged() -> bool {
+    use windows::Win32::Foundation::APPMODEL_ERROR_NO_PACKAGE;
+    use windows::Win32::Storage::Packaging::Appx::GetCurrentPackageFullName;
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        let mut len = 0u32;
+        unsafe { GetCurrentPackageFullName(&mut len, None) != APPMODEL_ERROR_NO_PACKAGE }
+    })
 }
 
 /// Format seconds as m:ss.

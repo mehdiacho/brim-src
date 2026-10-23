@@ -14,21 +14,35 @@ mod power;
 mod settings;
 mod spring;
 mod tray;
+mod update;
 mod util;
 
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::core::w;
 
 fn main() {
+    // Started by the updater: the old process may still be on its way out, so give it a moment.
+    let tries = if std::env::args().any(|a| a == "--updated") { 50 } else { 1 };
     unsafe {
-        // Held for the life of the process; a second instance exits immediately.
-        let _instance = CreateMutexW(None, true, w!("Local\\WindowsNotch.SingleInstance"));
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            return;
+        // Held for the life of the process; a second instance exits.
+        let mut instance = None;
+        for i in 0..tries {
+            let h = CreateMutexW(None, true, w!("Local\\Brim.SingleInstance"));
+            if GetLastError() != ERROR_ALREADY_EXISTS {
+                instance = h.ok();
+                break;
+            }
+            if let Ok(h) = h {
+                let _ = CloseHandle(h);
+            }
+            if i + 1 < tries {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+            }
         }
+        let Some(_instance) = instance else { return };
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }

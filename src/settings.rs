@@ -1,11 +1,23 @@
-//! `key=value` settings in `%LOCALAPPDATA%\Notch\settings.txt`.
+//! `key=value` settings in `%LOCALAPPDATA%\Brim\settings.txt`.
 
 use crate::util::data_dir;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Settings {
     pub minimal: bool,
     pub mascot: bool,
+    /// Fetch new releases in the background as soon as they are found (on unless turned off).
+    pub auto_download: bool,
+    /// Install a downloaded release by itself once the PC has been idle for a while.
+    pub auto_install: bool,
+    /// Version that last ran, to announce an update after it lands.
+    pub version: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new() }
+    }
 }
 
 impl Settings {
@@ -16,10 +28,14 @@ impl Settings {
         };
         for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
-            let on = v.trim() == "1";
-            match k.trim() {
+            let (k, v) = (k.trim(), v.trim());
+            let on = v == "1";
+            match k {
                 "minimal" => s.minimal = on,
                 "mascot" => s.mascot = on,
+                "auto_download" => s.auto_download = on,
+                "auto_install" => s.auto_install = on,
+                "version" => s.version = v.to_string(),
                 _ => {}
             }
         }
@@ -27,7 +43,10 @@ impl Settings {
     }
 
     pub fn save(&self) {
-        let text = format!("minimal={}\nmascot={}\n", self.minimal as u8, self.mascot as u8);
+        let text = format!(
+            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\n",
+            self.minimal as u8, self.mascot as u8, self.auto_download as u8, self.auto_install as u8, self.version
+        );
         let _ = std::fs::write(data_dir().join("settings.txt"), text);
     }
 }
