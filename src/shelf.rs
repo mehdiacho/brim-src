@@ -9,6 +9,7 @@ use std::ffi::{OsString, c_void};
 use std::io::Write;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
@@ -27,8 +28,9 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Com::StructuredStorage::{IStorage, StgCreateDocfile};
 use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, DVASPECT_CONTENT, FORMATETC, IDataObject, IStream,
-    STGC_DEFAULT, STGM_CREATE, STGM_READWRITE, STGM_SHARE_EXCLUSIVE, STREAM_SEEK_SET, TYMED, TYMED_HGLOBAL, TYMED_ISTORAGE, TYMED_ISTREAM,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance, CoInitializeEx, DVASPECT_CONTENT, FORMATETC,
+    IDataObject, IStream, STGC_DEFAULT, STGM_CREATE, STGM_READWRITE, STGM_SHARE_EXCLUSIVE, STREAM_SEEK_SET, TYMED, TYMED_HGLOBAL,
+    TYMED_ISTORAGE, TYMED_ISTREAM,
 };
 use windows::Win32::System::DataExchange::RegisterClipboardFormatW;
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
@@ -71,7 +73,7 @@ const THUMB: f32 = 44.0;
 const VISIBLE: usize = 6;
 const PITCH: f32 = TILE_W + (CR - CL - VISIBLE as f32 * TILE_W) / (VISIBLE as f32 - 1.0);
 const TILE_Y: f32 = 58.0;
-const THUMB_Y: f32 = 62.0;
+const THUMB_Y: f32 = 63.0;
 /// The tile strip, clipped while it scrolls.
 const STRIP: D2D_RECT_F = D2D_RECT_F { left: CL, top: 52.0, right: CR, bottom: 142.0 };
 /// Seconds the strip takes to glide to a new scroll position.
@@ -289,8 +291,12 @@ pub fn register(hwnd: HWND) {
     }
 }
 
+/// Set while `drag_out` runs, so the notch doesn't offer to take back what's being dragged off it.
+static OUTGOING: AtomicBool = AtomicBool::new(false);
+
 /// Run a shell drag of `path` out of the notch (modal; called without the app borrowed).
 pub fn drag_out(hwnd: HWND, path: &Path) {
+    OUTGOING.store(true, Ordering::Relaxed);
     let run = || -> Result<()> {
         unsafe {
             let item: IShellItem = SHCreateItemFromParsingName(&HSTRING::from(path), None)?;
@@ -299,7 +305,9 @@ pub fn drag_out(hwnd: HWND, path: &Path) {
         }
         Ok(())
     };
-    if let Err(e) = run() {
+    let done = run();
+    OUTGOING.store(false, Ordering::Relaxed);
+    if let Err(e) = done {
         log(format!("shelf: drag out: {e}"));
     }
 }
@@ -414,7 +422,8 @@ fn point(pt: &POINTL) -> POINT {
 // only queue and post.
 impl IDropTarget_Impl for DropTarget_Impl {
     fn DragEnter(&self, data: Ref<IDataObject>, _keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
-        let offer = data.as_ref().and_then(|d| offers(d).first().copied());
+        let own = OUTGOING.load(Ordering::Relaxed);
+        let offer = data.as_ref().filter(|_| !own).and_then(|d| offers(d).first().copied());
         self.offer.set(offer);
         let e = unsafe { answer(effect, offer) };
         if let (Some(h), Some(d)) = (&self.helper, data.as_ref()) {
@@ -528,9 +537,27 @@ unsafe fn hdrop_paths(data: &IDataObject) -> Vec<PathBuf> {
 /// since whoever put them there (an archive tool extracting for the drag, say) deletes them once
 /// the drop is over.
 unsafe fn read_files(data: &IDataObject) -> Vec<PathBuf> {
+    // %TEMP% is often a short 8.3 path while dropped paths are long ones, so check both forms.
     let temp = std::env::temp_dir();
+    let temps = [std::fs::canonicalize(&temp).map(|p| plain(&p)).ok(), Some(temp)];
+    let ours = shelf_dir();
     let paths = unsafe { hdrop_paths(data) };
-    paths.into_iter().map(|p| if is_inside(&p, &temp) { keep_copy(&p).unwrap_or(p) } else { p }).collect()
+    paths
+        .into_iter()
+        .map(|p| {
+            let fleeting = temps.iter().flatten().any(|t| is_inside(&p, t)) && !is_inside(&p, &ours);
+            if fleeting { keep_copy(&p).unwrap_or(p) } else { p }
+        })
+        .collect()
+}
+
+/// `path` without the `\\?\` prefix `canonicalize` puts on drive paths.
+fn plain(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => path.to_path_buf(),
+    }
 }
 
 fn keep_copy(src: &Path) -> Option<PathBuf> {
@@ -538,9 +565,10 @@ fn keep_copy(src: &Path) -> Option<PathBuf> {
     std::fs::create_dir_all(&dir).ok()?;
     let name = sanitize(&src.file_name()?.to_string_lossy());
     let dst = unique(&dir, &name, src.is_dir(), |p| p.exists());
+    // A link is skipped by `copy_tree`, leaving nothing to keep.
     match copy_tree(src, &dst) {
-        Ok(()) => Some(dst),
-        Err(_) => {
+        Ok(()) if dst.exists() => Some(dst),
+        _ => {
             remove_path(&dst);
             None
         }
@@ -780,11 +808,13 @@ fn discard(paths: &[PathBuf]) {
     }
 }
 
-/// A safe single file name: no separators or characters Windows forbids, no trailing dots or
-/// spaces, no reserved device name, and at most `MAX_NAME` characters (keeping the extension).
+/// A safe single file name: no separators, characters Windows forbids or direction overrides (which
+/// let "photo<U+202E>gpj.exe" pass for a picture), no trailing dots or spaces, no reserved device
+/// name, and at most `MAX_NAME` characters (keeping the extension).
 fn sanitize(name: &str) -> String {
     const BAD: [char; 9] = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
-    let clean: String = name.chars().map(|c| if c.is_control() || BAD.contains(&c) { '_' } else { c }).collect();
+    let bidi = |c: char| matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
+    let clean: String = name.chars().filter(|&c| !bidi(c)).map(|c| if c.is_control() || BAD.contains(&c) { '_' } else { c }).collect();
     let mut s = clean.trim_start().trim_end_matches([' ', '.']).to_string();
     if s.chars().count() > MAX_NAME {
         let ext = s.rfind('.').map(|i| s[i..].to_string()).filter(|e| e.chars().count() <= 16).unwrap_or_default();
@@ -996,14 +1026,15 @@ impl App {
         let n = s.items.len();
 
         if self.drag_over {
-            self.text("Let go to add it to the shelf", &fonts.label, rect(CL, 37.0, 300.0, 20.0), ACCENT);
+            self.text("Let go to add it to the shelf", &fonts.label, rect(CL, 36.0, 300.0, 18.0), ACCENT);
         } else {
             let count = if n == 1 { "1 item".to_string() } else { format!("{n} items") };
             let cw = self.width(&count, &fonts.label);
-            self.text(&count, &fonts.label, rect(CL, 37.0, cw + 2.0, 20.0), WHITE);
-            self.text("Click to open, drag out to use", &fonts.small, rect(CL + cw + 8.0, 37.0, 220.0, 20.0), GREY);
+            self.text(&count, &fonts.label, rect(CL, 36.0, cw + 2.0, 18.0), WHITE);
+            self.text("Click to open, drag out to use", &fonts.small, rect(CL + cw + 8.0, 36.0, 220.0, 18.0), GREY);
             let (label, style) = if s.confirming() { ("Sure?", Style::Tint(RED)) } else { ("Clear", Style::Plain) };
-            let chip = rect(CR - 66.0, 37.0, 66.0, 20.0);
+            // Ends above the last tile's remove badge (top at y 54.5).
+            let chip = rect(CR - 66.0, 36.0, 66.0, 18.0);
             self.pill_button(Hit::Shelf(ShelfHit::Clear), chip, Some(Icon::Glyph("\u{E74D}")), label, style);
         }
 
@@ -1193,9 +1224,17 @@ impl App {
             self.shelf.changed();
             return;
         }
-        let done = unsafe { ShellExecuteW(Some(self.hwnd), w!("open"), &HSTRING::from(path.as_path()), None, None, SW_SHOWNORMAL) };
-        if done.0 as usize <= 32 {
-            log(format!("shelf: couldn't open {} ({})", path.display(), done.0 as usize));
+        // On its own thread: a slow handler or an error box would otherwise run a modal loop while
+        // the app is borrowed, freezing the notch and losing its messages.
+        let spawned = std::thread::Builder::new().name("shelf open".into()).spawn(move || unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            let done = ShellExecuteW(None, w!("open"), &HSTRING::from(path.as_path()), None, None, SW_SHOWNORMAL);
+            if done.0 as usize <= 32 {
+                log(format!("shelf: couldn't open {} ({})", path.display(), done.0 as usize));
+            }
+        });
+        if let Err(e) = spawned {
+            log(format!("shelf: open thread: {e}"));
         }
     }
 
@@ -1287,6 +1326,7 @@ mod tests {
         assert_eq!(sanitize("LPT1"), "_LPT1");
         assert_eq!(sanitize("COM0.log"), "COM0.log");
         assert_eq!(sanitize("console.txt"), "console.txt");
+        assert_eq!(sanitize("photo\u{202E}gpj.exe"), "photogpj.exe");
         let long = format!("{}.jpeg", "x".repeat(300));
         let cut = sanitize(&long);
         assert_eq!(cut.chars().count(), MAX_NAME);
@@ -1408,6 +1448,14 @@ mod tests {
         let mut opaque = vec![10, 20, 30, 0, 40, 50, 60, 0];
         premultiply(&mut opaque);
         assert_eq!(opaque, [10, 20, 30, 255, 40, 50, 60, 255]);
+    }
+
+    #[test]
+    fn verbatim_prefix_is_dropped_from_drive_paths() {
+        assert_eq!(plain(Path::new(r"\\?\C:\Users\me\Temp")), Path::new(r"C:\Users\me\Temp"));
+        assert_eq!(plain(Path::new(r"\\?\UNC\server\share")), Path::new(r"\\?\UNC\server\share"));
+        assert_eq!(plain(Path::new(r"C:\x")), Path::new(r"C:\x"));
+        assert!(is_inside(Path::new(r"C:\Users\me\Temp\7z1\a.txt"), &plain(Path::new(r"\\?\C:\Users\me\Temp"))));
     }
 
     #[test]
