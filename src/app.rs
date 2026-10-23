@@ -26,13 +26,19 @@ use windows::core::{Result, w};
 use crate::gfx::Gfx;
 use crate::lyrics::Lyrics;
 use crate::media::{self, ART_PX, Cmd, MediaInfo, SHARED};
+use crate::network::{self, Link, Net};
+use crate::notifications::{self, Toast};
+use crate::power::{self, Alert, Battery};
 use crate::settings::Settings;
 use crate::spring::{Spring, preset, substeps};
 use crate::util::{self, from_wide, log, rgba};
-use crate::{audio, hooks, tray};
+use crate::{audio, bluetooth, hooks, tray};
 
 pub const WM_MEDIA: u32 = WM_APP + 1;
+pub const WM_NOTIFICATION: u32 = WM_APP + 2;
 pub const WM_LYRICS: u32 = WM_APP + 3;
+pub const WM_BLUETOOTH: u32 = WM_APP + 4;
+pub const WM_NETWORK: u32 = WM_APP + 5;
 pub const WM_VOLUME_KEY: u32 = WM_APP + 6;
 pub const WM_FULLSCREEN: u32 = WM_APP + 8;
 pub const WM_CAPS: u32 = WM_APP + 10;
@@ -52,6 +58,7 @@ const T_COLLAPSE: usize = 10;
 const T_MENU: usize = 0xC;
 const T_INTRO: usize = 0xD;
 const T_IDLE: usize = 0x12;
+const T_NETWORK: usize = 0x14;
 
 /// Nusa's "still moving" predicate effectively never goes false, so it renders every vsync even
 /// when nothing changes (≈4% of a core at idle). The baseline reproduces that; turning this off is
@@ -65,15 +72,32 @@ pub const SIZE_IDLE: (f32, f32) = (112.0, 14.0);
 pub const SIZE_LIVE: (f32, f32) = (200.0, 26.0);
 pub const SIZE_EXPANDED: (f32, f32) = (520.0, 150.0);
 pub const SIZE_OSD: (f32, f32) = (260.0, 34.0);
+pub const SIZE_TOAST: (f32, f32) = (380.0, 64.0);
 
 const OSD_MS: u32 = 1500;
+const STATUS_MS: u32 = 2500;
+const TOAST_MS: u32 = 4000;
+/// Network changes arrive in bursts; wait this long after the last one before reading status.
+const NETWORK_SETTLE_MS: u32 = 1000;
 const AUTO_COLLAPSE_MS: u32 = 10_000;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Osd {
     Volume,
+    Brightness,
     Caps,
     Layout,
+    Battery,
+    Network,
+    Bluetooth,
+    Toast,
+}
+
+impl Osd {
+    /// Volume and brightness draw a level bar; the rest draw text with an optional detail.
+    pub fn has_level(self) -> bool {
+        matches!(self, Osd::Volume | Osd::Brightness)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -99,14 +123,22 @@ pub struct App {
     pub a_live: Spring,
     pub a_exp: Spring,
     pub a_osd: Spring,
-    pub vol: Spring,
+    /// Level bar for the volume and brightness OSDs.
+    pub level: Spring,
 
     pub hover: bool,
     tracking: bool,
     pub hot: Option<Button>,
     pub osd: Option<Osd>,
+    pub osd_icon: &'static str,
     pub osd_text: String,
-    pub muted: bool,
+    /// Right-aligned secondary text (a percentage, a link name).
+    pub osd_detail: String,
+    pub toast: Option<Toast>,
+    pub battery: Option<Battery>,
+    /// Battery ring arc, rebuilt only when the battery reading changes (as Nusa does).
+    pub battery_ring: Option<(Battery, ID2D1PathGeometry)>,
+    net: Net,
 
     pub media: Option<MediaInfo>,
     pub art: Option<ID2D1BitmapBrush1>,
@@ -221,6 +253,10 @@ impl App {
             let media_tx = media::spawn();
             hooks::spawn_keyboard();
             hooks::install_win_events();
+            bluetooth::spawn();
+            notifications::spawn();
+            network::watch();
+            power::register(hwnd);
             tray::add(hwnd);
             let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
 
@@ -244,13 +280,18 @@ impl App {
                 a_live: Spring::new(0.0, preset::CRITICAL),
                 a_exp: Spring::new(0.0, preset::CRITICAL),
                 a_osd: Spring::new(0.0, preset::CRITICAL),
-                vol: Spring::new(0.0, preset::FAST),
+                level: Spring::new(0.0, preset::FAST),
                 hover: false,
                 tracking: false,
                 hot: None,
                 osd: None,
+                osd_icon: "",
                 osd_text: String::new(),
-                muted: false,
+                osd_detail: String::new(),
+                toast: None,
+                battery: power::battery(),
+                battery_ring: None,
+                net: network::status(),
                 media: None,
                 art: None,
                 art_key: 0,
@@ -273,7 +314,7 @@ impl App {
     }
 
     fn springs(&mut self) -> [&mut Spring; 7] {
-        [&mut self.w, &mut self.h, &mut self.intro, &mut self.a_live, &mut self.a_exp, &mut self.a_osd, &mut self.vol]
+        [&mut self.w, &mut self.h, &mut self.intro, &mut self.a_live, &mut self.a_exp, &mut self.a_osd, &mut self.level]
     }
 
     pub fn live(&self) -> bool {
@@ -285,7 +326,9 @@ impl App {
     }
 
     fn retarget(&mut self) {
-        let (w, h) = if self.osd.is_some() {
+        let (w, h) = if self.osd == Some(Osd::Toast) {
+            SIZE_TOAST
+        } else if self.osd.is_some() {
             SIZE_OSD
         } else if self.hover {
             SIZE_EXPANDED
@@ -346,6 +389,7 @@ impl App {
                     self.brush = b;
                 }
                 self.title_layout = None;
+                self.battery_ring = None;
                 self.art_key = 0;
                 self.load_art();
             }
@@ -388,12 +432,76 @@ impl App {
         self.dirty = true;
     }
 
-    fn show_osd(&mut self, kind: Osd) {
+    fn show_osd(&mut self, kind: Osd, icon: &'static str, text: impl Into<String>, detail: impl Into<String>) {
         self.osd = Some(kind);
+        self.osd_icon = icon;
+        self.osd_text = text.into();
+        self.osd_detail = detail.into();
+        let ms = match kind {
+            Osd::Toast => TOAST_MS,
+            Osd::Battery | Osd::Network | Osd::Bluetooth => STATUS_MS,
+            _ => OSD_MS,
+        };
         unsafe {
-            SetTimer(Some(self.hwnd), T_OSD_HIDE, OSD_MS, None);
+            SetTimer(Some(self.hwnd), T_OSD_HIDE, ms, None);
         }
         self.retarget();
+    }
+
+    fn show_level(&mut self, kind: Osd, icon: &'static str, level: f32) {
+        self.level.set(level);
+        self.show_osd(kind, icon, format!("{}", (level * 100.0).round() as u32), "");
+    }
+
+    fn on_power_status(&mut self) {
+        let now = power::battery();
+        let (Some(prev), Some(cur)) = (self.battery, now) else {
+            self.battery = now;
+            return;
+        };
+        self.battery = now;
+        let pct = format!("{}%", cur.percent);
+        let icon = battery_glyph(cur);
+        match power::alert(prev, cur) {
+            Some(Alert::Plugged) => self.show_osd(Osd::Battery, icon, "Charging", pct),
+            Some(Alert::Unplugged) => self.show_osd(Osd::Battery, icon, "On battery", pct),
+            Some(Alert::Low) => self.show_osd(Osd::Battery, icon, "Battery low", pct),
+            Some(Alert::Critical) => self.show_osd(Osd::Battery, icon, "Battery critical", pct),
+            Some(Alert::Full) => self.show_osd(Osd::Battery, icon, "Charged", pct),
+            None => {}
+        }
+    }
+
+    fn on_network(&mut self) {
+        let net = network::status();
+        if net == self.net {
+            return;
+        }
+        self.net = net.clone();
+        match net {
+            Net::Online(link, name) => self.show_osd(Osd::Network, link_glyph(link), "Connected", name),
+            Net::Limited(link, name) => self.show_osd(Osd::Network, link_glyph(link), "No internet", name),
+            Net::Offline => self.show_osd(Osd::Network, "\u{F384}", "Offline", ""),
+        }
+    }
+
+    fn on_bluetooth(&mut self) {
+        let Some(e) = bluetooth::EVENTS.lock().unwrap().pop() else { return };
+        bluetooth::EVENTS.lock().unwrap().clear();
+        let detail = match (e.connected, e.battery) {
+            (true, Some(b)) => format!("{b}%"),
+            (true, None) => "Connected".into(),
+            (false, _) => "Disconnected".into(),
+        };
+        self.show_osd(Osd::Bluetooth, "\u{E702}", e.name, detail);
+    }
+
+    fn on_notification(&mut self) {
+        let Some(t) = notifications::QUEUE.lock().unwrap().pop() else { return };
+        notifications::QUEUE.lock().unwrap().clear();
+        let app = t.app.clone();
+        self.toast = Some(t);
+        self.show_osd(Osd::Toast, "\u{EA8F}", app, "");
     }
 
     fn on_timer(&mut self, id: usize) {
@@ -427,25 +535,29 @@ impl App {
                     let _ = KillTimer(hwnd, T_VOLUME);
                 }
                 if let Some((level, muted)) = audio::volume() {
-                    self.muted = muted;
-                    self.vol.set(if muted { 0.0 } else { level });
-                    self.osd_text = format!("{}", (level * 100.0).round() as u32);
-                    self.show_osd(Osd::Volume);
+                    let icon = if muted { "\u{E74F}" } else { "\u{E767}" };
+                    self.show_level(Osd::Volume, icon, if muted { 0.0 } else { level });
                 }
             }
             T_LAYOUT => {
                 unsafe {
                     let _ = KillTimer(hwnd, T_LAYOUT);
                 }
-                self.osd_text = keyboard_layout_name();
-                self.show_osd(Osd::Layout);
+                self.show_osd(Osd::Layout, "\u{E774}", keyboard_layout_name(), "");
             }
             T_OSD_HIDE => {
                 unsafe {
                     let _ = KillTimer(hwnd, T_OSD_HIDE);
                 }
                 self.osd = None;
+                self.toast = None;
                 self.retarget();
+            }
+            T_NETWORK => {
+                unsafe {
+                    let _ = KillTimer(hwnd, T_NETWORK);
+                }
+                self.on_network();
             }
             T_COLLAPSE => {
                 unsafe {
@@ -608,6 +720,26 @@ impl App {
     }
 }
 
+fn battery_glyph(b: Battery) -> &'static str {
+    // Segoe Fluent Icons has eleven-step battery glyphs, plain and charging.
+    const PLAIN: [&str; 11] = [
+        "\u{EBA0}", "\u{EBA1}", "\u{EBA2}", "\u{EBA3}", "\u{EBA4}", "\u{EBA5}", "\u{EBA6}", "\u{EBA7}", "\u{EBA8}", "\u{EBA9}", "\u{EBAA}",
+    ];
+    const CHARGING: [&str; 11] = [
+        "\u{EBAB}", "\u{EBAC}", "\u{EBAD}", "\u{EBAE}", "\u{EBAF}", "\u{EBB0}", "\u{EBB1}", "\u{EBB2}", "\u{EBB3}", "\u{EBB4}", "\u{EBB5}",
+    ];
+    let step = ((b.percent as usize + 5) / 10).min(10);
+    if b.ac { CHARGING[step] } else { PLAIN[step] }
+}
+
+fn link_glyph(link: Link) -> &'static str {
+    match link {
+        Link::Wifi => "\u{E701}",
+        Link::Ethernet => "\u{E839}",
+        Link::Cellular => "\u{EC3B}",
+    }
+}
+
 unsafe fn foreground_is_fullscreen(own: HWND) -> bool {
     unsafe {
         let fg = GetForegroundWindow();
@@ -737,8 +869,35 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_CAPS => {
                 let on = unsafe { GetKeyState(VK_CAPITAL.0 as i32) } & 1 != 0;
-                a.osd_text = if on { "Caps Lock on".into() } else { "Caps Lock off".into() };
-                a.show_osd(Osd::Caps);
+                a.show_osd(Osd::Caps, "\u{E765}", if on { "Caps Lock on" } else { "Caps Lock off" }, "");
+                true
+            }
+            WM_POWERBROADCAST => {
+                match wp.0 as u32 {
+                    PBT_APMPOWERSTATUSCHANGE => a.on_power_status(),
+                    PBT_APMRESUMEAUTOMATIC => {
+                        a.battery = power::battery();
+                        a.place();
+                    }
+                    PBT_POWERSETTINGCHANGE => {
+                        if let Some(pct) = unsafe { power::brightness(lp.0 as *const _) } {
+                            a.show_level(Osd::Brightness, "\u{E706}", pct.min(100) as f32 / 100.0);
+                        }
+                    }
+                    _ => {}
+                }
+                true
+            }
+            WM_NETWORK => {
+                unsafe { SetTimer(Some(hwnd), T_NETWORK, NETWORK_SETTLE_MS, None) };
+                true
+            }
+            WM_BLUETOOTH => {
+                a.on_bluetooth();
+                true
+            }
+            WM_NOTIFICATION => {
+                a.on_notification();
                 true
             }
             WM_LAYOUT => {

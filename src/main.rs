@@ -2,11 +2,15 @@
 
 mod app;
 mod audio;
+mod bluetooth;
 mod draw;
 mod gfx;
 mod hooks;
 mod lyrics;
 mod media;
+mod network;
+mod notifications;
+mod power;
 mod settings;
 mod spring;
 mod tray;

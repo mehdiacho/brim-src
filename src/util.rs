@@ -80,7 +80,9 @@ pub fn log(msg: impl AsRef<str>) {
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(data_dir().join("notch.log")) {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-        let _ = writeln!(f, "{}.{:03} {}", t.as_secs(), t.subsec_millis(), msg.as_ref());
+        // One write per line, so lines from different threads don't interleave.
+        let line = format!("{}.{:03} {}\n", t.as_secs(), t.subsec_millis(), msg.as_ref());
+        let _ = f.write_all(line.as_bytes());
     }
 }
 

@@ -7,8 +7,9 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::Result;
 use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::app::{App, Button, Osd, SIZE_EXPANDED, SIZE_LIVE, SIZE_OSD, WIN_W};
+use crate::app::{App, Button, Osd, SIZE_EXPANDED, SIZE_LIVE, SIZE_OSD, SIZE_TOAST, WIN_W};
 use crate::media::ART_PX;
+use crate::power::Battery;
 use crate::util::{contains, mmss, rect, rgba, utf16, with_alpha};
 
 const WHITE: D2D1_COLOR_F = rgba(255, 255, 255, 1.0);
@@ -129,6 +130,7 @@ impl App {
             self.text(time, &fonts.clock, rect(left + 28.0, 26.0, 300.0, 48.0), with_alpha(WHITE, a));
             self.text(date, &fonts.body, rect(left + 30.0, 76.0, 300.0, 20.0), with_alpha(GREY, a));
             self.text("Nothing playing", &fonts.small, rect(left + 30.0, h - 36.0, 300.0, 16.0), with_alpha(GREY, a * 0.7));
+            self.draw_battery(left + w - 28.0 - 22.0, 26.0, 28.0, a);
             return;
         };
 
@@ -182,6 +184,41 @@ impl App {
         }
     }
 
+    /// Battery ring: an arc for the charge level around the percentage, or a bolt while charging.
+    fn draw_battery(&mut self, x: f32, y: f32, size: f32, a: f32) {
+        let Some(battery) = self.battery else { return };
+        let r = size / 2.0 - 2.0;
+        let c = Vector2 { X: x + size / 2.0, Y: y + size / 2.0 };
+        if self.battery_ring.as_ref().is_none_or(|(b, _)| *b != battery) {
+            self.battery_ring = ring(&self.gfx.dc, battery, c, r).ok().map(|g| (battery, g));
+        }
+        let colour = if battery.ac {
+            rgba(120, 220, 140, 1.0)
+        } else if battery.percent <= crate::power::LOW {
+            rgba(255, 110, 90, 1.0)
+        } else {
+            WHITE
+        };
+        let e = D2D1_ELLIPSE { point: c, radiusX: r, radiusY: r };
+        unsafe {
+            self.brush.SetColor(&with_alpha(DIM, a));
+            self.gfx.dc.DrawEllipse(&e, &self.brush, 2.5, None);
+            if let Some((_, g)) = &self.battery_ring {
+                self.brush.SetColor(&with_alpha(colour, a));
+                self.gfx.dc.DrawGeometry(g, &self.brush, 2.5, None);
+            }
+        }
+        let fonts = &self.gfx.fonts;
+        let r = rect(x, y, size, size);
+        if battery.ac {
+            self.text("\u{E945}", &fonts.icon, r, with_alpha(colour, a));
+        } else {
+            unsafe { fonts.small.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER).ok() };
+            self.text(&battery.percent.to_string(), &fonts.small, r, with_alpha(WHITE, a));
+            unsafe { fonts.small.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING).ok() };
+        }
+    }
+
     fn draw_title(&mut self, title: &str, x: f32, y: f32, avail: f32, a: f32) {
         let stale = self.title_layout.as_ref().is_none_or(|(t, _, _)| t != title);
         if stale {
@@ -214,26 +251,41 @@ impl App {
     }
 
     fn draw_osd(&self, a: f32) {
+        let Some(kind) = self.osd else { return };
+        if kind == Osd::Toast {
+            return self.draw_toast(a);
+        }
         let (w, h) = SIZE_OSD;
         let left = CX - w / 2.0;
         let fonts = &self.gfx.fonts;
-        let icon = match self.osd {
-            Some(Osd::Volume) if self.muted => "\u{E74F}",
-            Some(Osd::Volume) => "\u{E767}",
-            Some(Osd::Caps) => "\u{E765}",
-            Some(Osd::Layout) => "\u{E774}",
-            None => "",
-        };
-        self.text(icon, &fonts.icon, rect(left + 8.0, 0.0, 28.0, h), with_alpha(WHITE, a));
-        match self.osd {
-            Some(Osd::Volume) => {
-                let (bx, bw) = (left + 42.0, w - 42.0 - 46.0);
-                self.fill(rect(bx, h / 2.0 - 2.0, bw, 4.0), 2.0, with_alpha(DIM, a));
-                self.fill(rect(bx, h / 2.0 - 2.0, (bw * self.vol.x.clamp(0.0, 1.0)).max(4.0), 4.0), 2.0, with_alpha(WHITE, a));
-                self.text(&self.osd_text, &fonts.osd, rect(left + w - 38.0, 0.0, 30.0, h), with_alpha(GREY, a));
-            }
-            _ => self.text(&self.osd_text, &fonts.osd, rect(left + 42.0, 0.0, w - 54.0, h), with_alpha(WHITE, a)),
+        self.text(self.osd_icon, &fonts.icon, rect(left + 8.0, 0.0, 28.0, h), with_alpha(WHITE, a));
+        if kind.has_level() {
+            let (bx, bw) = (left + 42.0, w - 42.0 - 46.0);
+            self.fill(rect(bx, h / 2.0 - 2.0, bw, 4.0), 2.0, with_alpha(DIM, a));
+            self.fill(rect(bx, h / 2.0 - 2.0, (bw * self.level.x.clamp(0.0, 1.0)).max(4.0), 4.0), 2.0, with_alpha(WHITE, a));
+            self.text(&self.osd_text, &fonts.osd, rect(left + w - 38.0, 0.0, 30.0, h), with_alpha(GREY, a));
+            return;
         }
+        let detail_w = if self.osd_detail.is_empty() { 0.0 } else { 96.0 };
+        self.text(&self.osd_text, &fonts.osd, rect(left + 42.0, 0.0, w - 54.0 - detail_w, h), with_alpha(WHITE, a));
+        if detail_w > 0.0 {
+            unsafe { fonts.body.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING).ok() };
+            self.text(&self.osd_detail, &fonts.body, rect(left + w - 14.0 - detail_w, 0.0, detail_w, h), with_alpha(GREY, a));
+            unsafe { fonts.body.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING).ok() };
+        }
+    }
+
+    fn draw_toast(&self, a: f32) {
+        let Some(t) = &self.toast else { return };
+        let (w, h) = SIZE_TOAST;
+        let left = CX - w / 2.0;
+        let fonts = &self.gfx.fonts;
+        self.fill(rect(left + 14.0, (h - 32.0) / 2.0, 32.0, 32.0), 9.0, with_alpha(DIM, a));
+        self.text(self.osd_icon, &fonts.icon, rect(left + 14.0, (h - 32.0) / 2.0, 32.0, 32.0), with_alpha(WHITE, a));
+        let (tx, tw) = (left + 58.0, w - 58.0 - 18.0);
+        self.text(&t.app, &fonts.small, rect(tx, 8.0, tw, 14.0), with_alpha(GREY, a));
+        self.text(&t.title, &fonts.osd, rect(tx, 22.0, tw, 18.0), with_alpha(WHITE, a));
+        self.text(&t.body, &fonts.small, rect(tx, 40.0, tw, 16.0), with_alpha(GREY, a));
     }
 
     /// Transport button hit rectangles in window DIPs (only meaningful while expanded with media).
@@ -252,5 +304,25 @@ impl App {
             return None;
         }
         self.buttons().into_iter().find(|(_, r)| contains(r, x, y)).map(|(b, _)| b)
+    }
+}
+
+/// Clockwise arc from twelve o'clock covering the charge level.
+fn ring(dc: &ID2D1DeviceContext, b: Battery, c: Vector2, r: f32) -> Result<ID2D1PathGeometry> {
+    let sweep = (b.percent as f32 * 3.6).min(359.9).to_radians();
+    unsafe {
+        let geometry = dc.GetFactory()?.CreatePathGeometry()?;
+        let sink = geometry.Open()?;
+        sink.BeginFigure(Vector2 { X: c.X, Y: c.Y - r }, D2D1_FIGURE_BEGIN_HOLLOW);
+        sink.AddArc(&D2D1_ARC_SEGMENT {
+            point: Vector2 { X: c.X + r * sweep.sin(), Y: c.Y - r * sweep.cos() },
+            size: D2D_SIZE_F { width: r, height: r },
+            rotationAngle: 0.0,
+            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+            arcSize: if sweep > std::f32::consts::PI { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+        });
+        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+        sink.Close()?;
+        Ok(geometry)
     }
 }
