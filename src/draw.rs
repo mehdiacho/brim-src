@@ -1,24 +1,76 @@
 //! Scene drawing. Layers (live activity, expanded panel, OSD) are laid out against the window's
 //! horizontal centre and cross-faded by their alpha springs, so the growing pill reveals them.
+//!
+//! Drawing is immediate-mode: every helper multiplies its colour by the current layer's alpha
+//! (`App::alpha`), and clickable things register their rectangle with `App::hit` as they're drawn,
+//! so hit-testing always matches what's on screen.
+
+use std::collections::HashMap;
 
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::DirectWrite::*;
-use windows::core::Result;
+use windows::core::{Interface, Result};
 use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::app::{App, Button, Osd, SIZE_EXPANDED, SIZE_LIVE, SIZE_OSD, SIZE_TOAST, WIN_W};
+use crate::app::{App, Hit, Osd, PAGES, Page, SIZE_EXPANDED, SIZE_LIVE, SIZE_OSD, SIZE_PROMPT, SIZE_TOAST, WIN_W};
 use crate::media::ART_PX;
-use crate::power::Battery;
 use crate::util::{contains, mmss, rect, rgba, utf16, with_alpha};
 
-const WHITE: D2D1_COLOR_F = rgba(255, 255, 255, 1.0);
-const GREY: D2D1_COLOR_F = rgba(255, 255, 255, 0.6);
-const DIM: D2D1_COLOR_F = rgba(255, 255, 255, 0.18);
+pub const WHITE: D2D1_COLOR_F = rgba(255, 255, 255, 1.0);
+pub const GREY: D2D1_COLOR_F = rgba(255, 255, 255, 0.6);
+pub const DIM: D2D1_COLOR_F = rgba(255, 255, 255, 0.18);
+pub const FAINT: D2D1_COLOR_F = rgba(255, 255, 255, 0.08);
+/// Resting fill of a plain button.
+pub const CHIP: D2D1_COLOR_F = rgba(255, 255, 255, 0.11);
+pub const RED: D2D1_COLOR_F = rgba(255, 98, 86, 1.0);
+pub const GREEN: D2D1_COLOR_F = rgba(92, 210, 120, 1.0);
 const MARQUEE_GAP: f32 = 40.0;
 const MARQUEE_SPEED: f32 = 28.0;
 
-const CX: f32 = WIN_W / 2.0;
+pub const CX: f32 = WIN_W / 2.0;
+/// Expanded panel edges, and the content column between the page arrows.
+pub const EL: f32 = CX - SIZE_EXPANDED.0 / 2.0;
+pub const ER: f32 = CX + SIZE_EXPANDED.0 / 2.0;
+pub const PAD: f32 = 36.0;
+pub const CL: f32 = EL + PAD;
+pub const CR: f32 = ER - PAD;
+/// Vertical centre of the page arrows.
+pub const MID_Y: f32 = 90.0;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Align {
+    Left,
+    Centre,
+    Right,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Style {
+    Plain,
+    /// Filled with a colour (the selected or primary action).
+    Tint(D2D1_COLOR_F),
+    /// Disabled: drawn faint and doesn't register a hit.
+    Ghost,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Icon {
+    Glyph(&'static str),
+    /// A water drop, drawn as a path.
+    Drop,
+}
+
+/// Per-frame drawing state behind `&self`, so page code can stay `&self`.
+#[derive(Default)]
+pub struct Canvas {
+    pub alpha: std::cell::Cell<f32>,
+    /// Horizontal offset of the sliding page, added to registered hit rectangles.
+    pub off_x: std::cell::Cell<f32>,
+    pub hits_on: std::cell::Cell<bool>,
+    pub hits: std::cell::RefCell<Vec<(Hit, D2D_RECT_F)>>,
+    widths: std::cell::RefCell<HashMap<(String, usize), f32>>,
+}
 
 impl App {
     /// (left, width, height, corner radius) of the pill in DIPs.
@@ -30,9 +82,13 @@ impl App {
         ((WIN_W - w) / 2.0, w, h, r)
     }
 
-    fn fill(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F) {
+    fn a(&self, c: D2D1_COLOR_F) -> D2D1_COLOR_F {
+        with_alpha(c, self.canvas.alpha.get())
+    }
+
+    pub fn fill(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F) {
         unsafe {
-            self.brush.SetColor(&color);
+            self.brush.SetColor(&self.a(color));
             if radius > 0.0 {
                 let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
                 self.gfx.dc.FillRoundedRectangle(&rr, &self.brush);
@@ -42,23 +98,221 @@ impl App {
         }
     }
 
-    fn text(&self, s: &str, fmt: &IDWriteTextFormat, r: D2D_RECT_F, color: D2D1_COLOR_F) {
+    pub fn outline(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F, width: f32) {
         unsafe {
-            self.brush.SetColor(&color);
+            self.brush.SetColor(&self.a(color));
+            let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
+            self.gfx.dc.DrawRoundedRectangle(&rr, &self.brush, width, None);
+        }
+    }
+
+    pub fn line(&self, x0: f32, y0: f32, x1: f32, y1: f32, color: D2D1_COLOR_F, width: f32) {
+        unsafe {
+            self.brush.SetColor(&self.a(color));
+            self.gfx.dc.DrawLine(Vector2 { X: x0, Y: y0 }, Vector2 { X: x1, Y: y1 }, &self.brush, width, None);
+        }
+    }
+
+    pub fn text(&self, s: &str, fmt: &IDWriteTextFormat, r: D2D_RECT_F, color: D2D1_COLOR_F) {
+        unsafe {
+            self.brush.SetColor(&self.a(color));
             self.gfx.dc.DrawText(&utf16(s), fmt, &r, &self.brush, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
         }
     }
 
-    fn art(&self, r: D2D_RECT_F, radius: f32, alpha: f32) {
+    pub fn text_at(&self, s: &str, fmt: &IDWriteTextFormat, r: D2D_RECT_F, color: D2D1_COLOR_F, align: Align) {
+        let a = match align {
+            Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+            Align::Centre => DWRITE_TEXT_ALIGNMENT_CENTER,
+            Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+        };
+        unsafe {
+            let before = fmt.GetTextAlignment();
+            let _ = fmt.SetTextAlignment(a);
+            self.text(s, fmt, r, color);
+            let _ = fmt.SetTextAlignment(before);
+        }
+    }
+
+    /// Advance width of `s` in `fmt`, cached.
+    pub fn width(&self, s: &str, fmt: &IDWriteTextFormat) -> f32 {
+        let key = (s.to_string(), fmt.as_raw() as usize);
+        if let Some(w) = self.canvas.widths.borrow().get(&key) {
+            return *w;
+        }
+        let w = unsafe {
+            self.gfx.dwrite.CreateTextLayout(&utf16(s), fmt, 10_000.0, 100.0).ok().map_or(0.0, |l| {
+                let mut m = DWRITE_TEXT_METRICS::default();
+                let _ = l.GetMetrics(&mut m);
+                m.widthIncludingTrailingWhitespace
+            })
+        };
+        let mut cache = self.canvas.widths.borrow_mut();
+        if cache.len() > 512 {
+            cache.clear();
+        }
+        cache.insert(key, w);
+        w
+    }
+
+    pub fn circle(&self, cx: f32, cy: f32, r: f32, color: D2D1_COLOR_F) {
+        let e = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: r, radiusY: r };
+        unsafe {
+            self.brush.SetColor(&self.a(color));
+            self.gfx.dc.FillEllipse(&e, &self.brush);
+        }
+    }
+
+    pub fn ring(&self, cx: f32, cy: f32, r: f32, width: f32, color: D2D1_COLOR_F) {
+        let e = D2D1_ELLIPSE { point: Vector2 { X: cx, Y: cy }, radiusX: r, radiusY: r };
+        unsafe {
+            self.brush.SetColor(&self.a(color));
+            self.gfx.dc.DrawEllipse(&e, &self.brush, width, None);
+        }
+    }
+
+    /// Clockwise arc from twelve o'clock covering `frac` of the circle, with round caps.
+    pub fn arc(&self, cx: f32, cy: f32, r: f32, frac: f32, width: f32, color: D2D1_COLOR_F) {
+        if frac <= 0.001 {
+            return;
+        }
+        if frac >= 0.999 {
+            return self.ring(cx, cy, r, width, color);
+        }
+        let Ok(g) = arc_geometry(&self.gfx.dc, Vector2 { X: cx, Y: cy }, r, frac) else { return };
+        unsafe {
+            self.brush.SetColor(&self.a(color));
+            let style = self.gfx.round_caps.as_ref();
+            self.gfx.dc.DrawGeometry(&g, &self.brush, width, style);
+        }
+    }
+
+    /// Register a clickable rectangle for the layer being drawn.
+    pub fn hit(&self, h: Hit, r: D2D_RECT_F) {
+        if self.canvas.hits_on.get() {
+            let dx = self.canvas.off_x.get();
+            self.canvas.hits.borrow_mut().push((h, D2D_RECT_F { left: r.left + dx, right: r.right + dx, ..r }));
+        }
+    }
+
+    pub fn hot(&self, h: Hit) -> bool {
+        self.hot == Some(h)
+    }
+
+    /// Topmost registered hit under the point.
+    pub fn hit_at(&self, x: f32, y: f32) -> Option<Hit> {
+        self.canvas.hits.borrow().iter().rev().find(|(_, r)| contains(r, x, y)).map(|(h, _)| *h)
+    }
+
+    pub fn icon(&self, icon: Icon, cx: f32, cy: f32, size: f32, color: D2D1_COLOR_F) {
+        match icon {
+            Icon::Glyph(g) => {
+                let fonts = &self.gfx.fonts;
+                let f = if size < 12.0 { &fonts.icon_small } else if size < 17.0 { &fonts.icon } else { &fonts.icon_large };
+                self.text_at(g, f, rect(cx - size, cy - size, 2.0 * size, 2.0 * size), color, Align::Centre);
+            }
+            Icon::Drop => self.drop_icon(cx, cy, size, color),
+        }
+    }
+
+    /// A water drop of height `h` centred on (cx, cy).
+    pub fn drop_icon(&self, cx: f32, cy: f32, h: f32, color: D2D1_COLOR_F) {
+        let r = h * 0.36;
+        let (top, by) = (cy - h / 2.0, cy + h / 2.0 - r);
+        let made = unsafe {
+            (|| -> Result<ID2D1PathGeometry> {
+                let g = self.gfx.dc.GetFactory()?.CreatePathGeometry()?;
+                let sink = g.Open()?;
+                sink.BeginFigure(Vector2 { X: cx, Y: top }, D2D1_FIGURE_BEGIN_FILLED);
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: Vector2 { X: cx + r * 0.25, Y: top + h * 0.3 },
+                    point2: Vector2 { X: cx + r, Y: by - r * 0.4 },
+                    point3: Vector2 { X: cx + r, Y: by },
+                });
+                sink.AddArc(&D2D1_ARC_SEGMENT {
+                    point: Vector2 { X: cx - r, Y: by },
+                    size: D2D_SIZE_F { width: r, height: r },
+                    rotationAngle: 0.0,
+                    sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                    arcSize: D2D1_ARC_SIZE_SMALL,
+                });
+                sink.AddBezier(&D2D1_BEZIER_SEGMENT {
+                    point1: Vector2 { X: cx - r, Y: by - r * 0.4 },
+                    point2: Vector2 { X: cx - r * 0.25, Y: top + h * 0.3 },
+                    point3: Vector2 { X: cx, Y: top },
+                });
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                sink.Close()?;
+                Ok(g)
+            })()
+        };
+        if let Ok(g) = made {
+            unsafe {
+                self.brush.SetColor(&self.a(color));
+                self.gfx.dc.FillGeometry(&g, &self.brush, None);
+            }
+        }
+    }
+
+    /// Rounded button with an optional icon and a label; registers `h` unless it's a ghost.
+    pub fn pill_button(&self, h: Hit, r: D2D_RECT_F, icon: Option<Icon>, label: &str, style: Style) {
+        let hot = self.hot(h) && style != Style::Ghost;
+        let radius = (r.bottom - r.top) / 2.0;
+        let (bg, fg) = match style {
+            Style::Plain => (if hot { rgba(255, 255, 255, 0.2) } else { CHIP }, WHITE),
+            Style::Tint(c) => (if hot { with_alpha(c, 0.8) } else { with_alpha(c, 0.62) }, WHITE),
+            Style::Ghost => (rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.3)),
+        };
+        self.fill(r, radius, bg);
+        let fonts = &self.gfx.fonts;
+        let cy = (r.top + r.bottom) / 2.0;
+        match icon {
+            Some(i) => {
+                let lw = self.width(label, &fonts.label);
+                let total = 14.0 + 6.0 + lw;
+                let x0 = (r.left + r.right) / 2.0 - total / 2.0;
+                self.icon(i, x0 + 7.0, cy, if i == Icon::Drop { 13.0 } else { 7.0 }, fg);
+                self.text(label, &fonts.label, rect(x0 + 20.0, r.top, lw + 2.0, r.bottom - r.top), fg);
+            }
+            None => self.text_at(label, &fonts.label, r, fg, Align::Centre),
+        }
+        if style != Style::Ghost {
+            self.hit(h, r);
+        }
+    }
+
+    /// Circular icon button.
+    pub fn round_button(&self, h: Hit, cx: f32, cy: f32, radius: f32, glyph: &'static str, fill: D2D1_COLOR_F) {
+        let fill = if self.hot(h) { D2D1_COLOR_F { a: (fill.a + 0.12).min(1.0), ..fill } } else { fill };
+        let fill = if self.hot(h) && fill.a >= 0.99 { with_alpha(fill, 0.85) } else { fill };
+        self.circle(cx, cy, radius, fill);
+        self.icon(Icon::Glyph(glyph), cx, cy, (radius * 0.62).max(6.0), WHITE);
+        self.hit(h, rect(cx - radius, cy - radius, 2.0 * radius, 2.0 * radius));
+    }
+
+    /// On/off switch with a glyph on its knob.
+    pub fn toggle_switch(&self, h: Hit, r: D2D_RECT_F, on: bool, tint: D2D1_COLOR_F, glyph: &'static str) {
+        let ht = r.bottom - r.top;
+        let track = if on { with_alpha(tint, 0.7) } else if self.hot(h) { rgba(255, 255, 255, 0.24) } else { DIM };
+        self.fill(r, ht / 2.0, track);
+        let kr = ht / 2.0 - 2.5;
+        let kx = if on { r.right - ht / 2.0 } else { r.left + ht / 2.0 };
+        let cy = (r.top + r.bottom) / 2.0;
+        self.circle(kx, cy, kr, if on { WHITE } else { rgba(220, 222, 228, 1.0) });
+        self.icon(Icon::Glyph(glyph), kx, cy, 5.5, if on { with_alpha(tint, 1.0) } else { rgba(40, 42, 46, 1.0) });
+        self.hit(h, r);
+    }
+
+    fn art(&self, r: D2D_RECT_F, radius: f32) {
         let Some(brush) = &self.art else {
-            self.fill(r, radius, with_alpha(DIM, alpha));
-            self.text("\u{E8D6}", &self.gfx.fonts.icon, r, with_alpha(GREY, alpha));
+            self.fill(r, radius, DIM);
+            self.text_at("\u{E8D6}", &self.gfx.fonts.icon, r, GREY, Align::Centre);
             return;
         };
         let k = (r.right - r.left) / ART_PX as f32;
         unsafe {
             brush.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: r.left, M32: r.top });
-            brush.SetOpacity(alpha);
+            brush.SetOpacity(self.canvas.alpha.get());
             let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
             self.gfx.dc.FillRoundedRectangle(&rr, brush);
         }
@@ -71,22 +325,39 @@ impl App {
             dc.SetTransform(&Matrix3x2::identity());
             dc.Clear(Some(&D2D1_COLOR_F::default()));
         }
+        self.canvas.hits.borrow_mut().clear();
+        self.canvas.off_x.set(0.0);
         let (x, w, h, r) = self.pill();
         if w >= 1.0 && h >= 1.0 {
+            self.canvas.alpha.set(1.0);
+            self.canvas.hits_on.set(false);
             self.fill(rect(x, -r, w, h + r), r, rgba(0, 0, 0, 1.0));
             unsafe { dc.PushAxisAlignedClip(&rect(x, 0.0, w, h), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+            let rest = 1.0 - self.a_live.x.max(self.a_exp.x).max(self.a_osd.x).clamp(0.0, 1.0);
+            if self.settings.mascot && rest > 0.01 {
+                self.layer(rest, false);
+                self.draw_mascot();
+            }
             if self.a_live.x > 0.01 {
-                self.draw_live(self.a_live.x.min(1.0));
+                self.layer(self.a_live.x, self.a_live.target > 0.0);
+                self.draw_live();
             }
             if self.a_exp.x > 0.01 {
-                self.draw_expanded(self.a_exp.x.min(1.0));
+                self.layer(self.a_exp.x, self.a_exp.target > 0.0);
+                self.draw_expanded();
             }
             if self.a_osd.x > 0.01 {
-                self.draw_osd(self.a_osd.x.min(1.0));
+                self.layer(self.a_osd.x, self.a_osd.target > 0.0);
+                self.draw_osd();
             }
             unsafe { dc.PopAxisAlignedClip() };
         }
         self.gfx.end_frame(self.present_interval())
+    }
+
+    fn layer(&self, alpha: f32, interactive: bool) {
+        self.canvas.alpha.set(alpha.clamp(0.0, 1.0));
+        self.canvas.hits_on.set(interactive && alpha > 0.4);
     }
 
     /// Nusa presents every other vblank while collapsed and not hovered, and every vblank when
@@ -95,11 +366,23 @@ impl App {
         if self.hover || self.osd.is_some() { 1 } else { 2 }
     }
 
-    fn draw_live(&self, a: f32) {
+    fn draw_live(&self) {
         let (w, h) = SIZE_LIVE;
         let left = CX - w / 2.0;
-        self.art(rect(left + 5.0, 4.0, h - 8.0, h - 8.0), 4.0, a);
+        let p = &self.pomodoro;
+        if self.media.is_some() {
+            self.art(rect(left + 5.0, 4.0, h - 8.0, h - 8.0), 4.0);
+        } else if p.running() {
+            let c = p.mode.color();
+            self.ring(left + 14.0, h / 2.0, 6.5, 2.5, with_alpha(c, 0.25));
+            self.arc(left + 14.0, h / 2.0, 6.5, p.fraction(), 2.5, c);
+        }
 
+        if p.running() {
+            let fonts = &self.gfx.fonts;
+            self.text_at(&p.clock(), &fonts.osd, rect(left + w - 70.0, 0.0, 60.0, h), p.mode.color(), Align::Right);
+            return;
+        }
         // Four equaliser bars, animated while playing.
         let playing = self.media.as_ref().is_some_and(|m| m.playing);
         let t = self.start.elapsed().as_secs_f32();
@@ -115,111 +398,189 @@ impl App {
             };
             let bh = min + (max - min) * level.abs();
             let bx = right - (4 - i) as f32 * (bw + gap) + gap;
-            self.fill(rect(bx, (h - bh) / 2.0, bw, bh), 1.5, with_alpha(self.accent, a));
+            self.fill(rect(bx, (h - bh) / 2.0, bw, bh), 1.5, self.accent);
         }
     }
 
-    fn draw_expanded(&mut self, a: f32) {
-        let (w, h) = SIZE_EXPANDED;
-        let left = CX - w / 2.0;
-        let fonts = &self.gfx.fonts;
+    fn draw_expanded(&mut self) {
+        let page = PAGES[self.page];
+        let t = self.page_t.x.clamp(0.0, 1.0);
+        let off = (1.0 - t) * 26.0 * self.page_dir;
+        let base = self.canvas.alpha.get();
 
-        let Some(media) = self.media.clone() else {
-            self.marquee = false;
-            let (time, date) = &self.clock;
-            self.text(time, &fonts.clock, rect(left + 28.0, 26.0, 300.0, 48.0), with_alpha(WHITE, a));
-            self.text(date, &fonts.body, rect(left + 30.0, 76.0, 300.0, 20.0), with_alpha(GREY, a));
-            self.text("Nothing playing", &fonts.small, rect(left + 30.0, h - 36.0, 300.0, 16.0), with_alpha(GREY, a * 0.7));
-            self.draw_battery(left + w - 28.0 - 22.0, 26.0, 28.0, a);
-            return;
-        };
+        self.draw_clock_header();
 
-        let art = 100.0;
-        self.art(rect(left + 22.0, (h - art) / 2.0, art, art), 12.0, a);
-
-        let tx = left + 22.0 + art + 18.0;
-        let tw = left + w - 22.0 - tx;
-        self.draw_title(&media.title, tx, 20.0, tw, a);
-        let fonts = &self.gfx.fonts;
-        self.text(&media.artist, &fonts.body, rect(tx, 42.0, tw, 18.0), with_alpha(GREY, a));
-
-        // Current lyric line, or the album when there are no synced lyrics.
-        let pos = media.position_now();
-        let line = self.lyrics.as_ref().and_then(|l| l.line_at(pos + 0.25).map(|i| l.lines[i].1.clone()));
-        match line {
-            Some(l) if l.is_empty() => self.text("\u{266A}", &fonts.body, rect(tx, 62.0, tw, 18.0), with_alpha(self.accent, a)),
-            Some(l) => self.text(&l, &fonts.body, rect(tx, 62.0, tw, 18.0), with_alpha(self.accent, a)),
-            None => self.text(&media.album, &fonts.small, rect(tx, 62.0, tw, 18.0), with_alpha(GREY, a * 0.7)),
-        }
-
-        // Progress.
-        let frac = if media.duration > 0.0 { (pos / media.duration).clamp(0.0, 1.0) } else { 0.0 };
-        self.fill(rect(tx, 90.0, tw, 4.0), 2.0, with_alpha(DIM, a));
-        self.fill(rect(tx, 90.0, (tw * frac).max(4.0), 4.0), 2.0, with_alpha(WHITE, a));
-        self.text(&mmss(pos), &fonts.small, rect(tx, 97.0, 60.0, 14.0), with_alpha(GREY, a));
-        if media.duration > 0.0 {
-            let rest = format!("-{}", mmss(media.duration - pos));
-            unsafe { fonts.small.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING).ok() };
-            self.text(&rest, &fonts.small, rect(tx + tw - 60.0, 97.0, 60.0, 14.0), with_alpha(GREY, a));
-            unsafe { fonts.small.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING).ok() };
-        }
-
-        // Transport controls.
-        for (button, r) in self.buttons() {
-            if self.hot == Some(button) {
-                let c = ((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
-                let e = D2D1_ELLIPSE { point: Vector2 { X: c.0, Y: c.1 }, radiusX: 17.0, radiusY: 17.0 };
-                unsafe {
-                    self.brush.SetColor(&with_alpha(rgba(255, 255, 255, 0.14), a));
-                    self.gfx.dc.FillEllipse(&e, &self.brush);
-                }
+        self.canvas.alpha.set(base * t.max(0.15));
+        self.canvas.off_x.set(off);
+        unsafe { self.gfx.dc.SetTransform(&Matrix3x2::translation(off, 0.0)) };
+        match page {
+            Page::Media => self.draw_media(),
+            Page::Focus => {
+                let c = self.pomodoro.mode.color();
+                self.draw_title("Focus", Some(("Timer", c)), None);
+                self.draw_focus();
             }
-            let glyph = match button {
-                Button::Prev => "\u{E892}",
-                Button::PlayPause if media.playing => "\u{E769}",
-                Button::PlayPause => "\u{E768}",
-                Button::Next => "\u{E893}",
-            };
-            self.text(glyph, &self.gfx.fonts.icon_large, r, with_alpha(WHITE, a));
+            Page::Water => {
+                if self.water.view == crate::water::View::Settings {
+                    self.draw_title("Water settings", None, Some(Hit::WaterBack));
+                } else {
+                    self.draw_title("Water", Some(("Tracker", crate::water::BLUE)), None);
+                }
+                self.draw_water();
+            }
+            Page::Shelf => {
+                self.draw_title("Shelf", None, None);
+                self.draw_shelf();
+            }
+            Page::Todo => {
+                self.draw_title("To-do", Some(("Today", GREEN)), None);
+                self.draw_todo();
+            }
+        }
+        unsafe { self.gfx.dc.SetTransform(&Matrix3x2::identity()) };
+        self.canvas.off_x.set(0.0);
+        self.canvas.alpha.set(base);
+
+        // Page arrows and dots.
+        self.round_button(Hit::PageBack, EL + 17.0, MID_Y, 11.0, "\u{E76B}", CHIP);
+        self.round_button(Hit::PageNext, ER - 17.0, MID_Y, 11.0, "\u{E76C}", CHIP);
+        let n = PAGES.len() as f32;
+        let (dot, gap, wide) = (4.0, 6.0, 14.0);
+        let total = (n - 1.0) * (dot + gap) + wide;
+        let mut x = CX - total / 2.0;
+        let y = SIZE_EXPANDED.1 - 10.0;
+        for i in 0..PAGES.len() {
+            let on = i == self.page;
+            let w = if on { wide } else { dot };
+            let c = if on { WHITE } else if self.hot(Hit::Page(i as u8)) { GREY } else { DIM };
+            self.fill(rect(x, y - dot / 2.0, w, dot), dot / 2.0, c);
+            self.hit(Hit::Page(i as u8), rect(x - gap / 2.0, y - 7.0, w + gap, 14.0));
+            x += w + gap;
         }
     }
 
-    /// Battery ring: an arc for the charge level around the percentage, or a bolt while charging.
-    fn draw_battery(&mut self, x: f32, y: f32, size: f32, a: f32) {
+    /// Page title at the top left, optionally with a coloured second word or a back button.
+    pub fn draw_title(&self, first: &str, second: Option<(&str, D2D1_COLOR_F)>, back: Option<Hit>) {
+        let fonts = &self.gfx.fonts;
+        let mut x = CL;
+        if let Some(b) = back {
+            self.round_button(b, CL + 10.0, 20.0, 10.0, "\u{E76B}", CHIP);
+            x += 26.0;
+        }
+        self.text(first, &fonts.title, rect(x, 8.0, 220.0, 24.0), WHITE);
+        if let Some((s, c)) = second {
+            let w = self.width(first, &fonts.title);
+            self.text(s, &fonts.title, rect(x + w + 4.0, 8.0, 160.0, 24.0), c);
+        }
+    }
+
+    /// Battery, date and time at the top right; the same on every page.
+    fn draw_clock_header(&mut self) {
+        let fonts = &self.gfx.fonts;
+        let (time, date) = (self.clock.0.clone(), self.clock.1.clone());
+        let tw = self.width(&time, &fonts.osd);
+        let dw = self.width(&date, &fonts.body);
+        let right = CR;
+        self.text(&time, &fonts.osd, rect(right - tw, 8.0, tw + 2.0, 24.0), WHITE);
+        self.text(&date, &fonts.body, rect(right - tw - 8.0 - dw, 8.0, dw + 2.0, 24.0), GREY);
+        self.draw_battery(right - tw - 8.0 - dw - 26.0, 11.0, 18.0);
+    }
+
+    /// Battery ring: an arc for the charge level, with a bolt while charging.
+    fn draw_battery(&mut self, x: f32, y: f32, size: f32) {
         let Some(battery) = self.battery else { return };
-        let r = size / 2.0 - 2.0;
+        let r = size / 2.0 - 1.5;
         let c = Vector2 { X: x + size / 2.0, Y: y + size / 2.0 };
         if self.battery_ring.as_ref().is_none_or(|(b, _)| *b != battery) {
-            self.battery_ring = ring(&self.gfx.dc, battery, c, r).ok().map(|g| (battery, g));
+            self.battery_ring = arc_geometry(&self.gfx.dc, c, r, battery.percent as f32 / 100.0).ok().map(|g| (battery, g));
         }
         let colour = if battery.ac {
-            rgba(120, 220, 140, 1.0)
+            GREEN
         } else if battery.percent <= crate::power::LOW {
-            rgba(255, 110, 90, 1.0)
+            RED
         } else {
             WHITE
         };
-        let e = D2D1_ELLIPSE { point: c, radiusX: r, radiusY: r };
-        unsafe {
-            self.brush.SetColor(&with_alpha(DIM, a));
-            self.gfx.dc.DrawEllipse(&e, &self.brush, 2.5, None);
-            if let Some((_, g)) = &self.battery_ring {
-                self.brush.SetColor(&with_alpha(colour, a));
-                self.gfx.dc.DrawGeometry(g, &self.brush, 2.5, None);
+        self.ring(c.X, c.Y, r, 2.0, DIM);
+        if let Some((_, g)) = &self.battery_ring {
+            unsafe {
+                self.brush.SetColor(&self.a(colour));
+                self.gfx.dc.DrawGeometry(g, &self.brush, 2.0, None);
             }
         }
-        let fonts = &self.gfx.fonts;
-        let r = rect(x, y, size, size);
         if battery.ac {
-            self.text("\u{E945}", &fonts.icon, r, with_alpha(colour, a));
-        } else {
-            unsafe { fonts.small.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER).ok() };
-            self.text(&battery.percent.to_string(), &fonts.small, r, with_alpha(WHITE, a));
-            unsafe { fonts.small.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING).ok() };
+            self.icon(Icon::Glyph("\u{E945}"), c.X, c.Y, 5.0, colour);
         }
     }
 
-    fn draw_title(&mut self, title: &str, x: f32, y: f32, avail: f32, a: f32) {
+    fn draw_media(&mut self) {
+        let fonts = &self.gfx.fonts;
+        let accent = self.accent;
+        self.draw_title("Now", Some(("Playing", accent)), None);
+        let Some(media) = self.media.clone() else {
+            self.marquee = false;
+            self.icon(Icon::Glyph("\u{E8D6}"), CL + 30.0, MID_Y, 18.0, GREY);
+            self.text("Nothing playing", &fonts.title, rect(CL + 66.0, MID_Y - 22.0, 300.0, 22.0), WHITE);
+            let hint = "Start something in any player and it shows up here.";
+            self.text(hint, &fonts.small, rect(CL + 66.0, MID_Y + 2.0, 340.0, 16.0), GREY);
+            return;
+        };
+
+        let art = 88.0;
+        self.art(rect(CL, 40.0, art, art), 12.0);
+
+        let tx = CL + art + 16.0;
+        let tw = CR - tx;
+        self.draw_track_title(&media.title, tx, 40.0, tw);
+        let fonts = &self.gfx.fonts;
+        self.text(&media.artist, &fonts.body, rect(tx, 61.0, tw, 18.0), GREY);
+
+        // Current lyric line, or the album when there are no synced lyrics.
+        let pos = match self.seek {
+            Some(f) => f * media.duration,
+            None => media.position_now(),
+        };
+        let line = self.lyrics.as_ref().and_then(|l| l.line_at(pos + 0.25).map(|i| l.lines[i].1.clone()));
+        match line {
+            Some(l) if l.is_empty() => self.text("\u{266A}", &fonts.body, rect(tx, 80.0, tw, 18.0), accent),
+            Some(l) => self.text(&l, &fonts.body, rect(tx, 80.0, tw, 18.0), accent),
+            None => self.text(&media.album, &fonts.small, rect(tx, 80.0, tw, 18.0), with_alpha(GREY, 0.7)),
+        }
+
+        // Progress, draggable to seek.
+        let frac = if media.duration > 0.0 { (pos / media.duration).clamp(0.0, 1.0) } else { 0.0 };
+        let thick = if self.hot(Hit::Seek) || self.seek.is_some() { 6.0 } else { 4.0 };
+        let py = 106.0 - thick / 2.0;
+        self.fill(rect(tx, py, tw, thick), thick / 2.0, DIM);
+        self.fill(rect(tx, py, (tw * frac).max(thick), thick), thick / 2.0, WHITE);
+        if media.duration > 0.0 {
+            self.hit(Hit::Seek, rect(tx, 96.0, tw, 20.0));
+            self.seek_bar = (tx, tw);
+        }
+        self.text(&mmss(pos), &fonts.small, rect(tx, 116.0, 60.0, 16.0), GREY);
+        if media.duration > 0.0 {
+            let rest = format!("-{}", mmss(media.duration - pos));
+            self.text_at(&rest, &fonts.small, rect(CR - 60.0, 116.0, 60.0, 16.0), GREY, Align::Right);
+        }
+
+        // Transport controls.
+        let mid = tx + tw / 2.0;
+        let cy = 129.0;
+        for (hit, dx, glyph) in [
+            (Hit::Prev, -46.0, "\u{E892}"),
+            (Hit::PlayPause, 0.0, if media.playing { "\u{E769}" } else { "\u{E768}" }),
+            (Hit::Next, 46.0, "\u{E893}"),
+        ] {
+            let c = (mid + dx, cy);
+            if self.hot(hit) {
+                self.circle(c.0, c.1, 16.0, rgba(255, 255, 255, 0.14));
+            }
+            self.text_at(glyph, &self.gfx.fonts.icon_large, rect(c.0 - 18.0, c.1 - 15.0, 36.0, 30.0), WHITE, Align::Centre);
+            self.hit(hit, rect(c.0 - 18.0, c.1 - 15.0, 36.0, 30.0));
+        }
+    }
+
+    fn draw_track_title(&mut self, title: &str, x: f32, y: f32, avail: f32) {
         let stale = self.title_layout.as_ref().is_none_or(|(t, _, _)| t != title);
         if stale {
             let layout = unsafe { self.gfx.dwrite.CreateTextLayout(&utf16(title), &self.gfx.fonts.title, 10_000.0, 20.0) };
@@ -234,7 +595,7 @@ impl App {
         self.marquee = width > avail;
         let dc = &self.gfx.dc;
         unsafe {
-            self.brush.SetColor(&with_alpha(WHITE, a));
+            self.brush.SetColor(&self.a(WHITE));
             dc.PushAxisAlignedClip(&rect(x, y, avail, 20.0), D2D1_ANTIALIAS_MODE_ALIASED);
             if self.marquee {
                 let period = width + MARQUEE_GAP;
@@ -250,66 +611,72 @@ impl App {
         }
     }
 
-    fn draw_osd(&self, a: f32) {
+    fn draw_osd(&self) {
         let Some(kind) = self.osd else { return };
-        if kind == Osd::Toast {
-            return self.draw_toast(a);
+        match kind {
+            Osd::Toast => return self.draw_toast(),
+            Osd::Prompt => return self.draw_prompt(),
+            _ => {}
         }
         let (w, h) = SIZE_OSD;
         let left = CX - w / 2.0;
         let fonts = &self.gfx.fonts;
-        self.text(self.osd_icon, &fonts.icon, rect(left + 8.0, 0.0, 28.0, h), with_alpha(WHITE, a));
+        self.text_at(self.osd_icon, &fonts.icon, rect(left + 8.0, 0.0, 28.0, h), WHITE, Align::Centre);
         if kind.has_level() {
             let (bx, bw) = (left + 42.0, w - 42.0 - 46.0);
-            self.fill(rect(bx, h / 2.0 - 2.0, bw, 4.0), 2.0, with_alpha(DIM, a));
-            self.fill(rect(bx, h / 2.0 - 2.0, (bw * self.level.x.clamp(0.0, 1.0)).max(4.0), 4.0), 2.0, with_alpha(WHITE, a));
-            self.text(&self.osd_text, &fonts.osd, rect(left + w - 38.0, 0.0, 30.0, h), with_alpha(GREY, a));
+            self.fill(rect(bx, h / 2.0 - 2.0, bw, 4.0), 2.0, DIM);
+            self.fill(rect(bx, h / 2.0 - 2.0, (bw * self.level.x.clamp(0.0, 1.0)).max(4.0), 4.0), 2.0, WHITE);
+            self.text(&self.osd_text, &fonts.osd, rect(left + w - 38.0, 0.0, 30.0, h), GREY);
             return;
         }
         let detail_w = if self.osd_detail.is_empty() { 0.0 } else { 96.0 };
-        self.text(&self.osd_text, &fonts.osd, rect(left + 42.0, 0.0, w - 54.0 - detail_w, h), with_alpha(WHITE, a));
+        self.text(&self.osd_text, &fonts.osd, rect(left + 42.0, 0.0, w - 54.0 - detail_w, h), WHITE);
         if detail_w > 0.0 {
-            unsafe { fonts.body.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING).ok() };
-            self.text(&self.osd_detail, &fonts.body, rect(left + w - 14.0 - detail_w, 0.0, detail_w, h), with_alpha(GREY, a));
-            unsafe { fonts.body.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING).ok() };
+            self.text_at(&self.osd_detail, &fonts.body, rect(left + w - 14.0 - detail_w, 0.0, detail_w, h), GREY, Align::Right);
         }
     }
 
-    fn draw_toast(&self, a: f32) {
+    fn draw_toast(&self) {
         let Some(t) = &self.toast else { return };
         let (w, h) = SIZE_TOAST;
         let left = CX - w / 2.0;
         let fonts = &self.gfx.fonts;
-        self.fill(rect(left + 14.0, (h - 32.0) / 2.0, 32.0, 32.0), 9.0, with_alpha(DIM, a));
-        self.text(self.osd_icon, &fonts.icon, rect(left + 14.0, (h - 32.0) / 2.0, 32.0, 32.0), with_alpha(WHITE, a));
+        self.fill(rect(left + 14.0, (h - 32.0) / 2.0, 32.0, 32.0), 9.0, DIM);
+        self.text_at(self.osd_icon, &fonts.icon, rect(left + 14.0, (h - 32.0) / 2.0, 32.0, 32.0), WHITE, Align::Centre);
         let (tx, tw) = (left + 58.0, w - 58.0 - 18.0);
-        self.text(&t.app, &fonts.small, rect(tx, 8.0, tw, 14.0), with_alpha(GREY, a));
-        self.text(&t.title, &fonts.osd, rect(tx, 22.0, tw, 18.0), with_alpha(WHITE, a));
-        self.text(&t.body, &fonts.small, rect(tx, 40.0, tw, 16.0), with_alpha(GREY, a));
+        self.text(&t.app, &fonts.small, rect(tx, 8.0, tw, 14.0), GREY);
+        self.text(&t.title, &fonts.osd, rect(tx, 22.0, tw, 18.0), WHITE);
+        self.text(&t.body, &fonts.small, rect(tx, 40.0, tw, 16.0), GREY);
     }
 
-    /// Transport button hit rectangles in window DIPs (only meaningful while expanded with media).
-    pub fn buttons(&self) -> [(Button, D2D_RECT_F); 3] {
-        let (w, h) = SIZE_EXPANDED;
+    /// A reminder with up to two buttons (water, tasks, focus rounds).
+    fn draw_prompt(&self) {
+        let Some(p) = &self.prompt else { return };
+        let (w, h) = SIZE_PROMPT;
         let left = CX - w / 2.0;
-        let tx = left + 22.0 + 100.0 + 18.0;
-        let mid = (tx + left + w - 22.0) / 2.0;
-        let cy = h - 26.0;
-        let r = |dx: f32| rect(mid + dx - 18.0, cy - 16.0, 36.0, 32.0);
-        [(Button::Prev, r(-52.0)), (Button::PlayPause, r(0.0)), (Button::Next, r(52.0))]
-    }
-
-    pub fn button_at(&self, x: f32, y: f32) -> Option<Button> {
-        if !self.hover || self.osd.is_some() || self.media.is_none() {
-            return None;
+        let fonts = &self.gfx.fonts;
+        let tile = rect(left + 14.0, (h - 34.0) / 2.0, 34.0, 34.0);
+        self.fill(tile, 10.0, with_alpha(p.tint, 0.22));
+        self.icon(p.icon, left + 31.0, h / 2.0, if p.icon == Icon::Drop { 16.0 } else { 9.0 }, p.tint);
+        let bw = 76.0;
+        let buttons = p.actions.len() as f32;
+        let tx = left + 60.0;
+        let tw = w - 60.0 - 16.0 - buttons * (bw + 6.0);
+        self.text(&p.title, &fonts.osd, rect(tx, 13.0, tw, 20.0), WHITE);
+        self.text(&p.body, &fonts.small, rect(tx, 33.0, tw, 16.0), GREY);
+        let mut x = left + w - 16.0 - buttons * (bw + 6.0) + 6.0;
+        for (i, (label, _)) in p.actions.iter().enumerate() {
+            let last = i + 1 == p.actions.len();
+            let style = if last { Style::Tint(p.tint) } else { Style::Plain };
+            self.pill_button(Hit::Prompt(i as u8), rect(x, (h - 28.0) / 2.0, bw, 28.0), None, label, style);
+            x += bw + 6.0;
         }
-        self.buttons().into_iter().find(|(_, r)| contains(r, x, y)).map(|(b, _)| b)
     }
 }
 
-/// Clockwise arc from twelve o'clock covering the charge level.
-fn ring(dc: &ID2D1DeviceContext, b: Battery, c: Vector2, r: f32) -> Result<ID2D1PathGeometry> {
-    let sweep = (b.percent as f32 * 3.6).min(359.9).to_radians();
+/// Clockwise arc from twelve o'clock covering `frac` of a circle.
+fn arc_geometry(dc: &ID2D1DeviceContext, c: Vector2, r: f32, frac: f32) -> Result<ID2D1PathGeometry> {
+    let sweep = (frac * 360.0).clamp(0.1, 359.9).to_radians();
     unsafe {
         let geometry = dc.GetFactory()?.CreatePathGeometry()?;
         let sink = geometry.Open()?;
@@ -326,3 +693,4 @@ fn ring(dc: &ID2D1DeviceContext, b: Battery, c: Vector2, r: f32) -> Result<ID2D1
         Ok(geometry)
     }
 }
+

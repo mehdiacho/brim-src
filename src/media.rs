@@ -67,6 +67,8 @@ pub enum Cmd {
     PlayPause,
     Next,
     Prev,
+    /// Jump to this many seconds in.
+    Seek(f32),
 }
 
 pub fn spawn() -> Sender<Cmd> {
@@ -100,6 +102,7 @@ fn run(rx: mpsc::Receiver<Cmd>) -> Result<()> {
                         Cmd::PlayPause => s.TryTogglePlayPauseAsync(),
                         Cmd::Next => s.TrySkipNextAsync(),
                         Cmd::Prev => s.TrySkipPreviousAsync(),
+                        Cmd::Seek(secs) => s.TryChangePlaybackPositionAsync((secs.max(0.0) as f64 * 1e7) as i64),
                     };
                     let _ = op.and_then(|op| op.join());
                 }

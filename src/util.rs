@@ -107,3 +107,39 @@ pub fn mmss(secs: f32) -> String {
     let s = secs.max(0.0) as u32;
     format!("{}:{:02}", s / 60, s % 60)
 }
+
+/// Minutes after midnight as hh:mm.
+pub fn hhmm(minutes: u32) -> String {
+    format!("{:02}:{:02}", minutes / 60 % 24, minutes % 60)
+}
+
+/// Local (day as yyyymmdd, minutes after midnight).
+pub fn local_now() -> (u32, u32) {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    (t.wYear as u32 * 10_000 + t.wMonth as u32 * 100 + t.wDay as u32, t.wHour as u32 * 60 + t.wMinute as u32)
+}
+
+/// Write `text` to `name` in the data folder atomically: a temporary file, flushed, then renamed
+/// over the old one, so a crash mid-save never leaves half a file.
+pub fn save_text(name: &str, text: &str) {
+    let path = data_dir().join(name);
+    let tmp = path.with_extension("tmp");
+    let ok = std::fs::File::create(&tmp).and_then(|mut f| {
+        f.write_all(text.as_bytes())?;
+        f.sync_all()
+    });
+    if ok.is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    } else {
+        log(format!("save {name} failed"));
+    }
+}
+
+/// `key=value` lines from a file in the data folder (empty if it doesn't exist).
+pub fn load_pairs(name: &str) -> Vec<(String, String)> {
+    let Ok(text) = std::fs::read_to_string(data_dir().join(name)) else { return Vec::new() };
+    text.lines()
+        .filter_map(|l| l.split_once('='))
+        .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        .collect()
+}

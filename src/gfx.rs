@@ -33,6 +33,8 @@ pub struct Gfx {
     pub height: u32,
     pub scale: f32,
     pub fonts: Fonts,
+    /// Round line caps, for progress arcs.
+    pub round_caps: Option<ID2D1StrokeStyle>,
 }
 
 const SWAP_FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
@@ -45,6 +47,11 @@ pub struct Fonts {
     pub icon: IDWriteTextFormat,
     pub icon_large: IDWriteTextFormat,
     pub osd: IDWriteTextFormat,
+    pub tiny: IDWriteTextFormat,
+    pub label: IDWriteTextFormat,
+    pub big: IDWriteTextFormat,
+    pub icon_small: IDWriteTextFormat,
+    pub icon_huge: IDWriteTextFormat,
 }
 
 fn create_device() -> Result<ID3D11Device> {
@@ -101,8 +108,13 @@ impl Fonts {
             icon: text_format(dwrite, &icons, DWRITE_FONT_WEIGHT_NORMAL, 14.0)?,
             icon_large: text_format(dwrite, &icons, DWRITE_FONT_WEIGHT_NORMAL, 20.0)?,
             osd: text_format(dwrite, &ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.5)?,
+            tiny: text_format(dwrite, &ui, DWRITE_FONT_WEIGHT_NORMAL, 9.5)?,
+            label: text_format(dwrite, &ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.5)?,
+            big: text_format(dwrite, &display, DWRITE_FONT_WEIGHT_BOLD, 30.0)?,
+            icon_small: text_format(dwrite, &icons, DWRITE_FONT_WEIGHT_NORMAL, 10.0)?,
+            icon_huge: text_format(dwrite, &icons, DWRITE_FONT_WEIGHT_NORMAL, 26.0)?,
         };
-        for f in [&fonts.icon, &fonts.icon_large] {
+        for f in [&fonts.icon, &fonts.icon_large, &fonts.icon_small, &fonts.icon_huge] {
             unsafe { f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)? };
         }
         Ok(fonts)
@@ -145,7 +157,13 @@ impl Gfx {
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let fonts = Fonts::new(&dwrite)?;
 
-            let gfx = Self { _d3d: d3d, dc, dwrite, swap, latency, _dcomp: dcomp, _target: target, _visual: visual, width, height, scale, fonts };
+            let caps = D2D1_STROKE_STYLE_PROPERTIES1 {
+                startCap: D2D1_CAP_STYLE_ROUND,
+                endCap: D2D1_CAP_STYLE_ROUND,
+                ..Default::default()
+            };
+            let round_caps = d2d.CreateStrokeStyle(&caps, None).ok().and_then(|s| s.cast::<ID2D1StrokeStyle>().ok());
+            let gfx = Self { _d3d: d3d, dc, dwrite, swap, latency, _dcomp: dcomp, _target: target, _visual: visual, width, height, scale, fonts, round_caps };
             Ok(gfx)
         }
     }

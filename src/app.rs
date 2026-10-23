@@ -6,6 +6,8 @@
 //! a 1 s timer that re-asserts topmost, a 5 s idle check and a one-shot working-set trim at 8 s.
 
 use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 use std::time::Instant;
 
@@ -23,16 +25,23 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
 
+use crate::chime::{self, Chime};
+use crate::draw::{Canvas, GREEN, Icon};
 use crate::gfx::Gfx;
 use crate::lyrics::Lyrics;
+use crate::mascot::{self, Mascot};
 use crate::media::{self, ART_PX, Cmd, MediaInfo, SHARED};
 use crate::network::{self, Link, Net};
 use crate::notifications::{self, Toast};
+use crate::pomodoro::{self, Pomodoro};
 use crate::power::{self, Alert, Battery};
 use crate::settings::Settings;
+use crate::shelf::{self, Shelf, ShelfHit};
 use crate::spring::{Spring, preset, substeps};
+use crate::todo::{Todo, TodoHit};
 use crate::update::{self, Status};
-use crate::util::{self, from_wide, log, rgba};
+use crate::util::{self, from_wide, local_now, log, rgba};
+use crate::water::{self, Water};
 use crate::{audio, bluetooth, feedback, hooks, tray};
 
 pub const WM_MEDIA: u32 = WM_APP + 1;
@@ -46,6 +55,12 @@ pub const WM_CAPS: u32 = WM_APP + 10;
 pub const WM_LAYOUT: u32 = WM_APP + 11;
 pub const WM_ART: u32 = WM_APP + 12;
 pub const WM_UPDATE: u32 = WM_APP + 13;
+/// Shelf thumbnails decoded on the worker thread are ready.
+pub const WM_SHELF: u32 = WM_APP + 14;
+/// Start dragging a shelf item out. Handled without the app borrowed: the drag is modal.
+pub const WM_SHELF_DRAG: u32 = WM_APP + 15;
+/// From the drop target: wParam 1 a drag entered, 0 it left, 2 something was dropped.
+pub const WM_DRAG: u32 = WM_APP + 16;
 pub const WM_TRAY: u32 = WM_APP + 20;
 
 // Lives in Win32_UI_Controls, which is otherwise unneeded.
@@ -72,18 +87,26 @@ pub const WIN_H: f32 = 190.0;
 
 pub const SIZE_IDLE: (f32, f32) = (112.0, 14.0);
 pub const SIZE_LIVE: (f32, f32) = (200.0, 26.0);
-pub const SIZE_EXPANDED: (f32, f32) = (520.0, 150.0);
+pub const SIZE_EXPANDED: (f32, f32) = (500.0, 164.0);
 pub const SIZE_OSD: (f32, f32) = (260.0, 34.0);
 pub const SIZE_TOAST: (f32, f32) = (380.0, 64.0);
+pub const SIZE_PROMPT: (f32, f32) = (420.0, 64.0);
 
 const OSD_MS: u32 = 1500;
 const STATUS_MS: u32 = 2500;
 const TOAST_MS: u32 = 4000;
+/// Reminders with buttons wait this long for an answer; plain notices go sooner.
+const PROMPT_MS: u32 = 15_000;
+const NOTICE_MS: u32 = 6_000;
 /// Network changes arrive in bursts; wait this long after the last one before reading status.
 const NETWORK_SETTLE_MS: u32 = 1000;
 const AUTO_COLLAPSE_MS: u32 = 10_000;
 /// With automatic installs on, a ready update waits for this much input idle time.
 const AUTO_INSTALL_IDLE_MS: u32 = 120_000;
+/// Pointer travel (DIPs) with the button held before a press on a shelf item becomes a drag.
+const DRAG_START: f32 = 6.0;
+/// One notch of a mouse wheel.
+const WHEEL_STEP: i32 = 120;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Osd {
@@ -96,6 +119,8 @@ pub enum Osd {
     Bluetooth,
     Toast,
     Update,
+    /// A reminder or notice, with up to two buttons (`App::prompt`).
+    Prompt,
 }
 
 impl Osd {
@@ -106,10 +131,63 @@ impl Osd {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Button {
+pub enum Page {
+    Media,
+    Focus,
+    Water,
+    Shelf,
+    Todo,
+}
+
+pub const PAGES: [Page; 5] = [Page::Media, Page::Focus, Page::Water, Page::Shelf, Page::Todo];
+
+/// Everything clickable. The drawing code registers each with its rectangle as it draws.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Hit {
     Prev,
     PlayPause,
     Next,
+    Seek,
+    PageBack,
+    PageNext,
+    Page(u8),
+    FocusToggle,
+    FocusReset,
+    FocusMode(pomodoro::Mode),
+    Drink,
+    WaterBell,
+    WaterSettings,
+    WaterBack,
+    WaterSub(u8),
+    Bottle(bool),
+    /// Index into `water::GOALS`.
+    Goal(u8),
+    StartTime(bool),
+    EndTime(bool),
+    WaterReset,
+    Shelf(ShelfHit),
+    Todo(TodoHit),
+    /// A prompt button, by index.
+    Prompt(u8),
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Action {
+    Snooze,
+    Drank,
+    Refilled,
+    TaskLater(u32),
+    TaskStart(u32),
+    Dismiss,
+}
+
+pub struct Prompt {
+    pub icon: Icon,
+    pub tint: D2D1_COLOR_F,
+    pub title: String,
+    pub body: String,
+    /// Up to two buttons; the last is drawn as the primary one.
+    pub actions: Vec<(&'static str, Action)>,
 }
 
 pub struct App {
@@ -130,16 +208,33 @@ pub struct App {
     pub a_osd: Spring,
     /// Level bar for the volume and brightness OSDs.
     pub level: Spring,
+    /// Slide-in of the current page, 0 → 1.
+    pub page_t: Spring,
 
     pub hover: bool,
     tracking: bool,
-    pub hot: Option<Button>,
+    pub hot: Option<Hit>,
+    /// What the button went down on, and where.
+    press: Option<(Hit, f32, f32)>,
+    /// Fraction of the track while the progress bar is being dragged.
+    pub seek: Option<f32>,
+    /// Left edge and width of the progress bar as last drawn.
+    pub seek_bar: (f32, f32),
+    pub canvas: Canvas,
+    pub page: usize,
+    /// +1 when the page came in from the right, -1 from the left.
+    pub page_dir: f32,
+    wheel: i32,
+
     pub osd: Option<Osd>,
     pub osd_icon: &'static str,
     pub osd_text: String,
     /// Right-aligned secondary text (a percentage, a link name).
     pub osd_detail: String,
     pub toast: Option<Toast>,
+    pub prompt: Option<Prompt>,
+    /// Prompts waiting their turn, or pushed aside by a quick OSD.
+    prompts: VecDeque<Prompt>,
     pub battery: Option<Battery>,
     /// Battery ring arc, rebuilt only when the battery reading changes (as Nusa does).
     pub battery_ring: Option<(Battery, ID2D1PathGeometry)>,
@@ -155,13 +250,29 @@ pub struct App {
     pub marquee: bool,
     pub clock: (String, String),
 
+    pub pomodoro: Pomodoro,
+    pub water: Water,
+    pub todo: Todo,
+    pub shelf: Shelf,
+    pub mascot: Mascot,
+    /// (yyyymmdd, minute of the day) as of the last tick.
+    pub now: (u32, u32),
+    /// The window has keyboard focus, for typing into the to-do form.
+    pub focused: bool,
+    /// Window that had the foreground before we took it, given back afterwards.
+    prev_foreground: HWND,
+    /// Something is being dragged over the notch.
+    pub drag_over: bool,
+    /// Shelf file waiting for `WM_SHELF_DRAG`.
+    pub drag_out: Option<PathBuf>,
+
     media_tx: Sender<Cmd>,
     update_tx: Sender<update::Req>,
     /// Version already announced by a tray balloon, so each release is announced once.
     announced: String,
     /// Set when this run is the first after an update, for a notice once the intro finishes.
     updated: bool,
-    dirty: bool,
+    pub dirty: bool,
     hidden: bool,
     region: (i32, i32, i32, i32),
     taskbar_created: u32,
@@ -276,6 +387,7 @@ impl App {
             network::watch();
             power::register(hwnd);
             tray::add(hwnd);
+            shelf::register(hwnd);
             let taskbar_created = RegisterWindowMessageW(w!("TaskbarCreated"));
 
             SetTimer(Some(hwnd), T_TICK, 1000, None);
@@ -284,6 +396,8 @@ impl App {
             SetTimer(Some(hwnd), T_INTRO, 300, None);
 
             let now = Instant::now();
+            let page = settings.page.min(PAGES.len() - 1);
+            let (day, minute) = local_now();
             let mut app = Self {
                 hwnd,
                 gfx,
@@ -299,14 +413,24 @@ impl App {
                 a_exp: Spring::new(0.0, preset::CRITICAL),
                 a_osd: Spring::new(0.0, preset::CRITICAL),
                 level: Spring::new(0.0, preset::FAST),
+                page_t: Spring::new(1.0, preset::CRITICAL),
                 hover: false,
                 tracking: false,
                 hot: None,
+                press: None,
+                seek: None,
+                seek_bar: (0.0, 0.0),
+                canvas: Canvas::default(),
+                page,
+                page_dir: 1.0,
+                wheel: 0,
                 osd: None,
                 osd_icon: "",
                 osd_text: String::new(),
                 osd_detail: String::new(),
                 toast: None,
+                prompt: None,
+                prompts: VecDeque::new(),
                 battery: power::battery(),
                 battery_ring: None,
                 net: network::status(),
@@ -319,6 +443,16 @@ impl App {
                 title_layout: None,
                 marquee: false,
                 clock: clock_strings(),
+                pomodoro: Pomodoro::new(),
+                water: Water::load(),
+                todo: Todo::load(),
+                shelf: Shelf::load(),
+                mascot: Mascot::default(),
+                now: (day, minute),
+                focused: false,
+                prev_foreground: HWND::default(),
+                drag_over: false,
+                drag_out: None,
                 media_tx,
                 update_tx,
                 announced: String::new(),
@@ -328,35 +462,52 @@ impl App {
                 region: (0, 0, 0, 0),
                 taskbar_created,
             };
+            app.water.roll(day);
+            app.todo.roll(day);
+            app.retarget();
             app.update_region();
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             Ok(app)
         }
     }
 
-    fn springs(&mut self) -> [&mut Spring; 7] {
-        [&mut self.w, &mut self.h, &mut self.intro, &mut self.a_live, &mut self.a_exp, &mut self.a_osd, &mut self.level]
+    fn springs(&mut self) -> [&mut Spring; 8] {
+        [
+            &mut self.w,
+            &mut self.h,
+            &mut self.intro,
+            &mut self.a_live,
+            &mut self.a_exp,
+            &mut self.a_osd,
+            &mut self.level,
+            &mut self.page_t,
+        ]
     }
 
+    /// The collapsed notch shows a live activity: something playing, or a focus round running.
     pub fn live(&self) -> bool {
-        !self.settings.minimal && self.media.is_some()
+        !self.settings.minimal && (self.media.is_some() || self.pomodoro.running())
     }
 
     fn playing(&self) -> bool {
         self.media.as_ref().is_some_and(|m| m.playing)
     }
 
+    /// Stay expanded whatever the pointer does: typing into the form, a drag over the notch, or
+    /// dragging the progress bar.
+    fn keep_open(&self) -> bool {
+        (self.todo.form.is_some() && self.focused) || self.drag_over || self.seek.is_some()
+    }
+
     fn retarget(&mut self) {
-        let (w, h) = if self.osd == Some(Osd::Toast) {
-            SIZE_TOAST
-        } else if self.osd.is_some() {
-            SIZE_OSD
-        } else if self.hover {
-            SIZE_EXPANDED
-        } else if self.live() {
-            SIZE_LIVE
-        } else {
-            SIZE_IDLE
+        let (w, h) = match self.osd {
+            Some(Osd::Toast) => SIZE_TOAST,
+            Some(Osd::Prompt) => SIZE_PROMPT,
+            Some(_) => SIZE_OSD,
+            None if self.hover => SIZE_EXPANDED,
+            None if self.live() => SIZE_LIVE,
+            None if self.settings.mascot => mascot::SIZE,
+            None => SIZE_IDLE,
         };
         self.w.set(w);
         self.h.set(h);
@@ -413,6 +564,7 @@ impl App {
                 self.battery_ring = None;
                 self.art_key = 0;
                 self.load_art();
+                self.on_shelf_thumbs();
             }
             Err(e) => log(format!("device recreate failed: {e}")),
         }
@@ -453,12 +605,34 @@ impl App {
         self.dirty = true;
     }
 
+    /// Pointer position in window DIPs, and whether it's over the pill.
+    fn cursor(&self) -> Option<(f32, f32, bool)> {
+        let mut pt = POINT::default();
+        let mut wr = RECT::default();
+        unsafe {
+            GetCursorPos(&mut pt).ok()?;
+            GetWindowRect(self.hwnd, &mut wr).ok()?;
+        }
+        let s = self.gfx.scale;
+        let (x, y) = ((pt.x - wr.left) as f32 / s, (pt.y - wr.top) as f32 / s);
+        let (px, pw, ph, _) = self.pill();
+        Some((x, y, x >= px && x <= px + pw && y >= 0.0 && y <= ph))
+    }
+
     fn show_osd(&mut self, kind: Osd, icon: &'static str, text: impl Into<String>, detail: impl Into<String>) {
+        // A quick OSD pushes a reminder aside rather than losing it.
+        if kind != Osd::Prompt
+            && let Some(p) = self.prompt.take()
+        {
+            self.prompts.push_front(p);
+        }
         self.osd = Some(kind);
         self.osd_icon = icon;
         self.osd_text = text.into();
         self.osd_detail = detail.into();
         let ms = match kind {
+            Osd::Prompt if self.prompt.as_ref().is_some_and(|p| !p.actions.is_empty()) => PROMPT_MS,
+            Osd::Prompt => NOTICE_MS,
             Osd::Toast | Osd::Update => TOAST_MS,
             Osd::Battery | Osd::Network | Osd::Bluetooth => STATUS_MS,
             _ => OSD_MS,
@@ -467,6 +641,29 @@ impl App {
             SetTimer(Some(self.hwnd), T_OSD_HIDE, ms, None);
         }
         self.retarget();
+    }
+
+    /// Show a reminder now, or after the one already on screen.
+    pub fn show_prompt(&mut self, p: Prompt) {
+        if self.osd == Some(Osd::Prompt) {
+            self.prompts.push_back(p);
+            return;
+        }
+        self.prompt = Some(p);
+        self.show_osd(Osd::Prompt, "", "", "");
+    }
+
+    fn hide_osd(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), T_OSD_HIDE);
+        }
+        self.osd = None;
+        self.toast = None;
+        self.prompt = None;
+        match self.prompts.pop_front() {
+            Some(p) => self.show_prompt(p),
+            None => self.retarget(),
+        }
     }
 
     fn show_level(&mut self, kind: Osd, icon: &'static str, level: f32) {
@@ -590,7 +787,7 @@ impl App {
                     let _ = GetLastInputInfo(&mut lii);
                     GetTickCount().wrapping_sub(lii.dwTime)
                 };
-                if self.hover && idle > AUTO_COLLAPSE_MS {
+                if self.hover && idle > AUTO_COLLAPSE_MS && !self.keep_open() {
                     self.hover = false;
                     self.retarget();
                 }
@@ -632,12 +829,12 @@ impl App {
                 self.show_osd(Osd::Layout, "\u{E774}", keyboard_layout_name(), "");
             }
             T_OSD_HIDE => {
-                unsafe {
-                    let _ = KillTimer(hwnd, T_OSD_HIDE);
+                // A reminder waits while the pointer is on it.
+                if self.osd == Some(Osd::Prompt) && self.cursor().is_some_and(|c| c.2) {
+                    unsafe { SetTimer(hwnd, T_OSD_HIDE, 2000, None) };
+                    return;
                 }
-                self.osd = None;
-                self.toast = None;
-                self.retarget();
+                self.hide_osd();
             }
             T_NETWORK => {
                 unsafe {
@@ -646,11 +843,25 @@ impl App {
                 self.on_network();
             }
             T_COLLAPSE => {
+                if self.keep_open() {
+                    unsafe {
+                        let _ = KillTimer(hwnd, T_COLLAPSE);
+                    }
+                    return;
+                }
+                // Still over the pill (a drop, or the end of a captured drag): check again shortly
+                // rather than trusting that a move will arrive before the pointer leaves.
+                if self.cursor().is_some_and(|c| c.2) {
+                    self.tracking = false;
+                    unsafe { SetTimer(hwnd, T_COLLAPSE, 500, None) };
+                    return;
+                }
                 unsafe {
                     let _ = KillTimer(hwnd, T_COLLAPSE);
                 }
                 self.hover = false;
                 self.hot = None;
+                self.press = None;
                 self.retarget();
             }
             T_MENU => {
@@ -662,7 +873,8 @@ impl App {
         }
     }
 
-    /// 1 s heartbeat: clock, lyric line, and re-asserting topmost over other topmost windows.
+    /// 1 s heartbeat: clock, lyric line, timers and reminders, and re-asserting topmost over
+    /// other topmost windows.
     fn tick(&mut self) {
         let clock = clock_strings();
         if clock != self.clock {
@@ -677,11 +889,60 @@ impl App {
             self.lyric_idx = idx;
             self.dirty = true;
         }
+        if let Some(ended) = self.pomodoro.poll() {
+            self.on_phase_end(ended);
+        }
+        let now = local_now();
+        if now != self.now {
+            self.now = now;
+            self.on_minute(now.0, now.1);
+        }
         if !self.hidden {
             unsafe {
                 let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
         }
+    }
+
+    /// Once a minute: roll the day over and fire any reminders that are due.
+    fn on_minute(&mut self, day: u32, minute: u32) {
+        self.water.roll(day);
+        self.todo.roll(day);
+        if self.water.due(minute) {
+            chime::play(Chime::Water);
+            self.show_prompt(Prompt {
+                icon: Icon::Drop,
+                tint: water::BLUE,
+                title: "Time for a sip".into(),
+                body: format!("About {} ml keeps you on track", self.water.sip()),
+                actions: vec![("Later", Action::Snooze), ("Drank", Action::Drank)],
+            });
+        }
+        while let Some((id, title)) = self.todo.due(minute) {
+            chime::play(Chime::Task);
+            self.show_prompt(Prompt {
+                icon: Icon::Glyph("\u{E823}"),
+                tint: GREEN,
+                title: "Task time".into(),
+                body: title,
+                actions: vec![("Later", Action::TaskLater(id)), ("Start", Action::TaskStart(id))],
+            });
+        }
+    }
+
+    fn on_phase_end(&mut self, ended: pomodoro::Mode) {
+        let next = self.pomodoro.mode;
+        let mins = (next.secs() / 60.0).round() as u32;
+        let (chime, glyph, title, body) = match ended {
+            pomodoro::Mode::Focus => {
+                (Chime::Rest, "\u{E708}", "Round done, take a breather".to_string(), format!("{} · {mins} min", next.label()))
+            }
+            _ => (Chime::Focus, "\u{E916}", "Break's over".to_string(), format!("Back to focus · {mins} min")),
+        };
+        chime::play(chime);
+        self.mascot.cheer();
+        self.show_prompt(Prompt { icon: Icon::Glyph(glyph), tint: next.color(), title, body, actions: Vec::new() });
+        self.retarget();
     }
 
     fn on_media(&mut self) {
@@ -692,6 +953,7 @@ impl App {
             self.lyrics = None;
             self.lyric_idx = None;
             self.title_layout = None;
+            self.seek = None;
         }
         self.retarget();
     }
@@ -741,6 +1003,61 @@ impl App {
         }
     }
 
+    /// Switch the expanded panel to page `i`, sliding it in from the side it came from.
+    pub fn set_page(&mut self, i: usize) {
+        let n = PAGES.len();
+        let i = i % n;
+        if i == self.page {
+            return;
+        }
+        self.page_dir = if (i + n - self.page) % n <= n / 2 { 1.0 } else { -1.0 };
+        self.page = i;
+        self.page_t.x = 0.0;
+        self.page_t.v = 0.0;
+        self.page_t.set(1.0);
+        self.hot = None;
+        self.settings.page = i;
+        self.settings.save();
+        self.dirty = true;
+    }
+
+    fn show_page(&mut self, page: Page) {
+        if let Some(i) = PAGES.iter().position(|p| *p == page) {
+            self.set_page(i);
+        }
+    }
+
+    /// Take keyboard focus (for the to-do form). The window is `WS_EX_NOACTIVATE`, so clicks
+    /// never activate it; this is the only way it gets focus.
+    pub fn request_focus(&mut self) {
+        if self.focused {
+            return;
+        }
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg != self.hwnd {
+                self.prev_foreground = fg;
+            }
+            let _ = SetForegroundWindow(self.hwnd);
+            let _ = SetFocus(Some(self.hwnd));
+        }
+        self.focused = true;
+    }
+
+    /// Give keyboard focus back to whatever had it before `request_focus`.
+    pub fn release_focus(&mut self) {
+        if !self.focused {
+            return;
+        }
+        self.focused = false;
+        let prev = std::mem::take(&mut self.prev_foreground);
+        unsafe {
+            if !prev.is_invalid() && IsWindow(Some(prev)).as_bool() {
+                let _ = SetForegroundWindow(prev);
+            }
+        }
+    }
+
     fn mouse_move(&mut self, x: f32, y: f32) {
         unsafe {
             if !self.tracking {
@@ -758,7 +1075,27 @@ impl App {
             self.hover = true;
             self.retarget();
         }
-        let hot = self.button_at(x, y);
+        if self.seek.is_some() {
+            self.seek = Some(self.seek_fraction(x));
+            self.dirty = true;
+            return;
+        }
+        if let Some((Hit::Shelf(h), x0, y0)) = self.press
+            && ((x - x0).powi(2) + (y - y0).powi(2)).sqrt() > DRAG_START
+        {
+            self.press = None;
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            if let Some(path) = self.shelf_drag_begin(h) {
+                self.drag_out = Some(path);
+                unsafe {
+                    let _ = PostMessageW(Some(self.hwnd), WM_SHELF_DRAG, WPARAM(0), LPARAM(0));
+                }
+            }
+            return;
+        }
+        let hot = self.hit_at(x, y);
         if hot != self.hot {
             self.hot = hot;
             self.dirty = true;
@@ -772,25 +1109,238 @@ impl App {
         }
     }
 
-    fn click(&mut self, x: f32, y: f32) {
+    fn seek_fraction(&self, x: f32) -> f32 {
+        let (left, width) = self.seek_bar;
+        if width <= 0.0 { 0.0 } else { ((x - left) / width).clamp(0.0, 1.0) }
+    }
+
+    fn button_down(&mut self, x: f32, y: f32) {
+        let Some(h) = self.hit_at(x, y) else {
+            self.press = None;
+            return;
+        };
+        unsafe {
+            SetCapture(self.hwnd);
+        }
+        if h == Hit::Seek {
+            self.seek = Some(self.seek_fraction(x));
+            self.dirty = true;
+        } else {
+            self.press = Some((h, x, y));
+        }
+    }
+
+    fn button_up(&mut self, x: f32, y: f32) {
+        let had_capture = unsafe { GetCapture() } == self.hwnd;
+        if had_capture {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
+        if let Some(f) = self.seek.take() {
+            if let Some(m) = self.media.as_mut() {
+                let secs = f * m.duration;
+                m.position = secs;
+                m.sampled = Instant::now();
+                let _ = self.media_tx.send(Cmd::Seek(secs));
+            }
+            self.dirty = true;
+            self.collapse_check();
+            return;
+        }
         if self.osd == Some(Osd::Update) {
+            self.press = None;
             self.install_update();
             return;
         }
-        let cmd = match self.button_at(x, y) {
-            Some(Button::Prev) => Cmd::Prev,
-            Some(Button::PlayPause) => Cmd::PlayPause,
-            Some(Button::Next) => Cmd::Next,
-            None => return,
-        };
-        // Optimistic toggle so the glyph flips immediately; the next poll confirms it.
-        if let (Cmd::PlayPause, Some(m)) = (cmd, self.media.as_mut()) {
-            m.position = m.position_now();
-            m.sampled = Instant::now();
-            m.playing = !m.playing;
-            self.dirty = true;
+        let Some((h, _, _)) = self.press.take() else { return };
+        if self.hit_at(x, y) == Some(h) {
+            self.activate(h);
         }
-        let _ = self.media_tx.send(cmd);
+        if had_capture {
+            self.collapse_check();
+        }
+    }
+
+    /// After a captured gesture the pointer may have ended up outside without a leave event.
+    fn collapse_check(&mut self) {
+        self.tracking = false;
+        unsafe {
+            SetTimer(Some(self.hwnd), T_COLLAPSE, 250, None);
+        }
+    }
+
+    fn wheel(&mut self, delta: i32, x: f32, y: f32) {
+        if !self.hover || self.osd.is_some() {
+            return;
+        }
+        let scrolled = match PAGES[self.page] {
+            Page::Shelf => self.shelf_scroll(delta, x, y),
+            Page::Todo => self.todo_scroll(delta, x, y),
+            _ => false,
+        };
+        if scrolled {
+            self.wheel = 0;
+            self.dirty = true;
+            return;
+        }
+        self.wheel += delta;
+        if self.wheel.abs() >= WHEEL_STEP {
+            let n = PAGES.len();
+            let next = if self.wheel < 0 { self.page + 1 } else { self.page + n - 1 };
+            self.wheel = 0;
+            self.set_page(next);
+        }
+    }
+
+    fn activate(&mut self, h: Hit) {
+        let minute = self.now.1;
+        let n = PAGES.len();
+        match h {
+            Hit::Prev | Hit::PlayPause | Hit::Next => {
+                let cmd = match h {
+                    Hit::Prev => Cmd::Prev,
+                    Hit::Next => Cmd::Next,
+                    _ => Cmd::PlayPause,
+                };
+                // Optimistic toggle so the glyph flips immediately; the next poll confirms it.
+                if let (Cmd::PlayPause, Some(m)) = (cmd, self.media.as_mut()) {
+                    m.position = m.position_now();
+                    m.sampled = Instant::now();
+                    m.playing = !m.playing;
+                }
+                let _ = self.media_tx.send(cmd);
+            }
+            Hit::Seek => {}
+            Hit::PageBack => self.set_page(self.page + n - 1),
+            Hit::PageNext => self.set_page(self.page + 1),
+            Hit::Page(i) => self.set_page(i as usize),
+            Hit::FocusToggle => {
+                self.pomodoro.toggle();
+                self.retarget();
+            }
+            Hit::FocusReset => {
+                self.pomodoro.reset();
+                self.retarget();
+            }
+            Hit::FocusMode(m) => {
+                self.pomodoro.select(m);
+                self.retarget();
+            }
+            Hit::Drink => self.drink(minute),
+            Hit::WaterBell => {
+                self.water.remind = !self.water.remind;
+                if self.water.remind {
+                    // Count from now, so switching reminders on doesn't fire a catch-up at once.
+                    self.water.fired = self.water.fired.max(minute.saturating_sub(self.water.start) / 15);
+                }
+                self.water.save();
+            }
+            Hit::WaterSettings => {
+                self.water.view = water::View::Settings;
+                self.water.confirm_reset = false;
+            }
+            Hit::WaterBack => {
+                self.water.view = water::View::Main;
+                self.water.confirm_reset = false;
+            }
+            Hit::WaterSub(i) => self.water.sub = i,
+            Hit::Bottle(up) => self.water.step_bottle(up),
+            Hit::Goal(i) => {
+                if let Some(g) = water::GOALS.get(i as usize) {
+                    self.water.goal = *g;
+                    self.water.save();
+                }
+            }
+            Hit::StartTime(up) => self.water.step_start(up),
+            Hit::EndTime(up) => self.water.step_end(up),
+            Hit::WaterReset => {
+                if self.water.confirm_reset {
+                    self.water.reset_today(minute);
+                    self.water.confirm_reset = false;
+                } else {
+                    self.water.confirm_reset = true;
+                }
+            }
+            Hit::Shelf(s) => self.shelf_click(s),
+            Hit::Todo(t) => self.todo_click(t),
+            Hit::Prompt(i) => {
+                let action = self.prompt.as_ref().and_then(|p| p.actions.get(i as usize)).map(|a| a.1);
+                if let Some(a) = action {
+                    self.hide_osd();
+                    self.act(a);
+                }
+            }
+        }
+        if !matches!(h, Hit::WaterReset) {
+            self.water.confirm_reset = false;
+        }
+        self.dirty = true;
+    }
+
+    fn drink(&mut self, minute: u32) {
+        let reached = self.water.taken < self.water.goal;
+        let empty = self.water.drink(minute);
+        if reached && self.water.taken >= self.water.goal {
+            self.mascot.cheer();
+            chime::play(Chime::Task);
+            self.show_prompt(Prompt {
+                icon: Icon::Drop,
+                tint: water::BLUE,
+                title: "Goal reached".into(),
+                body: "That's your water for today. Nicely done.".into(),
+                actions: Vec::new(),
+            });
+        }
+        if empty {
+            self.show_prompt(Prompt {
+                icon: Icon::Drop,
+                tint: water::BLUE,
+                title: "Bottle's empty".into(),
+                body: format!("Fill it back up to {} ml", self.water.bottle),
+                actions: vec![("Not yet", Action::Dismiss), ("Refilled", Action::Refilled)],
+            });
+        }
+    }
+
+    fn act(&mut self, a: Action) {
+        let minute = self.now.1;
+        match a {
+            Action::Snooze => {
+                self.water.snooze = Some(minute + water::SNOOZE_MIN);
+                self.water.save();
+            }
+            Action::Drank => self.drink(minute),
+            Action::Refilled => self.water.refill(),
+            Action::TaskLater(id) => self.todo.later(id, minute),
+            Action::TaskStart(id) => {
+                self.todo.start(id);
+                self.show_page(Page::Todo);
+            }
+            Action::Dismiss => {}
+        }
+    }
+
+    fn on_drag(&mut self, state: usize) {
+        match state {
+            1 => {
+                self.drag_over = true;
+                self.hover = true;
+                self.show_page(Page::Shelf);
+                self.retarget();
+            }
+            2 => {
+                self.drag_over = false;
+                self.on_shelf_drop();
+                self.show_page(Page::Shelf);
+                self.collapse_check();
+            }
+            _ => {
+                self.drag_over = false;
+                self.collapse_check();
+            }
+        }
+        self.dirty = true;
     }
 
     fn command(&mut self, cmd: u32) {
@@ -799,6 +1349,7 @@ impl App {
             tray::ID_MASCOT => {
                 self.settings.mascot = !self.settings.mascot;
                 self.settings.save();
+                self.retarget();
             }
             tray::ID_MINIMAL => {
                 self.settings.minimal = !self.settings.minimal;
@@ -882,14 +1433,14 @@ fn keyboard_layout_name() -> String {
     }
 }
 
-/// ("14:05", "Thursday, 23 October") in the user's locale.
+/// ("14:05", "Thu 23 Oct") in the user's locale.
 fn clock_strings() -> (String, String) {
-    use windows::Win32::Globalization::{DATE_LONGDATE, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS};
+    use windows::Win32::Globalization::{ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS};
     unsafe {
         let mut t = [0u16; 32];
-        let mut d = [0u16; 96];
+        let mut d = [0u16; 64];
         GetTimeFormatEx(None, TIME_NOSECONDS, None, None, Some(&mut t));
-        GetDateFormatEx(None, DATE_LONGDATE, None, None, Some(&mut d), None);
+        GetDateFormatEx(None, ENUM_DATE_FORMATS_FLAGS(0), None, w!("ddd d MMM"), Some(&mut d), None);
         (from_wide(&t), from_wide(&d))
     }
 }
@@ -940,6 +1491,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             Some(())
         }
+        WM_SHELF_DRAG => {
+            // `DoDragDrop` runs its own modal loop; keep frames coming from a timer meanwhile.
+            if let Some(path) = with_app(|a| a.drag_out.take()).flatten() {
+                unsafe { SetTimer(Some(hwnd), T_MENU, 16, None) };
+                shelf::drag_out(hwnd, &path);
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), T_MENU);
+                }
+                with_app(|a| {
+                    a.shelf_after_drag();
+                    a.collapse_check();
+                });
+            }
+            Some(())
+        }
         _ => with_app(|a| match msg {
             WM_TIMER => {
                 a.on_timer(wp.0);
@@ -954,12 +1520,55 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.mouse_leave();
                 true
             }
-            WM_LBUTTONUP => {
+            WM_LBUTTONDOWN => {
                 let (x, y) = lparam_point(lp, a.gfx.scale);
-                a.click(x, y);
+                a.button_down(x, y);
                 true
             }
+            WM_LBUTTONUP => {
+                let (x, y) = lparam_point(lp, a.gfx.scale);
+                a.button_up(x, y);
+                true
+            }
+            WM_MOUSEWHEEL => {
+                // Wheel coordinates are on the screen.
+                let mut pt = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
+                unsafe {
+                    let _ = ScreenToClient(hwnd, &mut pt);
+                }
+                let s = a.gfx.scale;
+                let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as i32;
+                a.wheel(delta, pt.x as f32 / s, pt.y as f32 / s);
+                true
+            }
+            WM_CHAR if a.focused && a.todo.form.is_some() => {
+                a.todo_char(wp.0 as u16);
+                a.dirty = true;
+                true
+            }
+            WM_KEYDOWN if a.focused && a.todo.form.is_some() => {
+                let handled = a.todo_key(wp.0 as u16);
+                a.dirty = true;
+                handled
+            }
+            WM_ACTIVATE => {
+                if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
+                    a.focused = false;
+                    a.prev_foreground = HWND::default();
+                    a.collapse_check();
+                }
+                false
+            }
             WM_MOUSEACTIVATE => false,
+            WM_DRAG => {
+                a.on_drag(wp.0);
+                true
+            }
+            WM_SHELF => {
+                a.on_shelf_thumbs();
+                a.dirty = true;
+                true
+            }
             WM_MEDIA => {
                 a.on_media();
                 true

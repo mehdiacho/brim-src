@@ -12,11 +12,13 @@ pub struct Settings {
     pub auto_install: bool,
     /// Version that last ran, to announce an update after it lands.
     pub version: String,
+    /// Expanded-panel page shown last.
+    pub page: usize,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new() }
+        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0 }
     }
 }
 
@@ -36,6 +38,7 @@ impl Settings {
                 "auto_download" => s.auto_download = on,
                 "auto_install" => s.auto_install = on,
                 "version" => s.version = v.to_string(),
+                "page" => s.page = v.parse().unwrap_or(0),
                 _ => {}
             }
         }
@@ -44,8 +47,8 @@ impl Settings {
 
     pub fn save(&self) {
         let text = format!(
-            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\n",
-            self.minimal as u8, self.mascot as u8, self.auto_download as u8, self.auto_install as u8, self.version
+            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\n",
+            self.minimal as u8, self.mascot as u8, self.auto_download as u8, self.auto_install as u8, self.version, self.page
         );
         let _ = std::fs::write(data_dir().join("settings.txt"), text);
     }

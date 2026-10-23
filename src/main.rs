@@ -3,25 +3,31 @@
 mod app;
 mod audio;
 mod bluetooth;
+mod chime;
 mod draw;
 mod feedback;
 mod gfx;
 mod hooks;
 mod lyrics;
+mod mascot;
 mod media;
 mod menu;
 mod network;
 mod notifications;
+mod pomodoro;
 mod power;
 mod settings;
+mod shelf;
 mod spring;
+mod todo;
 mod tray;
 mod ui;
 mod update;
 mod util;
+mod water;
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
-use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 use windows::core::w;
@@ -47,7 +53,8 @@ fn main() {
         }
         let Some(_instance) = instance else { return };
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        // OLE rather than plain COM: the shelf is a drag-and-drop target.
+        let _ = OleInitialize(None);
     }
     util::log_thread("main");
     if let Err(e) = app::run() {
