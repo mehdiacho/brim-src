@@ -130,6 +130,8 @@ pub struct Form {
     since: Instant,
     /// How far the title is scrolled left to keep the caret in view, DIPs.
     shift: Cell<f32>,
+    /// A save was refused, so every problem shows, even in a field still being typed in.
+    pub insist: bool,
 }
 
 impl Form {
@@ -144,6 +146,7 @@ impl Form {
             high: None,
             since: Instant::now(),
             shift: Cell::new(0.0),
+            insist: false,
         }
     }
 
@@ -155,6 +158,7 @@ impl Form {
     /// Why the time can't be saved as typed. An unfinished time only counts once you're no
     /// longer `typing` it, so the field doesn't go red mid-entry.
     pub fn time_error(&self, typing: bool) -> Option<&'static str> {
+        let typing = typing && !self.insist;
         time_problem(&self.time).or_else(|| (!typing && parse_time(&self.time).is_none()).then_some("Finish the time, or clear it"))
     }
 
@@ -235,9 +239,9 @@ impl Form {
         handled
     }
 
-    /// Paste the first line of `text`, trimmed, into the active field.
+    /// Paste the first line of `text` that isn't blank, trimmed, into the active field.
     pub fn paste(&mut self, text: &str) {
-        let line = text.lines().next().unwrap_or("").trim();
+        let line = text.split(['\r', '\n']).map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
         match self.field {
             Field::Title => self.insert(line),
             Field::Time => line.chars().for_each(|c| self.type_time(c)),
@@ -650,8 +654,8 @@ fn time_box() -> D2D_RECT_F {
     rect(CL, 76.0, TIME_W, FIELD_H)
 }
 
-/// Unicode text on the clipboard, up to the end of its first line.
-fn clipboard_line(hwnd: HWND) -> Option<String> {
+/// Unicode text on the clipboard (the start of it, if it's huge).
+fn clipboard_text(hwnd: HWND) -> Option<String> {
     unsafe {
         OpenClipboard(Some(hwnd)).ok()?;
         let text = GetClipboardData(CF_UNICODETEXT.0 as u32).ok().and_then(|h| {
@@ -661,7 +665,8 @@ fn clipboard_line(hwnd: HWND) -> Option<String> {
                 return None;
             }
             let units = std::slice::from_raw_parts(p, GlobalSize(mem) / 2);
-            let end = units.iter().position(|&u| u == 0 || u == 10 || u == 13).unwrap_or(units.len()).min(1024);
+            let units = &units[..units.len().min(1 << 16)];
+            let end = units.iter().position(|&u| u == 0).unwrap_or(units.len());
             let s = String::from_utf16_lossy(&units[..end]);
             let _ = GlobalUnlock(mem);
             Some(s)
@@ -809,7 +814,7 @@ impl App {
         let on_time = self.focused && f.field == Field::Time;
 
         let tb = title_box();
-        self.todo_field(TodoHit::TitleField, tb, on_title, false);
+        self.todo_field(TodoHit::TitleField, tb, on_title, f.insist && f.title.trim().is_empty());
         let (ix, iw) = (tb.left + FIELD_PAD, tb.right - tb.left - 2.0 * FIELD_PAD);
         if f.title.is_empty() {
             f.shift.set(0.0);
@@ -821,7 +826,8 @@ impl App {
             // Drawn unclipped by DirectWrite (no ellipsis) and scrolled so the caret stays in view.
             let full = self.width(&f.title, &fonts.body);
             let at = self.width(&f.before_caret(), &fonts.body);
-            let shift = keep_in_view(f.shift.get(), at, full, iw);
+            // Keep room for the caret itself at the right edge.
+            let shift = keep_in_view(f.shift.get(), at, full, iw - 2.0);
             f.shift.set(shift);
             unsafe { self.gfx.dc.PushAxisAlignedClip(&rect(ix - 1.0, tb.top, iw + 2.0, FIELD_H), D2D1_ANTIALIAS_MODE_ALIASED) };
             self.text(&f.title, &fonts.body, rect(ix - shift, tb.top, full + 8.0, FIELD_H), WHITE);
@@ -945,7 +951,7 @@ impl App {
         if self.todo.commit(&f).is_some() {
             self.release_focus();
         } else {
-            self.todo.form = Some(f);
+            self.todo.form = Some(Form { insist: true, ..f });
         }
     }
 
@@ -961,7 +967,7 @@ impl App {
             }
             TodoHit::Row(id) => self.open_todo_form(Some(id)),
             TodoHit::Delete(id) => self.todo.remove(id),
-            TodoHit::TitleField | TodoHit::TimeField => {
+            TodoHit::TitleField | TodoHit::TimeField if self.todo.form.is_some() => {
                 let caret = if h == TodoHit::TitleField { self.pointer_x().and_then(|x| self.title_caret_at(x)) } else { None };
                 if let Some(f) = self.todo.form.as_mut() {
                     if h == TodoHit::TitleField {
@@ -974,6 +980,7 @@ impl App {
                 }
                 self.request_focus();
             }
+            TodoHit::TitleField | TodoHit::TimeField => {}
             TodoHit::Cancel => self.close_todo_form(),
             TodoHit::Save => self.save_todo_form(),
         }
@@ -1000,12 +1007,13 @@ impl App {
         }
         let vk = VIRTUAL_KEY(vk);
         let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
-        let ctrl = down(VK_CONTROL);
+        // AltGr arrives as Ctrl+Alt and types characters of its own (AltGr+V is '@' on some layouts).
+        let ctrl = down(VK_CONTROL) && !down(VK_MENU);
         match vk {
             VK_ESCAPE => self.close_todo_form(),
             VK_RETURN => self.save_todo_form(),
             _ if (ctrl && vk == VK_V) || (down(VK_SHIFT) && vk == VK_INSERT) => {
-                if let Some(text) = clipboard_line(self.hwnd)
+                if let Some(text) = clipboard_text(self.hwnd)
                     && let Some(f) = self.todo.form.as_mut()
                 {
                     f.paste(&text);
@@ -1110,8 +1118,21 @@ mod tests {
         f.time.clear();
         f.paste("  9.05\n");
         assert_eq!(f.time, "0905");
+        // A refused save shows an unfinished time as a mistake even while it's being typed.
+        f.time = "093".into();
+        assert!(f.time_error(true).is_none());
+        f.insist = true;
+        assert_eq!(f.time_error(true), Some("Finish the time, or clear it"));
+        f.time = "0905".into();
+        assert!(f.time_error(true).is_none());
+
         f.title = "Stretch".into();
         assert!(f.valid());
+        // Paste skips blank lines and splits on a lone CR too.
+        f.field = Field::Title;
+        f.caret = 7;
+        f.paste("\r\n   \n  Yoga\rmat\n");
+        assert_eq!(f.title, "StretchYoga");
         f.title = "   ".into();
         assert!(!f.valid());
     }
