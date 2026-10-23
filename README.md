@@ -1,6 +1,6 @@
 # Brim
 
-An open-source living notch for Windows, written in Rust on Direct2D and DirectComposition.
+A living notch for Windows, written in Rust on Direct2D and DirectComposition.
 
 The notch is a black pill at the top of the screen. It grows to show what's playing, and
 gives you volume, brightness, Caps Lock, keyboard layout, battery, network and Bluetooth
@@ -57,12 +57,21 @@ On start (after 30 s), every 6 hours, and on **Updates → Check for updates**, 
     keyboard or mouse input.
 - **Testing:** `BRIM_UPDATE_FEED` points the updater at a test feed.
 
+## Feedback
+
+Tray menu → **Send feedback…** posts to a Cloudflare Worker in [`feedback/`](feedback). It keeps
+each message in KV (`BRIM_FEEDBACK`) and mails it to Mehdi through Email Routing on
+greenforrest.app. Deploy with `npx wrangler deploy` from that folder. It allows six messages an
+hour per sender.
+
 ## Privacy
 
 - No telemetry.
-- Brim makes two kinds of network call:
+- Brim makes three kinds of network call:
   - lrclib.net, for lyrics of the track that's playing;
-  - github.com, for the update feed.
+  - github.com, for the update feed;
+  - brim-feedback.mehdiacho.workers.dev, only when you send feedback. The message goes with the
+    Brim version and Windows build, and nothing else.
 - The low-level keyboard hook only watches for the volume keys, Caps Lock and layout-switch
   chords. Every key is passed straight on, and nothing is recorded.
 - Notification mirroring uses Windows' notification-listener permission, and you can revoke
@@ -71,5 +80,3 @@ On start (after 30 s), every 6 hours, and on **Updates → Check for updates**, 
 ## Credits
 
 Lyrics come from [LRCLIB](https://lrclib.net). The behaviour target is Nusa by Rama.
-
-MIT licence.

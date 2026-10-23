@@ -33,7 +33,7 @@ use crate::settings::Settings;
 use crate::spring::{Spring, preset, substeps};
 use crate::update::{self, Status};
 use crate::util::{self, from_wide, log, rgba};
-use crate::{audio, bluetooth, hooks, tray};
+use crate::{audio, bluetooth, feedback, hooks, tray};
 
 pub const WM_MEDIA: u32 = WM_APP + 1;
 pub const WM_NOTIFICATION: u32 = WM_APP + 2;
@@ -919,12 +919,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     a.settings.clone()
                 });
                 if let Some(settings) = state {
-                    let cmd = tray::menu(hwnd, &settings, tray::autostart_enabled(), &update::status());
+                    let apply = |c| {
+                        with_app(|a| a.command(c));
+                    };
+                    let cmd = tray::menu(hwnd, &settings, tray::autostart_enabled(), &update::status(), apply);
                     unsafe {
                         let _ = KillTimer(Some(hwnd), T_MENU);
                     }
                     match cmd {
-                        tray::ID_ABOUT => tray::about(hwnd),
+                        tray::ID_ABOUT => update::open(update::PAGE),
+                        tray::ID_FEEDBACK => feedback::open(),
                         tray::ID_EXIT => unsafe {
                             let _ = DestroyWindow(hwnd);
                         },

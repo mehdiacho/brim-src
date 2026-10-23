@@ -1,2 +1,4 @@
 /target
 /dist
+/feedback/.wrangler
+/feedback/node_modules
