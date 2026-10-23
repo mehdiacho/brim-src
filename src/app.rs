@@ -1011,6 +1011,7 @@ impl App {
             return;
         }
         self.page_dir = if (i + n - self.page) % n <= n / 2 { 1.0 } else { -1.0 };
+        self.release_focus();
         self.page = i;
         self.page_t.x = 0.0;
         self.page_t.v = 0.0;

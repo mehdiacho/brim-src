@@ -4,8 +4,15 @@ A living notch for Windows, written in Rust on Direct2D and DirectComposition.
 
 The notch is a black pill at the top of the screen. It grows to show what's playing, and
 gives you volume, brightness, Caps Lock, keyboard layout, battery, network and Bluetooth
-pop-ups, plus your notifications. Hover over it for the clock, media controls and synced
-lyrics.
+pop-ups, plus your notifications. Hover over it for a paged panel:
+
+- **Now Playing:** media controls, a seek bar and synced lyrics.
+- **Focus Timer:** focus, short break and long break, with chimes.
+- **Water Tracker:** sips toward a daily goal, reminders in your active hours.
+- **Shelf:** drop files or links on the notch to keep them handy, then drag them back out.
+- **To-do:** today's tasks with optional start times and reminders.
+
+An optional mascot can sit in the idle notch.
 
 This repo holds the source. Builds and the download page are in the public
 [`mehdiacho/brim`](https://github.com/mehdiacho/brim) repo, served at
@@ -20,7 +27,8 @@ that.
 - Phase 1 (`parity-phase1`): the shell, media, lyrics, the OSDs and the tray.
 - Phase 2 (`parity-phase2`): Bluetooth, network, battery and brightness, and mirrored
   notifications.
-- Phase 3 is next: pomodoro, water reminder, to-do, file shelf, mascot.
+- Phase 3 (`parity-phase3`): the paged panel, focus timer, water tracker, to-do, file shelf,
+  mascot, chimes and seeking.
 
 ## Build
 
