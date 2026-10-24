@@ -146,29 +146,22 @@ impl App {
         }
     }
 
-    /// The album's colour filling the live pill from the left as far as the track has got, with
-    /// a soft leading edge.
-    pub fn draw_progress_glow(&self) {
-        let k = self.ambient.media.x.clamp(0.0, 1.0) * self.canvas.alpha.get();
+    /// Track progress as a thin strip of the album's colour along the live notch's rim.
+    /// Without cover art it's a soft white, dimmer while paused.
+    pub fn draw_progress_rim(&self) {
+        let Some(m) = &self.media else { return };
+        let (color, k) = if self.art.is_some() {
+            (normalised(self.accent, 0.9), self.ambient.media.x.clamp(0.0, 1.0))
+        } else {
+            (D2D1_COLOR_F { r: 0.85, g: 0.86, b: 0.88, a: 1.0 }, if m.playing { 0.8 } else { 0.4 })
+        };
         if k < 0.01 {
             return;
         }
-        let (x, w, h, _) = self.pill();
-        let fill = w * self.ambient.progress.x.clamp(0.0, 1.0);
-        self.with_aura(|_, wash| unsafe {
-            wash.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 });
-            wash.SetEndPoint(Vector2 { X: 0.0, Y: h });
-            let edge = fill.min(16.0);
-            wash.SetOpacity(k);
-            self.gfx.dc.FillRectangle(&rect(x, 0.0, fill - edge, h), wash);
-            const SLICES: usize = 8;
-            let sw = edge / SLICES as f32;
-            for i in 0..SLICES {
-                let f = 1.0 - (i as f32 + 0.5) / SLICES as f32;
-                wash.SetOpacity(k * f * f);
-                self.gfx.dc.FillRectangle(&rect(x + fill - edge + i as f32 * sw, 0.0, sw, h), wash);
-            }
-        });
+        let base = self.canvas.alpha.get();
+        self.canvas.alpha.set(base * k);
+        self.draw_rim_progress(color, self.ambient.progress.x.clamp(0.0, 1.0));
+        self.canvas.alpha.set(base);
     }
 
     /// The album's colour washing up through the lower four-fifths of the open panel, spread

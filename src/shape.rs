@@ -1,10 +1,13 @@
-//! The notch's outline: the classic pill, Nusa's flared shape, or a half-sun hanging from the
-//! top edge. The outline drives the drawn body, the window region and the hover test, and the
-//! half-sun lays its resting content out along arcs instead of lines.
+//! The notch's outline, built from three independent choices (all in the tray menu):
+//! - **Shape:** a pill, or a half-sun (half an oval hanging from the top edge).
+//! - **Ears:** Nusa's concave flares at the top corners, on either shape.
+//! - **Roundness:** how round the bottom corners are (soft, round or full).
 //!
-//! Every shape is a rectangle whose top corners sit above the window and whose bottom corners
-//! are rounded by `r` (from `App::pill`). The half-sun is the case `r = w/2 = h`, so it morphs
-//! into a rounded "dome" for the panel and popups just by easing `r`.
+//! Every outline is a rectangle whose top corners sit above the window and whose bottom corners
+//! are elliptical with radii (rx, ry). The half-sun is the case rx = w/2, ry = h, so it eases
+//! into an ordinary rounded panel when it opens just by easing the radii. The outline drives the
+//! drawn body, the clip for everything inside it, the window region and the hover test, and the
+//! half-sun lays its resting content along the curve instead of in lines.
 
 use std::f32::consts::PI;
 use std::mem::ManuallyDrop;
@@ -12,11 +15,12 @@ use std::mem::ManuallyDrop;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
+use windows::Win32::Graphics::DirectWrite::IDWriteTextFormat;
 use windows::Win32::Graphics::Gdi::*;
 use windows::core::{Interface, Result};
 use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::app::{App, Osd};
+use crate::app::{App, Osd, WIN_W};
 use crate::draw::{Align, CX, DIM, GREY, WHITE};
 use crate::util::{rect, rgba, with_alpha};
 
@@ -24,71 +28,253 @@ use crate::util::{rect, rgba, with_alpha};
 pub enum Shape {
     #[default]
     Pill,
-    /// Concave "ears" flare out at the top corners.
-    Nusa,
-    /// A semicircle at rest; the panel and popups become a dome.
+    /// Half an oval at rest; it opens into a rounded panel.
     Sun,
 }
 
-/// Half-sun sizes (width, height): at rest, with the mascot, live, and for quick OSDs.
-pub const SUN_IDLE: (f32, f32) = (48.0, 24.0);
-pub const SUN_MASCOT: (f32, f32) = (88.0, 44.0);
-pub const SUN_LIVE: (f32, f32) = (116.0, 58.0);
-pub const SUN_OSD: (f32, f32) = (136.0, 68.0);
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Roundness {
+    Soft,
+    #[default]
+    Round,
+    /// As round as the size allows: the open panel's bottom becomes a stadium.
+    Full,
+}
+
+/// Half-sun sizes (width, height): at rest, with the mascot, live, and for quick OSDs. They're
+/// half ovals about three times as wide as they are tall.
+pub const SUN_IDLE: (f32, f32) = (64.0, 20.0);
+pub const SUN_MASCOT: (f32, f32) = (104.0, 36.0);
+pub const SUN_LIVE: (f32, f32) = (150.0, 50.0);
+pub const SUN_OSD: (f32, f32) = (176.0, 58.0);
 
 impl Shape {
+    /// The saved value; "nusa" was the pill with ears before ears became their own option.
     pub fn parse(s: &str) -> Self {
-        match s {
-            "nusa" => Shape::Nusa,
-            "sun" => Shape::Sun,
-            _ => Shape::Pill,
-        }
+        if s == "sun" { Shape::Sun } else { Shape::Pill }
     }
 
     pub fn key(self) -> &'static str {
         match self {
             Shape::Pill => "pill",
-            Shape::Nusa => "nusa",
             Shape::Sun => "sun",
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Shape::Pill => "Pill",
-            Shape::Nusa => "Flared",
-            Shape::Sun => "Half-sun",
-        }
+    pub const LABELS: &'static [&'static str] = &["Pill", "Half-sun"];
+
+    pub fn index(self) -> usize {
+        self as usize
     }
 
     pub fn next(self) -> Self {
         match self {
-            Shape::Pill => Shape::Nusa,
-            Shape::Nusa => Shape::Sun,
+            Shape::Pill => Shape::Sun,
             Shape::Sun => Shape::Pill,
         }
     }
 }
 
-/// Nusa's outline at height `h`: bottom radius and ear radius grow with the panel.
-pub fn nusa_radii(w: f32, h: f32) -> (f32, f32) {
-    let t = ((h - 30.0) / 110.0).clamp(0.0, 1.0);
-    let r = (14.0 + 18.0 * t).min(h / 2.0).min(w / 2.0).max(0.0);
-    let e = (10.0 + 12.0 * t).min(h - r).max(0.0);
-    (r, e)
+impl Roundness {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "soft" => Roundness::Soft,
+            "full" => Roundness::Full,
+            _ => Roundness::Round,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Roundness::Soft => "soft",
+            Roundness::Round => "round",
+            Roundness::Full => "full",
+        }
+    }
+
+    pub const LABELS: &'static [&'static str] = &["Soft", "Round", "Full"];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Roundness::Soft => Roundness::Round,
+            Roundness::Round => Roundness::Full,
+            Roundness::Full => Roundness::Soft,
+        }
+    }
+
+    /// Bottom corner radius at this size. Round is Nusa's (14 → 32 as the panel grows).
+    pub fn radius(self, w: f32, h: f32) -> f32 {
+        let t = ((h - 30.0) / 110.0).clamp(0.0, 1.0);
+        let r = match self {
+            Roundness::Soft => 6.0 + 8.0 * t,
+            Roundness::Round => 14.0 + 18.0 * t,
+            Roundness::Full => f32::MAX,
+        };
+        r.min(h * 0.5).min(w * 0.5).max(0.0)
+    }
 }
 
-/// Whether (px, py) is inside a rect hanging from y = 0 with bottom corners rounded by `r`.
-pub fn inside(px: f32, py: f32, x: f32, w: f32, h: f32, r: f32) -> bool {
-    if px < x || px > x + w || py < 0.0 || py > h {
-        return false;
+/// Nusa's ear radius at height `h` (10 → 22 as the panel grows), kept within the outline.
+pub fn ear_radius(h: f32) -> f32 {
+    let t = ((h - 30.0) / 110.0).clamp(0.0, 1.0);
+    (10.0 + 12.0 * t).min(h * 0.5).max(0.0)
+}
+
+/// One frame's outline in window DIPs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Outline {
+    pub x: f32,
+    pub w: f32,
+    pub h: f32,
+    pub rx: f32,
+    pub ry: f32,
+    /// Ear radius (0 without ears).
+    pub e: f32,
+}
+
+impl Outline {
+    /// The same outline moved `d` inwards (ears keep their size).
+    pub fn inset(&self, d: f32) -> Self {
+        Self {
+            x: self.x + d,
+            w: (self.w - 2.0 * d).max(0.0),
+            h: (self.h - d).max(0.0),
+            rx: (self.rx - d).max(0.0),
+            ry: (self.ry - d).max(0.0),
+            e: self.e,
+        }
     }
-    if py <= h - r {
-        return true;
+
+    /// Left edge of the body at height `y` (it curves in through the bottom corners).
+    pub fn left_at(&self, y: f32) -> f32 {
+        let dy = y - (self.h - self.ry);
+        if dy <= 0.0 || self.ry <= 0.0 {
+            return self.x;
+        }
+        let k = (dy / self.ry).min(1.0);
+        self.x + self.rx * (1.0 - (1.0 - k * k).max(0.0).sqrt())
     }
-    let cx = px.clamp(x + r, x + w - r);
-    let (dx, dy) = (px - cx, py - (h - r));
-    dx * dx + dy * dy <= r * r
+
+    /// Height at which the ears meet the body (0 without ears).
+    fn attach(&self) -> f32 {
+        if self.e > 0.5 { self.e.min(self.h) } else { 0.0 }
+    }
+
+    /// Whether (px, py) is inside the body (the ears don't count).
+    pub fn contains(&self, px: f32, py: f32) -> bool {
+        if px < self.x || px > self.x + self.w || py < 0.0 || py > self.h {
+            return false;
+        }
+        let top = self.h - self.ry;
+        if py <= top || self.rx <= 0.0 || self.ry <= 0.0 {
+            return true;
+        }
+        // Nearest corner centre. max/min rather than clamp: clamp panics when rx is w/2 and
+        // rounding leaves its bounds a hair the wrong way round.
+        let cx = px.max(self.x + self.rx).min(self.x + self.w - self.rx);
+        let (dx, dy) = ((px - cx) / self.rx, (py - top) / self.ry);
+        dx * dx + dy * dy <= 1.0
+    }
+
+    /// The outline as a path from the top-left (the left ear's tip) round to the top-right.
+    /// Closed along the top, it's the body to fill; open, it's the rim.
+    pub fn path(&self, dc: &ID2D1DeviceContext, closed: bool) -> Result<ID2D1PathGeometry> {
+        let Outline { x, w, h, rx, ry, e } = *self;
+        let right = x + w;
+        let side = (h - ry).max(0.0);
+        let attach = self.attach();
+        let xl = self.left_at(attach);
+        let xr = right - (xl - x);
+        let v = |x: f32, y: f32| Vector2 { X: x, Y: y };
+        let arc = |p: Vector2, ax: f32, ay: f32, dir| D2D1_ARC_SEGMENT {
+            point: p,
+            size: D2D_SIZE_F { width: ax.max(0.01), height: ay.max(0.01) },
+            rotationAngle: 0.0,
+            sweepDirection: dir,
+            arcSize: D2D1_ARC_SIZE_SMALL,
+        };
+        let (cw, ccw) = (D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE);
+        let begin = if closed { D2D1_FIGURE_BEGIN_FILLED } else { D2D1_FIGURE_BEGIN_HOLLOW };
+        unsafe {
+            let g = dc.GetFactory()?.CreatePathGeometry()?;
+            let sink = g.Open()?;
+            if attach > 0.0 {
+                sink.BeginFigure(v(xl - e, 0.0), begin);
+                sink.AddArc(&arc(v(xl, attach), e, e, cw));
+            } else {
+                sink.BeginFigure(v(x, 0.0), begin);
+            }
+            let straight = attach < side;
+            if straight {
+                sink.AddLine(v(x, side));
+            }
+            sink.AddArc(&arc(v(x + rx, h), rx, ry, ccw));
+            if right - rx > x + rx {
+                sink.AddLine(v(right - rx, h));
+            }
+            if straight {
+                sink.AddArc(&arc(v(right, side), rx, ry, ccw));
+                sink.AddLine(v(xr, attach));
+            } else {
+                sink.AddArc(&arc(v(xr, attach), rx, ry, ccw));
+            }
+            if attach > 0.0 {
+                sink.AddArc(&arc(v(xr + e, 0.0), e, e, cw));
+            }
+            sink.EndFigure(if closed { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
+            sink.Close()?;
+            Ok(g)
+        }
+    }
+}
+
+/// The lower half of an oval centred on (cx, cy), for laying things along the bottom of a
+/// curve. Angles run like a clock face turned: 0 is the right end, 90 the lowest point, 180 the
+/// left end.
+#[derive(Clone, Copy)]
+pub struct Curve {
+    pub cx: f32,
+    pub cy: f32,
+    pub a: f32,
+    pub b: f32,
+}
+
+impl Curve {
+    fn at(&self, t: f32) -> (f32, f32) {
+        (self.cx + self.a * t.cos(), self.cy + self.b * t.sin())
+    }
+
+    /// (angle, distance along the curve from the left end), sampled from π down to 0.
+    fn lengths(&self) -> Vec<(f32, f32)> {
+        const N: usize = 96;
+        let mut out = Vec::with_capacity(N + 1);
+        let (mut s, mut prev) = (0.0, self.at(PI));
+        out.push((PI, 0.0));
+        for i in 1..=N {
+            let t = PI * (1.0 - i as f32 / N as f32);
+            let p = self.at(t);
+            s += ((p.0 - prev.0).powi(2) + (p.1 - prev.1).powi(2)).sqrt();
+            out.push((t, s));
+            prev = p;
+        }
+        out
+    }
+
+    fn angle_at(table: &[(f32, f32)], s: f32) -> f32 {
+        let i = table.partition_point(|&(_, l)| l < s).clamp(1, table.len() - 1);
+        let ((t0, l0), (t1, l1)) = (table[i - 1], table[i]);
+        t0 + (t1 - t0) * ((s - l0) / (l1 - l0).max(1e-6)).clamp(0.0, 1.0)
+    }
+
+    fn length_at(table: &[(f32, f32)], t: f32) -> f32 {
+        let i = table.partition_point(|&(tt, _)| tt > t).clamp(1, table.len() - 1);
+        let ((t0, l0), (t1, l1)) = (table[i - 1], table[i]);
+        l0 + (l1 - l0) * ((t - t0) / (t1 - t0)).clamp(0.0, 1.0)
+    }
 }
 
 impl App {
@@ -96,100 +282,121 @@ impl App {
         self.settings.shape
     }
 
-    /// Ear radius of the flared shape (0 for the others).
-    pub fn ear(&self) -> f32 {
-        if self.shape() != Shape::Nusa {
-            return 0.0;
-        }
-        let (_, w, h, _) = self.pill();
-        nusa_radii(w, h).1
-    }
-
-    /// Bottom corner radius for the current shape at this size.
-    pub fn corner(&self, w: f32, h: f32) -> f32 {
-        match self.shape() {
-            Shape::Pill => (h * 0.5).min(26.0),
-            Shape::Nusa => nusa_radii(w, h).0,
+    /// This frame's outline, from the size springs.
+    pub fn body_outline(&self) -> Outline {
+        let s = self.intro.x.max(0.0);
+        let w = (self.w.x * s).max(0.0);
+        let h = (self.h.x * s).max(0.0);
+        let r = self.settings.roundness.radius(w, h);
+        let (rx, ry) = match self.shape() {
+            Shape::Pill => (r, r),
             Shape::Sun => {
-                let round = self.round.x.clamp(0.0, 1.0);
-                let dome = (h * 0.5).min(w * 0.5);
-                dome + (h.min(w * 0.5) - dome) * round
+                let k = self.round.x.clamp(0.0, 1.0);
+                (r + (w * 0.5 - r) * k, r + (h - r) * k)
             }
-        }
+        };
+        let e = if self.settings.ears { ear_radius(h) } else { 0.0 };
+        Outline { x: (WIN_W - w) / 2.0, w, h, rx, ry, e }
     }
 
-    /// Size to grow towards when the half-sun is chosen, or None to keep the pill's.
+    /// Size to grow towards when the half-sun is chosen, or None to use the pill's.
     pub fn sun_size(&self, osd: Option<Osd>, hover: bool, live: bool) -> Option<(f32, f32)> {
         if self.shape() != Shape::Sun {
             return None;
         }
         match osd {
-            Some(Osd::Toast) | Some(Osd::Prompt) | Some(Osd::Update) => None,
+            Some(Osd::Toast | Osd::Prompt | Osd::Update) => None,
             Some(_) => Some(SUN_OSD),
             None if hover => None,
             None if live => Some(SUN_LIVE),
-            None if self.settings.mascot => Some(SUN_MASCOT),
+            None if self.mascot_shown() => Some(SUN_MASCOT),
             None => Some(SUN_IDLE),
         }
     }
 
-    /// Fill the body and start clipping content to it. Pair with `end_body`.
-    pub fn begin_body(&self, x: f32, w: f32, h: f32, r: f32) {
+    /// The mascot lives in the resting notch only, and minimal mode keeps that notch small.
+    pub fn mascot_shown(&self) -> bool {
+        self.settings.mascot && !self.settings.minimal
+    }
+
+    /// Fill the body and clip everything drawn after it to the outline. Pair with `end_body`
+    /// when it returns true.
+    pub fn begin_body(&self, o: &Outline) -> bool {
         let dc = &self.gfx.dc;
-        let black = rgba(0, 0, 0, 1.0);
-        match self.shape() {
-            Shape::Pill => self.fill(rect(x, -r, w, h + r), r, black),
-            Shape::Nusa => match flared_path(dc, x, w, h, r, self.ear()) {
-                Ok(g) => unsafe {
-                    self.brush.SetColor(&black);
-                    dc.FillGeometry(&g, &self.brush, None);
-                },
-                Err(_) => self.fill(rect(x, -r, w, h + r), r, black),
-            },
-            Shape::Sun => {
-                self.fill(rect(x, -r, w, h + r), r, black);
-                let rr = D2D1_ROUNDED_RECT { rect: rect(x, -r, w, h + r), radiusX: r, radiusY: r };
-                let mask = unsafe { dc.GetFactory().and_then(|f| f.CreateRoundedRectangleGeometry(&rr)) };
-                if let Ok(mask) = mask {
-                    let params = D2D1_LAYER_PARAMETERS1 {
-                        contentBounds: rect(x, 0.0, w, h),
-                        geometricMask: ManuallyDrop::new(Some(mask.cast().unwrap())),
-                        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                        maskTransform: Matrix3x2::identity(),
-                        opacity: 1.0,
-                        opacityBrush: ManuallyDrop::new(None),
-                        layerOptions: D2D1_LAYER_OPTIONS1_NONE,
-                    };
-                    unsafe { dc.PushLayer(&params, None) };
-                    let _ = ManuallyDrop::into_inner(params.geometricMask);
-                    return;
-                }
-            }
-        }
-        unsafe { dc.PushAxisAlignedClip(&rect(x, 0.0, w, h), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
-    }
-
-    pub fn end_body(&self, layered: bool) {
+        let Ok(path) = o.path(dc, true) else { return false };
         unsafe {
-            if layered {
-                self.gfx.dc.PopLayer();
-            } else {
-                self.gfx.dc.PopAxisAlignedClip();
+            self.brush.SetColor(&rgba(0, 0, 0, 1.0));
+            dc.FillGeometry(&path, &self.brush, None);
+            let params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: rect(o.x - o.e, 0.0, o.w + 2.0 * o.e, o.h),
+                geometricMask: ManuallyDrop::new(path.cast().ok()),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: 1.0,
+                opacityBrush: ManuallyDrop::new(None),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            dc.PushLayer(&params, None);
+            drop(ManuallyDrop::into_inner(params.geometricMask));
+        }
+        true
+    }
+
+    pub fn end_body(&self) {
+        unsafe { self.gfx.dc.PopLayer() };
+    }
+
+    /// Track progress as a thin strip along the rim: it starts at the top-left, runs down and
+    /// along the bottom, and has curved back up to the top-right when the track ends.
+    pub fn draw_rim_progress(&self, color: D2D1_COLOR_F, frac: f32) {
+        const WIDTH: f32 = 2.5;
+        let alpha = self.canvas.alpha.get();
+        if alpha < 0.01 || frac <= 0.002 {
+            return;
+        }
+        let o = self.body_outline().inset(WIDTH / 2.0);
+        let dc = &self.gfx.dc;
+        let made = (|| -> Result<(ID2D1PathGeometry, ID2D1StrokeStyle)> {
+            let path = o.path(dc, false)?;
+            let len = unsafe { path.ComputeLength(None, 0.25)? };
+            // Dash lengths are in stroke widths: one dash as long as the progress, then a gap
+            // longer than the rest of the path.
+            let dashes = [frac.min(1.0) * len / WIDTH, 2.0 * len / WIDTH + 1.0];
+            let props = D2D1_STROKE_STYLE_PROPERTIES {
+                startCap: D2D1_CAP_STYLE_FLAT,
+                endCap: D2D1_CAP_STYLE_FLAT,
+                dashCap: D2D1_CAP_STYLE_ROUND,
+                lineJoin: D2D1_LINE_JOIN_ROUND,
+                miterLimit: 1.0,
+                dashStyle: D2D1_DASH_STYLE_CUSTOM,
+                dashOffset: 0.0,
+            };
+            let style = unsafe { dc.GetFactory()?.CreateStrokeStyle(&props, Some(&dashes))? };
+            Ok((path, style))
+        })();
+        if let Ok((path, style)) = made {
+            unsafe {
+                self.brush.SetColor(&with_alpha(color, alpha));
+                dc.DrawGeometry(&path, &self.brush, WIDTH, &style);
             }
         }
     }
 
-    /// Lay `s` glyph by glyph along the lower half of the circle centred on (cx, cy), reading
-    /// left to right with each glyph turned to the tangent and its top towards the centre. Text
-    /// longer than `span` radians is cut short with an ellipsis.
-    pub fn text_on_arc(&self, s: &str, fmt: &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat, cx: f32, cy: f32, radius: f32, span: f32, color: D2D1_COLOR_F) {
-        let mut glyphs: Vec<(String, f32)> = s.chars().map(|c| {
-            let g = c.to_string();
-            let a = self.width(&g, fmt);
-            (g, a)
-        }).collect();
+    /// Lay `s` glyph by glyph along `curve`, centred on its lowest point, reading left to right
+    /// with each glyph turned to the curve and its top towards the centre. Text longer than the
+    /// stretch from `from` to `to` degrees is cut short with an ellipsis.
+    pub fn text_on_curve(&self, s: &str, fmt: &IDWriteTextFormat, curve: Curve, from: f32, to: f32, color: D2D1_COLOR_F) {
+        let table = curve.lengths();
+        let room = Curve::length_at(&table, to.to_radians()) - Curve::length_at(&table, from.to_radians());
+        let mut glyphs: Vec<(String, f32)> = s
+            .chars()
+            .map(|c| {
+                let g = c.to_string();
+                let a = self.width(&g, fmt);
+                (g, a)
+            })
+            .collect();
         let total = |g: &[(String, f32)]| g.iter().map(|x| x.1).sum::<f32>();
-        let room = span * radius;
         if total(&glyphs) > room {
             let dots = self.width("…", fmt);
             while !glyphs.is_empty() && total(&glyphs) + dots > room {
@@ -203,26 +410,27 @@ impl App {
         let dc = &self.gfx.dc;
         let mut base = Matrix3x2::identity();
         unsafe { dc.GetTransform(&mut base) };
-        let mut theta = PI / 2.0 + total(&glyphs) / radius / 2.0;
+        let mut at = Curve::length_at(&table, PI / 2.0) - total(&glyphs) / 2.0;
         for (g, a) in &glyphs {
-            let mid = theta - a / 2.0 / radius;
-            theta -= a / radius;
-            let at = Matrix3x2::translation(cx + radius * mid.cos(), cy + radius * mid.sin());
-            unsafe { dc.SetTransform(&(Matrix3x2::rotation((mid - PI / 2.0).to_degrees()) * at * base)) };
+            let t = Curve::angle_at(&table, at + a / 2.0);
+            at += a;
+            let (px, py) = curve.at(t);
+            // Reading direction (left to right is decreasing t).
+            let turn = (-curve.b * t.cos()).atan2(curve.a * t.sin()).to_degrees();
+            unsafe { dc.SetTransform(&(Matrix3x2::rotation(turn) * Matrix3x2::translation(px, py) * base)) };
             self.text_at(g, fmt, rect(-a / 2.0 - 3.0, -20.0, a + 6.0, 40.0), color, Align::Centre);
         }
         unsafe { dc.SetTransform(&base) };
     }
 
-    /// Arc along the lower half of a circle, from `from` to `to` degrees (0 = three o'clock,
-    /// 90 = six o'clock), drawn left to right with round caps.
-    pub fn lower_arc(&self, cx: f32, cy: f32, r: f32, from: f32, to: f32, width: f32, color: D2D1_COLOR_F) {
+    /// Arc along `curve` from `from` to `to` degrees, drawn left to right with round caps.
+    pub fn lower_arc(&self, curve: Curve, from: f32, to: f32, width: f32, color: D2D1_COLOR_F) {
         if from - to < 0.5 {
             return;
         }
         let at = |deg: f32| {
-            let t = deg.to_radians();
-            Vector2 { X: cx + r * t.cos(), Y: cy + r * t.sin() }
+            let (x, y) = curve.at(deg.to_radians());
+            Vector2 { X: x, Y: y }
         };
         let made = unsafe {
             (|| -> Result<ID2D1PathGeometry> {
@@ -231,7 +439,7 @@ impl App {
                 sink.BeginFigure(at(from), D2D1_FIGURE_BEGIN_HOLLOW);
                 sink.AddArc(&D2D1_ARC_SEGMENT {
                     point: at(to),
-                    size: D2D_SIZE_F { width: r, height: r },
+                    size: D2D_SIZE_F { width: curve.a, height: curve.b },
                     rotationAngle: 0.0,
                     sweepDirection: D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
                     arcSize: if from - to > 180.0 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
@@ -249,71 +457,72 @@ impl App {
         }
     }
 
-    /// The live activity on the half-sun: album art in the middle, the title along the rim, and
-    /// the album colour filling from the left as the track plays. A focus round shows its clock
-    /// with the remaining time sweeping the rim.
-    pub fn draw_live_sun(&self) {
-        let (w, _) = SUN_LIVE;
-        let r = w / 2.0;
+    /// The live activity on the half-sun: album art in the middle and the title and artist along
+    /// the rim. A focus round shows its clock, with the time left sweeping the rim. `art` is false
+    /// while the art is drawn on its own to grow into the open panel.
+    pub fn draw_live_sun(&self, art: bool) {
         let fonts = &self.gfx.fonts;
         let p = &self.pomodoro;
-        self.draw_progress_glow();
         if p.running() {
             let c = p.mode.color();
-            self.lower_arc(CX, 0.0, r - 6.0, 165.0, 15.0, 3.0, with_alpha(c, 0.25));
-            self.lower_arc(CX, 0.0, r - 6.0, 165.0, 165.0 - 150.0 * p.fraction(), 3.0, c);
-            self.text_at(&p.clock(), &fonts.osd, rect(CX - 40.0, 8.0, 80.0, 22.0), c, Align::Centre);
+            let rim = sun_rim(SUN_LIVE, 6.0);
+            self.lower_arc(rim, 168.0, 12.0, 3.0, with_alpha(c, 0.25));
+            self.lower_arc(rim, 168.0, 168.0 - 156.0 * p.fraction(), 3.0, c);
+            self.text_at(&p.clock(), &fonts.osd, rect(CX - 40.0, 6.0, 80.0, 22.0), c, Align::Centre);
             return;
         }
         let Some(m) = &self.media else { return };
-        let art = 26.0;
-        self.art(rect(CX - art / 2.0, 6.0, art, art), art / 2.0);
+        if art {
+            self.art(SUN_ART, SUN_ART_RADIUS);
+        }
         let line = if m.artist.is_empty() { m.title.clone() } else { format!("{} · {}", m.title, m.artist) };
-        self.text_on_arc(&line, &fonts.small, CX, 0.0, r - 11.0, 2.3, WHITE);
+        self.text_on_curve(&line, &fonts.small, sun_rim(SUN_LIVE, 10.5), 165.0, 15.0, WHITE);
     }
 
     /// Quick OSDs on the half-sun: the icon in the middle, and either a gauge along the rim
     /// (volume, brightness) or the message along it.
     pub fn draw_osd_sun(&self, kind: Osd) {
-        let (w, _) = SUN_OSD;
-        let r = w / 2.0;
         let fonts = &self.gfx.fonts;
-        self.text_at(self.osd_icon, &fonts.icon, rect(CX - 16.0, 6.0, 32.0, 28.0), WHITE, Align::Centre);
+        self.text_at(self.osd_icon, &fonts.icon, rect(CX - 16.0, 3.0, 32.0, 24.0), WHITE, Align::Centre);
         if kind.has_level() {
             let level = self.level.x.clamp(0.0, 1.0);
-            self.lower_arc(CX, 0.0, r - 9.0, 160.0, 20.0, 4.0, DIM);
-            self.lower_arc(CX, 0.0, r - 9.0, 160.0, 160.0 - 140.0 * level.max(0.01), 4.0, WHITE);
-            self.text_at(&self.osd_text, &fonts.osd, rect(CX - 30.0, 30.0, 60.0, 18.0), GREY, Align::Centre);
+            let rim = sun_rim(SUN_OSD, 8.0);
+            self.lower_arc(rim, 168.0, 12.0, 4.0, DIM);
+            self.lower_arc(rim, 168.0, 168.0 - 156.0 * level.max(0.01), 4.0, WHITE);
+            self.text_at(&self.osd_text, &fonts.osd, rect(CX - 30.0, 24.0, 60.0, 16.0), GREY, Align::Centre);
             return;
         }
-        self.text_on_arc(&self.osd_text, &fonts.osd, CX, 0.0, r - 12.0, 2.2, WHITE);
+        self.text_on_curve(&self.osd_text, &fonts.osd, sun_rim(SUN_OSD, 12.0), 168.0, 12.0, WHITE);
         if !self.osd_detail.is_empty() {
-            self.text_at(&self.osd_detail, &fonts.small, rect(CX - 34.0, 30.0, 68.0, 16.0), GREY, Align::Centre);
+            self.text_at(&self.osd_detail, &fonts.small, rect(CX - 40.0, 22.0, 80.0, 14.0), GREY, Align::Centre);
         }
     }
 
     /// Window region for the outline, in pixels. The top corners sit above the window.
-    pub fn shape_region(&self, hwnd: HWND, x: f32, w: f32, h: f32, r: f32, s: f32) -> (i32, i32, i32, i32, i32, i32) {
-        let e = self.ear();
-        let key = (
-            (x * s).floor() as i32,
-            (-r * s).floor() as i32,
-            ((x + w) * s).ceil() as i32 + 1,
-            (h * s).ceil() as i32 + 1,
-            (2.0 * r * s).round() as i32,
-            (e * s).round() as i32,
-        );
+    pub fn shape_region(&self, hwnd: HWND, o: &Outline, s: f32) -> [i32; 7] {
+        let key = [
+            (o.x * s).floor() as i32,
+            (-o.ry * s).floor() as i32,
+            ((o.x + o.w) * s).ceil() as i32 + 1,
+            (o.h * s).ceil() as i32 + 1,
+            (2.0 * o.rx * s).round() as i32,
+            (2.0 * o.ry * s).round() as i32,
+            (o.attach() * s).round() as i32,
+        ];
         if key == self.region {
             return key;
         }
-        let (l, t, rt, b, d, ep) = key;
+        let [l, t, r, b, dx, dy, e] = key;
         unsafe {
-            let hrgn = CreateRoundRectRgn(l, t, rt, b, d, d);
-            if ep > 0 {
-                // Each ear: the square beside a top corner minus the circle that carves it.
-                for (sx, cx) in [(l - ep, l - ep), (rt - 1, rt - 1 + ep)] {
-                    let sq = CreateRectRgn(sx, 0, sx + ep, ep);
-                    let circle = CreateEllipticRgn(cx - ep, 0, cx + ep, 2 * ep);
+            let hrgn = CreateRoundRectRgn(l, t, r, b, dx.max(1), dy.max(1));
+            if e > 0 {
+                // Each ear: the square beside the body at the top minus the circle that carves
+                // it. On the half-sun the body has already curved in where the ear meets it.
+                let inner = ((o.left_at(o.attach()) - o.x) * s).round() as i32;
+                for sx in [l + inner - e, r - 1 - inner] {
+                    let cx = if sx < l + inner { sx } else { sx + e };
+                    let sq = CreateRectRgn(sx, 0, sx + e, e);
+                    let circle = CreateEllipticRgn(cx - e, 0, cx + e, 2 * e);
                     CombineRgn(Some(sq), Some(sq), Some(circle), RGN_DIFF);
                     CombineRgn(Some(hrgn), Some(hrgn), Some(sq), RGN_OR);
                     let _ = DeleteObject(sq.into());
@@ -326,65 +535,63 @@ impl App {
     }
 }
 
-/// Nusa's outline: concave quarter-arcs flaring out at the top corners, convex `r` corners at
-/// the bottom.
-fn flared_path(dc: &ID2D1DeviceContext, x: f32, w: f32, h: f32, r: f32, e: f32) -> Result<ID2D1PathGeometry> {
-    let v = |x: f32, y: f32| Vector2 { X: x, Y: y };
-    let arc = |p: Vector2, rad: f32, dir| D2D1_ARC_SEGMENT {
-        point: p,
-        size: D2D_SIZE_F { width: rad, height: rad },
-        rotationAngle: 0.0,
-        sweepDirection: dir,
-        arcSize: D2D1_ARC_SIZE_SMALL,
-    };
-    let right = x + w;
-    unsafe {
-        let g = dc.GetFactory()?.CreatePathGeometry()?;
-        let sink = g.Open()?;
-        sink.BeginFigure(v(x - e, 0.0), D2D1_FIGURE_BEGIN_FILLED);
-        sink.AddArc(&arc(v(x, e), e, D2D1_SWEEP_DIRECTION_CLOCKWISE));
-        sink.AddLine(v(x, h - r));
-        sink.AddArc(&arc(v(x + r, h), r, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE));
-        sink.AddLine(v(right - r, h));
-        sink.AddArc(&arc(v(right, h - r), r, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE));
-        sink.AddLine(v(right, e));
-        sink.AddArc(&arc(v(right + e, 0.0), e, D2D1_SWEEP_DIRECTION_CLOCKWISE));
-        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
-        sink.Close()?;
-        Ok(g)
-    }
+/// The half-sun's rim at size (w, h), moved `inset` inwards.
+fn sun_rim((w, h): (f32, f32), inset: f32) -> Curve {
+    Curve { cx: CX, cy: 0.0, a: w / 2.0 - inset, b: h - inset }
 }
+
+/// Where the album art sits on the live half-sun.
+pub const SUN_ART: D2D_RECT_F = D2D_RECT_F { left: CX - 12.0, top: 5.0, right: CX + 12.0, bottom: 29.0 };
+pub const SUN_ART_RADIUS: f32 = 12.0;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn shapes_round_trip() {
-        for s in [Shape::Pill, Shape::Nusa, Shape::Sun] {
+    fn choices_round_trip() {
+        for s in [Shape::Pill, Shape::Sun] {
             assert_eq!(Shape::parse(s.key()), s);
+            assert_eq!(Shape::LABELS.len(), 2);
         }
-        assert_eq!(Shape::parse("bogus"), Shape::Pill);
-        assert_eq!(Shape::Sun.next(), Shape::Pill);
+        assert_eq!(Shape::parse("nusa"), Shape::Pill);
+        for r in [Roundness::Soft, Roundness::Round, Roundness::Full] {
+            assert_eq!(Roundness::parse(r.key()), r);
+        }
+        assert_eq!(Roundness::Full.next(), Roundness::Soft);
     }
 
     #[test]
-    fn nusa_radii_follow_the_teardown() {
-        // Collapsed: r 14 / ears 10 once the pill is tall enough; expanded at 140: 32 / 22.
-        assert_eq!(nusa_radii(420.0, 140.0), (32.0, 22.0));
-        let (r, e) = nusa_radii(200.0, 30.0);
-        assert_eq!((r, e), (14.0, 10.0));
-        // A thin pill clamps both to fit.
-        let (r, e) = nusa_radii(112.0, 14.0);
-        assert!(r <= 7.0 && e <= 14.0 - r);
+    fn round_follows_nusa() {
+        assert_eq!(Roundness::Round.radius(420.0, 140.0), 32.0);
+        assert_eq!(Roundness::Round.radius(200.0, 30.0), 14.0);
+        assert_eq!(Roundness::Full.radius(500.0, 164.0), 82.0);
+        assert!(Roundness::Soft.radius(112.0, 14.0) <= 7.0);
+        assert_eq!(ear_radius(140.0), 22.0);
     }
 
     #[test]
-    fn half_sun_hover_follows_the_curve() {
-        // Semicircle of radius 50 hanging from (50, 0).
-        assert!(inside(50.0, 49.0, 0.0, 100.0, 50.0, 50.0));
-        assert!(inside(10.0, 5.0, 0.0, 100.0, 50.0, 50.0));
-        assert!(!inside(5.0, 45.0, 0.0, 100.0, 50.0, 50.0));
-        assert!(!inside(101.0, 1.0, 0.0, 100.0, 50.0, 50.0));
+    fn half_oval_hover_follows_the_curve() {
+        // 150 × 50 half oval at x = 245, with rx exactly w/2 (the case that crashed).
+        let o = Outline { x: 245.0, w: 150.0, h: 50.0, rx: 75.0, ry: 50.0, e: 0.0 };
+        assert!(o.contains(320.0, 49.0));
+        assert!(o.contains(250.0, 5.0));
+        assert!(!o.contains(250.0, 45.0));
+        assert!(!o.contains(396.0, 1.0));
+        // Bounds a float hair apart must not panic.
+        let odd = Outline { x: 245.1, w: 149.99997, h: 50.0, rx: 75.0, ry: 50.0, e: 0.0 };
+        assert!(odd.contains(320.0, 30.0));
+        assert_eq!(o.left_at(0.0), 245.0);
+        assert!((o.left_at(50.0) - 320.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn curve_is_measured_evenly() {
+        let c = Curve { cx: 0.0, cy: 0.0, a: 60.0, b: 30.0 };
+        let table = c.lengths();
+        let total = table.last().unwrap().1;
+        let mid = Curve::length_at(&table, PI / 2.0);
+        assert!((mid - total / 2.0).abs() < 0.5);
+        assert!((Curve::angle_at(&table, mid) - PI / 2.0).abs() < 0.02);
     }
 }

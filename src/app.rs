@@ -281,7 +281,7 @@ pub struct App {
     /// Hidden with the shortcut or the tray menu.
     pub user_hidden: bool,
     pub reach: crate::reach::Reach,
-    pub region: (i32, i32, i32, i32, i32, i32),
+    pub region: [i32; 7],
     /// Half-sun roundness: 1 for the semicircle at rest, 0 for the dome (panel, popups).
     pub round: Spring,
     taskbar_created: u32,
@@ -475,7 +475,7 @@ impl App {
                 fullscreen: false,
                 user_hidden: false,
                 reach: Default::default(),
-                region: (0, 0, 0, 0, 0, 0),
+                region: [0; 7],
                 round: Spring::new(1.0, preset::DEFAULT),
                 taskbar_created,
             };
@@ -535,7 +535,7 @@ impl App {
             None if self.hover && self.drag_over => (SIZE_EXPANDED.0 * 1.018, SIZE_EXPANDED.1 * 1.035),
             None if self.hover => SIZE_EXPANDED,
             None if self.live() => SIZE_LIVE,
-            None if self.settings.mascot => mascot::SIZE,
+            None if self.mascot_shown() => mascot::SIZE,
             None => SIZE_IDLE,
         });
         self.w.set(w);
@@ -604,10 +604,10 @@ impl App {
         }
     }
 
-    /// Pill rectangle in window pixels, with the top corners pushed above the window.
+    /// The outline in window pixels, with the top corners pushed above the window.
     fn update_region(&mut self) {
-        let (x, w, h, r) = self.pill();
-        self.region = self.shape_region(self.hwnd, x, w, h, r, self.gfx.scale);
+        let o = self.body_outline();
+        self.region = self.shape_region(self.hwnd, &o, self.gfx.scale);
     }
 
     fn place(&mut self) {
@@ -619,7 +619,7 @@ impl App {
             log(format!("resize: {e}"));
             self.recreate_device();
         }
-        self.region = (0, 0, 0, 0, 0, 0);
+        self.region = [0; 7];
         self.update_region();
         self.dirty = true;
     }
@@ -634,8 +634,7 @@ impl App {
         }
         let s = self.gfx.scale;
         let (x, y) = ((pt.x - wr.left) as f32 / s, (pt.y - wr.top) as f32 / s);
-        let (px, pw, ph, r) = self.pill();
-        Some((x, y, crate::shape::inside(x, y, px, pw, ph, r)))
+        Some((x, y, self.body_outline().contains(x, y)))
     }
 
     fn show_osd(&mut self, kind: Osd, icon: &'static str, text: impl Into<String>, detail: impl Into<String>) {
@@ -1435,10 +1434,14 @@ impl App {
                 self.retarget();
             }
             tray::ID_HIDE => self.toggle_hidden(),
-            tray::ID_SHAPE => {
-                self.settings.shape = self.settings.shape.next();
-                self.settings.save();
-                self.region = (0, 0, 0, 0, 0, 0);
+            tray::ID_SHAPE | tray::ID_EARS | tray::ID_ROUNDNESS => {
+                let s = &mut self.settings;
+                match cmd {
+                    tray::ID_SHAPE => s.shape = s.shape.next(),
+                    tray::ID_EARS => s.ears = !s.ears,
+                    _ => s.roundness = s.roundness.next(),
+                }
+                s.save();
                 self.retarget();
             }
             tray::ID_MINIMAL => {

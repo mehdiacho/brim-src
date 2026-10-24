@@ -1,5 +1,6 @@
-//! The tray menu: Brim's own dark popup in place of the system menu. Switches flip in place and
-//! apply at once; anything else closes the menu and is returned to the caller. Like
+//! The tray menu: Brim's own dark popup in place of the system menu. Switches flip, choices cycle
+//! and "stay" actions run in place, each applied at once; anything else closes the menu and is
+//! returned to the caller. Like
 //! `TrackPopupMenu`, it runs a modal loop until it closes, and it closes when it loses focus.
 
 use std::sync::Once;
@@ -29,8 +30,11 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 pub enum Item {
     /// Name and version; clicking it returns its id.
     Header { id: u32, title: String, detail: String },
-    Action { id: u32, icon: &'static str, label: String, accent: bool, enabled: bool },
+    /// With `stay`, it runs without closing the menu and greys out until the menu is reopened.
+    Action { id: u32, icon: &'static str, label: String, accent: bool, enabled: bool, stay: bool },
     Toggle { id: u32, icon: &'static str, label: String, on: bool },
+    /// Cycles through `options` on each click, showing the current one on the right.
+    Choice { id: u32, icon: &'static str, label: String, options: &'static [&'static str], index: usize },
     Label(&'static str),
     Separator,
 }
@@ -39,14 +43,14 @@ impl Item {
     fn height(&self) -> f32 {
         match self {
             Item::Header { .. } => HEADER,
-            Item::Action { .. } | Item::Toggle { .. } => ITEM,
+            Item::Action { .. } | Item::Toggle { .. } | Item::Choice { .. } => ITEM,
             Item::Label(_) => LABEL,
             Item::Separator => SEPARATOR,
         }
     }
 
     fn selectable(&self) -> bool {
-        matches!(self, Item::Header { .. } | Item::Toggle { .. } | Item::Action { enabled: true, .. })
+        matches!(self, Item::Header { .. } | Item::Toggle { .. } | Item::Choice { .. } | Item::Action { enabled: true, .. })
     }
 }
 
@@ -57,7 +61,8 @@ struct Menu {
     hot: Option<usize>,
     canvas: Option<Canvas>,
     backdrop: bool,
-    fonts: Option<(IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat)>,
+    /// Body, title, small, icons, and body set flush right.
+    fonts: Option<(IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat)>,
     apply: Box<dyn FnMut(u32)>,
     result: u32,
     done: bool,
@@ -67,8 +72,8 @@ fn total_height(items: &[Item]) -> f32 {
     PAD * 2.0 + items.iter().map(Item::height).sum::<f32>()
 }
 
-/// Show the menu at the cursor. `apply` is called for each switch flipped; the return value is the
-/// id of the item that closed the menu, or 0 if it was dismissed.
+/// Show the menu at the cursor. `apply` is called for each item used in place; the return value is
+/// the id of the item that closed the menu, or 0 if it was dismissed.
 pub fn show(owner: HWND, items: Vec<Item>, apply: impl FnMut(u32) + 'static) -> u32 {
     static CLASS: Once = Once::new();
     unsafe {
@@ -131,11 +136,16 @@ pub fn show(owner: HWND, items: Vec<Item>, apply: impl FnMut(u32) + 'static) -> 
         if let Ok(c) = Canvas::new(hwnd) {
             let f = |weight, size| ui::format(&c.dwrite, ui::UI, weight, size);
             let icons = ui::format(&c.dwrite, ui::ICONS, DWRITE_FONT_WEIGHT_NORMAL, 15.0);
-            if let (Ok(body), Ok(title), Ok(small), Ok(icons)) =
-                (f(DWRITE_FONT_WEIGHT_NORMAL, 12.5), f(DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.0), f(DWRITE_FONT_WEIGHT_NORMAL, 11.0), icons)
-            {
+            if let (Ok(body), Ok(title), Ok(small), Ok(icons), Ok(right)) = (
+                f(DWRITE_FONT_WEIGHT_NORMAL, 12.5),
+                f(DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.0),
+                f(DWRITE_FONT_WEIGHT_NORMAL, 11.0),
+                icons,
+                f(DWRITE_FONT_WEIGHT_NORMAL, 12.5),
+            ) {
                 let _ = icons.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                (*menu).fonts = Some((body, title, small, icons));
+                let _ = right.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+                (*menu).fonts = Some((body, title, small, icons, right));
             }
             (*menu).canvas = Some(c);
         }
@@ -187,6 +197,14 @@ impl Menu {
                 (self.apply)(*id);
                 unsafe { SetTimer(Some(hwnd), T_ANIM, 16, None) };
             }
+            Item::Choice { id, options, index, .. } => {
+                *index = (*index + 1) % options.len().max(1);
+                (self.apply)(*id);
+            }
+            Item::Action { id, enabled, stay: true, .. } if *enabled => {
+                *enabled = false;
+                (self.apply)(*id);
+            }
             Item::Header { id, .. } | Item::Action { id, enabled: true, .. } => {
                 self.result = *id;
                 self.done = true;
@@ -225,7 +243,7 @@ impl Menu {
     }
 
     fn paint(&self) {
-        let (Some(c), Some((body, title, small, icons))) = (&self.canvas, &self.fonts) else { return };
+        let (Some(c), Some((body, title, small, icons, flush))) = (&self.canvas, &self.fonts) else { return };
         c.begin(ui::panel(self.backdrop));
         let right = WIDTH - PAD;
         for (i, top, h) in self.rows() {
@@ -254,6 +272,13 @@ impl Menu {
                     c.text(icon, icons, rect(PAD + 8.0, top, 28.0, h), ui::TEXT);
                     c.text(label, body, rect(PAD + 44.0, top, right - PAD - 96.0, h), ui::TEXT);
                     ui::switch(c, right - 48.0, top + h / 2.0, self.knobs[i]);
+                }
+                Item::Choice { icon, label, options, index, .. } => {
+                    c.text(icon, icons, rect(PAD + 8.0, top, 28.0, h), ui::TEXT);
+                    c.text(label, body, rect(PAD + 44.0, top, right - PAD - 150.0, h), ui::TEXT);
+                    let value = options.get(*index).copied().unwrap_or("");
+                    c.text(value, flush, rect(right - 130.0, top, 102.0, h), ui::MIST);
+                    c.text("\u{E76C}", icons, rect(right - 28.0, top, 22.0, h), ui::MIST);
                 }
                 Item::Label(text) => {
                     c.text(&text.to_uppercase(), small, rect(PAD + 14.0, top + 4.0, right - PAD - 20.0, h - 4.0), ui::MIST);

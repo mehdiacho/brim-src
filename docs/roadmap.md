@@ -8,27 +8,38 @@ dropped later.
 
 ## Done since 0.2.0
 
-- The album colour fills the live pill from the left as track progress.
+- Track progress shows as a thin strip of the album colour along the live notch's rim. It starts
+  at the top-left, runs down and along the bottom, and has curved back up to the top-right when the
+  track ends.
 - On the open panel, the album colour washes up the lower part.
 - The seek bar glides to a clicked point.
 - **Clicks reach what's under the notch.** The resting notch (idle or live) lets clicks through to
   whatever is under it. For example, the close button of a window snapped to the left half is no
   longer blocked.
-  - It opens only after the pointer rests on it for 250 ms (`hover_delay` in settings.txt). Other
-    notch apps offer the same delay as a slider.
-  - A click during that wait goes to the window beneath, and the notch stays shut until the button
-    comes up.
+  - There's no hover delay. Brim asks the window under the pointer what is there
+    (`WM_NCHITTEST`). If it's nothing (the desktop, an empty title bar), the notch opens at once.
+    If it's something clickable (a button, page content), the notch stays click-through, so a
+    slow approach to that button never opens it.
+  - Pushing the pointer against the top edge of the screen always opens it at once.
+  - After a click goes through, only an edge push opens it until the pointer leaves.
   - A drag that arrives with the button held still opens the shelf.
-- **Ctrl+Alt+B hides and shows Brim.** It's also in the tray menu. The shortcut is `hotkey` in
-  settings.txt.
+- **Ctrl+Alt+B hides and shows Brim.** It's also a switch in the tray menu. The shortcut is
+  `hotkey` in settings.txt.
 - **A click puts a notification away**, instead of waiting for it to time out.
-- **Three shapes**, picked from the tray menu ("Shape: …" cycles them; `shape` in settings.txt):
-  - **Pill:** the original.
-  - **Flared:** Nusa's outline, with concave ears at the top corners that grow with the panel.
-  - **Half-sun:** a semicircle hanging from the top edge. The live activity puts the album art in
-    the middle and the title and artist along the rim, each letter turned to the curve. Volume
-    and brightness become a gauge around the rim. The open panel and notifications ease into a
-    rounded dome so their content still fits.
+- **The notch's look is three separate choices** in the tray menu, which now stays open while you
+  change them (`shape`, `ears`, `roundness` in settings.txt):
+  - **Shape:** Pill, or Half-sun, half an oval about three times as wide as it is tall. On the
+    half-sun the live activity puts the album art in the middle and the title and artist along
+    the rim, each letter turned to the curve. Volume and brightness become a gauge around the rim.
+  - **Flared ears:** Nusa's concave ears at the top corners, on either shape. They grow with the
+    panel.
+  - **Corners:** Soft, Round (Nusa's) or Full.
+- Opening is one smooth grow: the outline stays round the whole way, the resting layer no longer
+  flashes through, and the album art moves and grows from the live notch into its place on the
+  panel.
+- Minimal mode keeps the resting notch at its small size; the mascot only shows outside it.
+- The tray menu stays open for switches, choices and Check for updates. Send feedback, About,
+  install and Quit still close it.
 
 ## 1. Shapes
 

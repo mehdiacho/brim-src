@@ -13,6 +13,7 @@ use crate::menu::Item;
 
 use crate::app::WM_TRAY;
 use crate::settings::Settings;
+use crate::shape::{Roundness, Shape};
 use crate::update::Status;
 use crate::util::{self, wide};
 
@@ -30,6 +31,8 @@ pub const ID_AUTO_INSTALL: u32 = 10;
 pub const ID_FEEDBACK: u32 = 11;
 pub const ID_HIDE: u32 = 12;
 pub const ID_SHAPE: u32 = 13;
+pub const ID_EARS: u32 = 14;
+pub const ID_ROUNDNESS: u32 = 15;
 
 /// Sent as the tray callback's lParam when a balloon is clicked.
 pub const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
@@ -77,10 +80,11 @@ pub fn remove(hwnd: HWND) {
     }
 }
 
-/// Show Brim's menu at the cursor. Switches call `apply` with their id as they're flipped; the
-/// return value is the command that closed the menu (0 if it was dismissed).
+/// Show Brim's menu at the cursor. Switches, choices and Check for updates call `apply` with
+/// their id and leave the menu open; the return value is the command that closed it (0 if it was
+/// dismissed).
 pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, autostart: bool, update: &Status, apply: impl FnMut(u32) + 'static) -> u32 {
-    let action = |id, icon, label: &str| Item::Action { id, icon, label: label.to_string(), accent: false, enabled: true };
+    let action = |id, icon, label: &str| Item::Action { id, icon, label: label.to_string(), accent: false, enabled: true, stay: false };
     let toggle = |id, icon, label: &str, on| Item::Toggle { id, icon, label: label.to_string(), on };
     let mut items = vec![Item::Header {
         id: ID_ABOUT,
@@ -94,18 +98,22 @@ pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, autostart: bool, upda
         Status::Idle => None,
     };
     if let Some((id, label, enabled)) = pending {
-        items.push(Item::Action { id, icon: "\u{E896}", label, accent: true, enabled });
+        items.push(Item::Action { id, icon: "\u{E896}", label, accent: true, enabled, stay: false });
     }
     items.extend([
         Item::Separator,
-        action(ID_HIDE, if hidden { "\u{E7B3}" } else { "\u{ED1A}" }, &format!("{} Brim ({})", if hidden { "Show" } else { "Hide" }, settings.hotkey)),
+        toggle(ID_HIDE, "\u{ED1A}", &format!("Hide Brim ({})", settings.hotkey), hidden),
         toggle(ID_AUTOSTART, "\u{E7E8}", "Start with Windows", autostart),
         toggle(ID_MASCOT, "\u{E76E}", "Mascot", settings.mascot),
         toggle(ID_MINIMAL, "\u{E73F}", "Minimal notch", settings.minimal),
-        action(ID_SHAPE, "\u{F158}", &format!("Shape: {}", settings.shape.label())),
+        Item::Separator,
+        Item::Label("Look"),
+        Item::Choice { id: ID_SHAPE, icon: "\u{F158}", label: "Shape".into(), options: Shape::LABELS, index: settings.shape.index() },
+        Item::Choice { id: ID_ROUNDNESS, icon: "\u{E7F4}", label: "Corners".into(), options: Roundness::LABELS, index: settings.roundness.index() },
+        toggle(ID_EARS, "\u{E7C3}", "Flared ears", settings.ears),
         Item::Separator,
         Item::Label("Updates"),
-        action(ID_CHECK, "\u{E895}", "Check for updates"),
+        Item::Action { id: ID_CHECK, icon: "\u{E895}", label: "Check for updates".into(), accent: false, enabled: true, stay: true },
         toggle(ID_AUTO_DOWNLOAD, "\u{E896}", "Download automatically", settings.auto_download),
         toggle(ID_AUTO_INSTALL, "\u{E777}", "Install automatically", settings.auto_install),
         Item::Separator,

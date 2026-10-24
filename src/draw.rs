@@ -15,7 +15,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::app::{App, Hit, Osd, PAGES, Page, SIZE_EXPANDED, SIZE_LIVE, SIZE_OSD, SIZE_PROMPT, SIZE_TOAST, WIN_W};
 use crate::media::ART_PX;
-use crate::shape::Shape;
+use crate::shape::{SUN_ART, SUN_ART_RADIUS, SUN_LIVE, Shape};
 use crate::util::{contains, mmss, rect, rgba, utf16, with_alpha};
 
 pub const WHITE: D2D1_COLOR_F = rgba(255, 255, 255, 1.0);
@@ -29,6 +29,8 @@ pub const GREEN: D2D1_COLOR_F = rgba(92, 210, 120, 1.0);
 const MARQUEE_GAP: f32 = 40.0;
 const MARQUEE_SPEED: f32 = 28.0;
 
+/// Side of the album art on the open media page.
+const MEDIA_ART: f32 = 88.0;
 pub const CX: f32 = WIN_W / 2.0;
 /// Expanded panel edges, and the content column between the page arrows.
 pub const EL: f32 = CX - SIZE_EXPANDED.0 / 2.0;
@@ -70,16 +72,17 @@ pub struct Canvas {
     pub off_x: std::cell::Cell<f32>,
     pub hits_on: std::cell::Cell<bool>,
     pub hits: std::cell::RefCell<Vec<(Hit, D2D_RECT_F)>>,
+    /// The album art is drawn once, on its own, moving between the live notch and the open
+    /// panel; the layers leave it out.
+    pub shared_art: std::cell::Cell<bool>,
     widths: std::cell::RefCell<HashMap<(String, usize), f32>>,
 }
 
 impl App {
-    /// (left, width, height, corner radius) of the pill in DIPs.
+    /// (left, width, height, smaller corner radius) of the notch in DIPs.
     pub fn pill(&self) -> (f32, f32, f32, f32) {
-        let s = self.intro.x.max(0.0);
-        let w = (self.w.x * s).max(0.0);
-        let h = (self.h.x * s).max(0.0);
-        ((WIN_W - w) / 2.0, w, h, self.corner(w, h))
+        let o = self.body_outline();
+        (o.x, o.w, o.h, o.rx.min(o.ry))
     }
 
     fn a(&self, c: D2D1_COLOR_F) -> D2D1_COLOR_F {
@@ -327,21 +330,25 @@ impl App {
         }
         self.canvas.hits.borrow_mut().clear();
         self.canvas.off_x.set(0.0);
-        let (x, w, h, r) = self.pill();
-        if w >= 1.0 && h >= 1.0 {
+        let o = self.body_outline();
+        if o.w >= 1.0 && o.h >= 1.0 && self.begin_body(&o) {
             self.canvas.alpha.set(1.0);
             self.canvas.hits_on.set(false);
-            self.begin_body(x, w, h, r);
-            let rest = 1.0 - self.a_live.x.max(self.a_exp.x).max(self.a_osd.x).clamp(0.0, 1.0);
+            self.canvas.shared_art.set(self.art_morphs());
+            // The resting layer gives way to the sum of the others, so it can't peek through
+            // while one fades out and the next fades in.
+            let rest = 1.0 - (self.a_live.x + self.a_exp.x + self.a_osd.x).clamp(0.0, 1.0);
             if rest > 0.01 {
                 self.layer(rest, false);
                 self.draw_idle_glow(self.mascot.glow.x);
-                if self.settings.mascot {
+                if self.mascot_shown() {
                     self.draw_mascot();
                 }
             }
             if self.a_live.x > 0.01 {
-                self.layer(self.a_live.x, self.a_live.target > 0.0);
+                // On the way out it clears quickly, so its text isn't left over the growing panel.
+                let fading = if self.a_live.target > 0.0 { self.a_live.x } else { self.a_live.x.powi(3) };
+                self.layer(fading, self.a_live.target > 0.0);
                 self.draw_live();
             }
             if self.a_exp.x > 0.01 {
@@ -352,7 +359,10 @@ impl App {
                 self.layer(self.a_osd.x, self.a_osd.target > 0.0);
                 self.draw_osd();
             }
-            self.end_body(self.shape() == Shape::Sun);
+            if self.canvas.shared_art.get() {
+                self.draw_shared_art();
+            }
+            self.end_body();
         }
         self.gfx.end_frame(self.present_interval())
     }
@@ -368,16 +378,56 @@ impl App {
         if self.hover || self.osd.is_some() { 1 } else { 2 }
     }
 
-    fn draw_live(&self) {
+    /// Whether the album art grows from the live notch into its place on the open panel (and
+    /// back): music in the live notch, the media page up, and nothing else in the way.
+    fn art_morphs(&self) -> bool {
+        self.media.is_some()
+            && self.live()
+            && !self.pomodoro.running()
+            && self.osd.is_none()
+            && self.a_osd.x < 0.01
+            && PAGES[self.page] == Page::Media
+            && self.page_t.x > 0.99
+    }
+
+    /// Album art on the live notch: (rect, corner radius).
+    fn live_art(&self) -> (D2D_RECT_F, f32) {
         if self.shape() == Shape::Sun {
-            return self.draw_live_sun();
+            return (SUN_ART, SUN_ART_RADIUS);
+        }
+        let (w, h) = SIZE_LIVE;
+        (rect(CX - w / 2.0 + 5.0, 4.0, h - 8.0, h - 8.0), 4.0)
+    }
+
+    /// The art on its way between the live notch and the open panel, following the notch's
+    /// height so it moves exactly as the body grows.
+    fn draw_shared_art(&self) {
+        let (from, r0) = self.live_art();
+        let live_h = if self.shape() == Shape::Sun { SUN_LIVE.1 } else { SIZE_LIVE.1 };
+        let k = ((self.h.x - live_h) / (SIZE_EXPANDED.1 - live_h)).clamp(0.0, 1.0);
+        let to = rect(CL, 40.0, MEDIA_ART, MEDIA_ART);
+        let lerp = |a: f32, b: f32| a + (b - a) * k;
+        let r = D2D_RECT_F { left: lerp(from.left, to.left), top: lerp(from.top, to.top), right: lerp(from.right, to.right), bottom: lerp(from.bottom, to.bottom) };
+        self.canvas.alpha.set((self.a_live.x + self.a_exp.x).min(1.0));
+        self.art(r, lerp(r0, 12.0));
+        self.canvas.alpha.set(1.0);
+    }
+
+    fn draw_live(&self) {
+        let shared = self.canvas.shared_art.get();
+        if self.shape() == Shape::Sun {
+            self.draw_progress_rim();
+            return self.draw_live_sun(!shared);
         }
         let (w, h) = SIZE_LIVE;
         let left = CX - w / 2.0;
         let p = &self.pomodoro;
-        self.draw_progress_glow();
+        self.draw_progress_rim();
         if self.media.is_some() {
-            self.art(rect(left + 5.0, 4.0, h - 8.0, h - 8.0), 4.0);
+            if !shared {
+                let (r, radius) = self.live_art();
+                self.art(r, radius);
+            }
         } else if p.running() {
             let c = p.mode.color();
             self.ring(left + 14.0, h / 2.0, 6.5, 2.5, with_alpha(c, 0.25));
@@ -538,8 +588,10 @@ impl App {
             return;
         };
 
-        let art = 88.0;
-        self.art(rect(CL, 40.0, art, art), 12.0);
+        let art = MEDIA_ART;
+        if !self.canvas.shared_art.get() {
+            self.art(rect(CL, 40.0, art, art), 12.0);
+        }
 
         let tx = CL + art + 16.0;
         let tw = CR - tx;

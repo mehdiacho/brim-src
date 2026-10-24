@@ -1,41 +1,51 @@
 //! Letting clicks reach what's under the notch, and the shortcut that hides Brim.
 //!
 //! The resting notch (idle or live) is click-through: a click on it lands on the window beneath,
-//! such as the close button of a window snapped to the left half. It only turns solid and opens
-//! once the pointer has rested on it for a moment, the same hover delay other notch apps offer.
-//! A click during that wait counts as meant for the window beneath, so the notch stays out of the
-//! way until the button comes up again. A drag that arrives with the button already held makes it
-//! solid at once, so files can still be dropped on the shelf.
+//! such as the close button of a window snapped to the left half. Instead of a hover delay, it
+//! decides from what is under the pointer:
+//! - **Nothing to click there** (the desktop, an empty title bar, a window that says the point is
+//!   empty): it opens the moment the pointer arrives.
+//! - **Something clickable** (a button, a window's content): it stays click-through, so a slow
+//!   approach to that button never pops the notch open. Pushing the pointer against the top edge
+//!   of the screen opens it at once, the same as pushing into a hot corner.
+//!
+//! A click that goes through counts as meant for the window beneath, so nothing but an edge push
+//! opens the notch until the pointer leaves. A drag that arrives with the button already held
+//! makes it solid at once, so files can still be dropped on the shelf.
 
 use std::time::{Duration, Instant};
 
+use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::app::{App, Osd};
 use crate::util::log;
 
-/// Extra wait after a click-through before the notch will open, so it doesn't pop up the moment
-/// the button comes up.
-const AFTER_CLICK: Duration = Duration::from_millis(400);
 pub const HOTKEY_ID: i32 = 1;
+/// How often, at most, to ask what's under a moving pointer, and how far it must have moved.
+const PROBE_EVERY: Duration = Duration::from_millis(50);
+const PROBE_MOVE: f32 = 3.0;
+/// How long a window gets to say what's under the pointer before it counts as something there.
+const PROBE_TIMEOUT_MS: u32 = 40;
 
 #[derive(Default)]
 pub struct Reach {
     /// Clicks currently pass through the window.
     through: bool,
-    /// When the pointer started resting on the notch, if it's still waiting to open.
-    since: Option<Instant>,
-    /// A click went through during this visit; nothing opens until the button is up.
+    /// A click went through, or the notch was open or put away, during this visit: only an edge
+    /// push opens it until the pointer leaves.
     blocked: bool,
     /// The pointer came in with the button held (a drag).
     drag_in: bool,
     was_over: bool,
+    /// Last look at what's under the pointer: when, where (DIPs), and whether it was clear.
+    probe: Option<(Instant, f32, f32, bool)>,
 }
 
 impl App {
-    /// Called once a frame: decide whether the window takes clicks, and open the notch once the
-    /// pointer has rested on it long enough.
+    /// Called once a frame: decide whether the window takes clicks, and whether the pointer has
+    /// come to open the notch.
     pub fn reach_poll(&mut self) {
         let solid = self.hover
             || self.drag_over
@@ -43,52 +53,93 @@ impl App {
             || self.seek.is_some()
             || self.press.is_some()
             || matches!(self.osd, Some(Osd::Toast | Osd::Prompt | Osd::Update));
-        let over = self.cursor().is_some_and(|c| c.2);
+        let Some((x, y, over)) = self.cursor() else { return self.set_through(true) };
         let button = left_button_down();
         let now = Instant::now();
-        let delay = Duration::from_millis(self.settings.hover_delay as u64);
         let r = &mut self.reach;
         let entering = over && !r.was_over;
         r.was_over = over;
 
         if solid {
-            (r.since, r.blocked, r.drag_in) = (None, false, false);
+            // Whatever ends this (the panel closing, a toast going) leaves the pointer resting
+            // on the notch, which mustn't open it again by itself.
+            (r.blocked, r.drag_in, r.probe) = (true, false, None);
             return self.set_through(false);
         }
         if !over {
-            (r.since, r.blocked, r.drag_in) = (None, false, false);
+            (r.blocked, r.drag_in, r.probe) = (false, false, None);
             return self.set_through(true);
         }
-        if entering {
-            if button {
-                r.drag_in = true;
-            } else {
-                r.since = Some(now);
-            }
+        if entering && button {
+            r.drag_in = true;
         }
         if r.drag_in {
             if button {
                 // Solid while the button is held, so an OLE drag can find the shelf.
                 return self.set_through(false);
             }
-            (r.drag_in, r.since) = (false, Some(now));
+            (r.drag_in, r.blocked) = (false, true);
         }
-        if button && !r.blocked {
-            (r.blocked, r.since) = (true, None);
+        if button {
+            r.blocked = true;
+        }
+        // The pointer can't go past the top edge, so being there means it was pushed there.
+        let edge = y < 0.5;
+        if edge && !button {
+            return self.open_by_reach();
         }
         if r.blocked {
-            if !button {
-                (r.blocked, r.since) = (false, Some(now + AFTER_CLICK));
-            }
             return self.set_through(true);
         }
-        match r.since {
-            Some(t) if now.saturating_duration_since(t) >= delay => {
-                r.since = None;
-                self.set_through(false);
-                self.open_from_rest();
+        let stale = r.probe.is_none_or(|(t, px, py, _)| {
+            now.saturating_duration_since(t) >= PROBE_EVERY && ((x - px).powi(2) + (y - py).powi(2)).sqrt() > PROBE_MOVE
+        });
+        if stale {
+            let clear = self.clear_beneath();
+            self.reach.probe = Some((now, x, y, clear));
+        }
+        if self.reach.probe.is_some_and(|p| p.3) {
+            self.open_by_reach();
+        } else {
+            self.set_through(true);
+        }
+    }
+
+    fn open_by_reach(&mut self) {
+        self.reach.probe = None;
+        self.set_through(false);
+        self.open_from_rest();
+    }
+
+    /// Whether there's nothing to click under the pointer: the desktop, or a window that says the
+    /// point is empty or plain title bar. Buttons, content, and windows that don't answer in time
+    /// all count as something the click may be meant for.
+    fn clear_beneath(&self) -> bool {
+        unsafe {
+            let mut pt = POINT::default();
+            if GetCursorPos(&mut pt).is_err() {
+                return false;
             }
-            _ => self.set_through(true),
+            let at = WindowFromPoint(pt);
+            if at.is_invalid() {
+                return true;
+            }
+            let root = GetAncestor(at, GA_ROOT);
+            if root == self.hwnd {
+                return false;
+            }
+            let mut class = [0u16; 16];
+            let n = GetClassNameW(root, &mut class).max(0) as usize;
+            if matches!(String::from_utf16_lossy(&class[..n]).as_str(), "Progman" | "WorkerW") {
+                return true;
+            }
+            let lp = LPARAM((((pt.y as u16) as u32) << 16 | (pt.x as u16) as u32) as isize);
+            let mut hit = 0usize;
+            let sent = SendMessageTimeoutW(at, WM_NCHITTEST, WPARAM(0), lp, SMTO_ABORTIFHUNG | SMTO_NORMAL, PROBE_TIMEOUT_MS, Some(&mut hit));
+            if sent.0 == 0 {
+                return false;
+            }
+            matches!(hit as isize as i32 as u32, HTNOWHERE | HTCAPTION) || matches!(hit as isize as i32, -1 | -2)
         }
     }
 
