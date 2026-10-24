@@ -2,3 +2,8 @@
 /dist
 /feedback/.wrangler
 /feedback/node_modules
+/bench/live/**/*.png
+/bench/live/*/
+!/bench/live/activator-probe/
+/bench/live/activator-probe/target/
+/bench/live/*.bak

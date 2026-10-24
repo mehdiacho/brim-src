@@ -1,0 +1,221 @@
+# Brim handoff
+
+Everything a new person or a new Claude account needs to pick Brim up on this PC. Read this first,
+then `docs/roadmap.md`, then the newest entries in the work log
+(`X:\ai.tools\worklog\projects\windows-notch.md`). If this file and the work log disagree, the work log
+wins: it is append-only, dated and signed.
+
+Last updated: 2026-10-24, session `ba220b5d`.
+
+## What Brim is
+
+A free, open-source "living notch" for Windows, in Rust on Direct2D / DirectComposition. It started
+as a clean-room clone of Nusa 1.0.0 (a closed Rust notch app) and reached feature parity at 0.2.0;
+since then it goes its own way. Nusa's teardown, the original spec, is at
+`X:\Soft\NusaSetup\NUSA-TEARDOWN.md`, with research notes in `X:\Soft\NusaSetup\notes\` and Ghidra
+output in `X:\Soft\NusaSetup\look\`. Never copy Nusa's code or art.
+
+| What | Where |
+|---|---|
+| Source (private) | `X:\Projects\brim`, GitHub `mehdiacho/brim-src` |
+| Working branch | `phase3` (master is fast-forwarded to it at each release) |
+| Site and releases (public) | `X:\Projects\brim-public`, GitHub `mehdiacho/brim`, served at <https://mehdiacho.tech/brim/> |
+| Update feed the app polls | `https://github.com/mehdiacho/brim/releases/latest/download/latest.json` |
+| Feedback Worker | `feedback/` in this repo; Cloudflare Worker `brim-feedback` (see the capability index) |
+| Signing key | `%USERPROFILE%\.secrets\brim-signing.pfx` + `brim-signing.password.txt`. Never in a repo. Public cert: `packaging\Brim.cer` (`CN=Mehdi Acho`, valid to 2031-10-23) |
+| User data at run time | `%LOCALAPPDATA%\Brim\` (`settings.txt`, `brim.log`, `banners.txt`, shelf, todo, water) |
+| Work log | `X:\ai.tools\worklog\projects\windows-notch.md` |
+| What this machine can do (gh, wrangler, mail, ...) | `X:\ai.tools\docs\capability-index.md` |
+
+## Rules that always apply
+
+These come from Mehdi's global instructions (`C:\Users\mehdi\.claude\CLAUDE.md`) and from decisions
+made along the way.
+
+- **Commits:** author `mehdiacho <mehdiacho@gmail.com>`, e.g.
+  `git -c user.name=mehdiacho -c user.email=mehdiacho@gmail.com commit`. No `Co-Authored-By`, no
+  "Generated with", no AI credit in commits, PRs or release notes.
+- **Work log:** every session that does real work appends a signed, dated entry to the top of
+  `## Entries` in the work log. Append only.
+- **Capability index:** check it before saying something can't be done; keep it true, with a dated
+  line in `X:\ai.tools\CHANGELOG.md`. Never write secret values anywhere.
+- **Releases:** Mehdi asked (2026-10-24) for frequent releases; cutting a release after a feature is
+  merged and checked live is authorised.
+- **Testing on this PC:**
+  - Back up `%LOCALAPPDATA%\Brim\settings.txt` before a test and restore it after; the scripts in
+    `bench\live` do this in a `finally` block.
+  - Don't pipe a test script through `Select-Object -First`, which kills it before its `finally`
+    runs. Capture the output into a variable instead.
+  - Use a registered test AppUserModelId (`HKCU\Software\Classes\AppUserModelId\Test.*`) for
+    toasts, and remove it and its toasts afterwards.
+  - Only ever post input messages to Brim's own `BrimWindow` HWND; never SendKeys to the
+    foreground window.
+  - Put the cursor back where it was.
+  - Do Not Disturb belongs to Mehdi: ask before it needs to change. He left it off (2026-10-24).
+  - Don't change real apps' notification settings without asking.
+- Don't modify the registry autostart value (`HKCU\...\Run\Brim`) during tests.
+- Downloads and outbound email need Mehdi's OK first.
+- Restart Brim normally (`X:\Projects\brim\target\release\brim.exe`, no `BRIM_LOG`) at the end of a
+  session. It runs from `target\release`, so kill it before every `cargo build --release` in the
+  main checkout.
+
+## Build, run, test
+
+```powershell
+cd X:\Projects\brim
+Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force   # the exe is locked while it runs
+cargo build --release
+cargo test --release            # 59 tests at 0.3.0
+$env:BRIM_LOG='1'; Start-Process target\release\brim.exe; Remove-Item Env:BRIM_LOG
+Get-Content $env:LOCALAPPDATA\Brim\brim.log -Tail 30
+```
+
+- The one expected compiler warning is `variant Left is never constructed` (draw.rs).
+- `BRIM_LOG` logs thread ids, an fps line every 5 s (with the click-through probe's timings), and
+  notification batches (`notifications: N new, M gone`).
+- The window is a fixed 640 x 190 DIP at the top centre (wider by 190 DIP to the right with the
+  Split notification style). This PC is at 150% scale, so x is about 800 px.
+
+### Live test scripts: `bench\live\`
+
+Copied from the session scratchpad on 2026-10-24. They expect `-Exe` to point at
+`X:\Projects\brim\target\release\brim.exe`, and they write their screenshots next to themselves (git
+ignores `*.png` and the output folders there). Run them with Windows PowerShell 5 (`powershell
+-NoProfile -ExecutionPolicy Bypass -File ...`), because the WinRT toast APIs need it.
+
+| Script | What it checks |
+|---|---|
+| `toast-test.ps1`, `toastclick.ps1`, `toast-click-test.ps1`, `toast-icon-test.ps1` | mirroring, clicking, buttons, icons |
+| `reply-test.ps1`, `reply-read-test.ps1`, `activate.ps1`, `activator-probe\` | replies through a toast activator; `activator-probe` is a tiny COM server that logs what it receives (`cargo build --release` in it) |
+| `banner-test.ps1`, `banners-brim-test.ps1` | "Hide Windows banners" |
+| `history-test.ps1` | the Notifications page |
+| `bubble-test.ps1 -Style split\|below\|bell [-Hover x,y] [-Click x,y]` | how a new notification appears; burst contact sheets |
+| `latency-test.ps1` | ms from toast sent to Brim seeing it (Brim must already run with `BRIM_LOG`) |
+| `dnd-watch.ps1`, `dnd_dump.ps1`, `quiet-check.ps1` | Do Not Disturb state (read-only) |
+| `reach-test.ps1`, `reachtest.ps1`, `see-test.ps1`, `button-under.ps1` | click-through resting notch, edge push, see-through |
+| `looks.ps1`, `shapes.ps1`, `sheet.ps1` | each shape/ears/corners combination, as a contact sheet |
+| `osd-test.ps1`, `seektest.ps1`, `dragtest.ps1`, `menu-test.ps1`, `hotkeytest.ps1`, `updtest.ps1` | OSDs, seek glide, shelf drag, tray menu, hide hotkey, updater |
+| `burst.ps1`, `peek.ps1`, `zoom.ps1`, `frames.py` | screenshot helpers; `frames.py` picks the changed frames of a burst into a grid (needs Pillow) |
+
+`bench\compare.ps1` and `bench\measure.ps1` are the CPU/GPU benchmark against Nusa
+(`-Targets`, several rounds).
+
+### The packaged (MSIX) build without installing it
+
+```powershell
+# stage a loose layout, register it (Developer Mode is on), run it inside the package
+$stage = "$env:TEMP\brim-loose"; New-Item -ItemType Directory "$stage\Assets" -Force | Out-Null
+Copy-Item target\release\brim.exe $stage; Copy-Item packaging\assets\*.png "$stage\Assets"
+(Get-Content packaging\AppxManifest.xml -Raw).Replace('$VERSION$', '0.3.0.0') | Set-Content "$stage\AppxManifest.xml"
+Add-AppxPackage -Register "$stage\AppxManifest.xml"
+Invoke-CommandInDesktopPackage -PackageFamilyName MehdiAcho.Brim_tpestpdpkxy8m -AppId Brim -Command "$stage\brim.exe"
+# afterwards
+Get-AppxPackage MehdiAcho.Brim | Remove-AppxPackage
+```
+
+`Invoke-CommandInDesktopPackage` doesn't pass your environment. To log, set `BRIM_LOG` in the user
+environment just for the launch and remove it straight after:
+`[Environment]::SetEnvironmentVariable('BRIM_LOG','1','User')`.
+
+## Releasing
+
+1. Bump `version` in `Cargo.toml`, run `cargo build --release` (it updates `Cargo.lock`), and
+   commit "Version x.y.z" on phase3.
+2. `git branch -f master phase3; git push origin master phase3`
+3. Kill Brim, then `pwsh -NoProfile -File packaging\release.ps1 -Notes "<what's new, plain English>"`.
+   It builds, signs the MSIX and the portable exe with the pfx from `~\.secrets`, writes
+   `SHA256SUMS.txt` and `latest.json`, and runs `gh release create v<version>` on `mehdiacho/brim`.
+   It isn't marked pre-release, because the updater follows `releases/latest`.
+4. Check: `Invoke-RestMethod https://github.com/mehdiacho/brim/releases/latest/download/latest.json`
+   reports the new version, and its `portable.sha256` matches `dist\Brim-portable.exe`.
+5. `git tag -a vX.Y.Z -m "Brim X.Y.Z" <commit>; git push origin vX.Y.Z`
+6. Restart Brim, and write the work-log entry.
+
+Releases so far: 0.1.0 and 0.1.1 (2026-10-23), 0.2.0 (parity, 2026-10-24) and 0.3.0
+(notifications, shapes and click-through, 2026-10-24).
+
+## How the code is laid out
+
+One window, one UI thread, immediate-mode drawing every frame into a DirectComposition swap chain.
+Background threads (media, notifications, bluetooth, keyboard hook) post messages to the window.
+Animations are damped springs (`spring.rs`, stepped at 250 Hz). Layers (live activity, open panel,
+OSD) fade between each other with alpha springs. The window's shape and its click area are a
+`SetWindowRgn` region rebuilt only when its key changes (`shape.rs`, `bubble::add_region`).
+
+| Module | Job |
+|---|---|
+| `app.rs` | the window: state machine, messages, timers, frame loop, hover/open/close, toast flow |
+| `draw.rs` | scene drawing: live pill, open panel and its pages, OSDs, toasts; `Canvas` with hit regions |
+| `shape.rs` | the notch outline (pill / half-sun, flared ears, corners) and the window region |
+| `bubble.rs` | the bubble that splits off for new notifications (Bell / Split / Below), and the droplet `bridge()` |
+| `reach.rs` | click-through resting notch (`WM_NCHITTEST` probe), see-through, edge push, hide hotkey |
+| `notifications.rs` | listener thread (change event when packaged, 3 s poll otherwise), toast XML from `wpndatabase.db`, activation, replies, DND hold |
+| `banners.rs` | turns Windows' own banners off per app while Brim shows them, and restores them |
+| `history.rs` | the Notifications page |
+| `media.rs`, `lyrics.rs` | now playing (GSMTC) and LRCLIB synced lyrics |
+| `pomodoro.rs`, `water.rs`, `todo.rs`, `shelf.rs`, `chime.rs` | the panel's tools |
+| `mascot.rs`, `fx.rs` | the eyes in the resting notch; ambient light and album-colour effects |
+| `audio.rs`, `power.rs`, `network.rs`, `bluetooth.rs`, `hooks.rs` | sources for the OSD pop-ups |
+| `tray.rs`, `menu.rs`, `ui.rs`, `feedback.rs`, `update.rs` | tray icon and Brim's own dark menu, feedback box, self-update |
+| `settings.rs`, `util.rs`, `textline.rs`, `spring.rs`, `gfx.rs` | settings (`key=value`), logging/data dir/post helpers, text field, springs, D3D/D2D setup |
+
+## Work in flight (2026-10-24)
+
+Mehdi turned on "ultracode" and asked for as much as possible concurrently. Six branches are being
+built by background workflows (implement, then two reviewers, then verify-and-fix). Each has its own
+git worktree off `478261b` (Version 0.3.0):
+
+| Branch | Worktree | What |
+|---|---|---|
+| `feat/lyrics` | `X:\Projects\brim-wt\lyrics` | §3: closest-duration LRCLIB match, per-song timing nudge |
+| `feat/out-of-way` | `X:\Projects\brim-wt\out-of-way` | §6: open on click, step aside for window buttons, hold Ctrl to see through, tight hover area |
+| `feat/notif-extras` | `X:\Projects\brim-wt\notif-extras` | §2 leftovers: remove from Windows' centre when acted on; priority apps under DND |
+| `feat/multi-activity` | `X:\Projects\brim-wt\multi-activity` | §4: music + timer as Split / Stacked / Rotate |
+| `feat/idle-render` | `X:\Projects\brim-wt\idle-render` | stop rendering every vsync (`CONTINUOUS`), event-driven frames |
+| `feat/review-fixes` | `X:\Projects\brim-wt\review-fixes` | fixes from a three-lens review of what shipped in 0.3.0 |
+
+The plan for each one: merge it into phase3, build, test it live with the scripts above, then
+release (0.3.x for fixes, 0.4.0 when the bigger features land). The "Live status" section at the end
+of this file and the work log say how far it got.
+
+**If the session that started them ended mid-way:** the workflows stop with it, but the worktrees
+keep everything the agents committed, plus any uncommitted edits. For each branch:
+
+```powershell
+git -C X:\Projects\brim-wt\<name> log --oneline 478261b..HEAD   # what got committed
+git -C X:\Projects\brim-wt\<name> status --short               # uncommitted work in progress
+```
+
+The agents' full transcripts and their specs are on disk:
+- `C:\Users\mehdi\.claude\projects\X--Soft\ba220b5d-a458-4743-956c-04d4f5736556\subagents\workflows\wf_*\`
+  holds each agent's `.jsonl` and a `journal.jsonl` with the results.
+- The workflow scripts are in `...\ba220b5d-...\workflows\scripts\`; each spec is that script's
+  `args`, recorded in the journal.
+
+A new session can't resume another session's workflow. Either finish a branch by hand from its
+transcript, or start a fresh workflow on it with the same spec. The main session's transcript is
+`C:\Users\mehdi\.claude\projects\X--Soft\ba220b5d-a458-4743-956c-04d4f5736556.jsonl`.
+
+Other branches:
+- `mascot-packs`: parked work in progress (downloadable SVG mascot packs). Spec in
+  `docs/notes/mascot-pack-spec.md`.
+- `X:\Projects\windows-notch-p1`: a detached worktree at `parity-phase1`, kept for the three-way
+  benchmark.
+
+To clean up a merged worktree: `git worktree remove X:\Projects\brim-wt\<name>; git branch -d feat/<name>`.
+
+## What's next after this batch
+
+From `docs/roadmap.md`, roughly in order:
+- §1 Shapes: arc layouts on the half-sun for the timer and the shelf while dragging. Nusa's soft
+  shadow under the open panel waits for a decision, because its band would catch clicks.
+- §5 Position anywhere along the edge: triple-click-hold to move, turn to face the edge, float in
+  corners. This is big and touches every layout, so do it after the batch above is merged.
+- §7 Add-ons: separate signed programs over a local pipe, starting with screen/game clips and a
+  crosshair.
+- The notch studio modules (calendar, weather, CPU/GPU, ...).
+- An opt-in usage-data switch through the feedback Worker.
+
+## Live status
+
+- 2026-10-24: 0.3.0 released. The six branches above have started.
