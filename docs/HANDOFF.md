@@ -161,7 +161,7 @@ OSD) fade between each other with alpha springs. The window's shape and its clic
 
 ## Work in flight (2026-10-24)
 
-Mehdi turned on "ultracode" and asked for as much as possible concurrently. Six branches are being
+Mehdi turned on "ultracode" and asked for as much as possible concurrently. Seven branches are being
 built by background workflows (implement, then two reviewers, then verify-and-fix). Each has its own
 git worktree off `478261b` (Version 0.3.0):
 
@@ -173,6 +173,7 @@ git worktree off `478261b` (Version 0.3.0):
 | `feat/multi-activity` | `X:\Projects\brim-wt\multi-activity` | §4: music + timer as Split / Stacked / Rotate |
 | `feat/idle-render` | `X:\Projects\brim-wt\idle-render` | stop rendering every vsync (`CONTINUOUS`), event-driven frames |
 | `feat/review-fixes` | `X:\Projects\brim-wt\review-fixes` | fixes from a three-lens review of what shipped in 0.3.0 |
+| `feat/addons` | `X:\Projects\brim-wt\addons` | §7: add-on groundwork (catalogue, download + SHA-256, named-pipe IPC, lifecycle) and the Crosshair add-on |
 
 The plan for each one: merge it into phase3, build, test it live with the scripts above, then
 release (0.3.x for fixes, 0.4.0 when the bigger features land). The "Live status" section at the end
@@ -218,4 +219,4 @@ From `docs/roadmap.md`, roughly in order:
 
 ## Live status
 
-- 2026-10-24: 0.3.0 released. The six branches above have started.
+- 2026-10-24: 0.3.0 released. The seven branches above have started.
