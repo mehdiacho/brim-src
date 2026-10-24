@@ -94,10 +94,22 @@ dropped later.
     `IconUri` an unpackaged app registered.
   - Notifications queue and each gets its turn; before, all but the newest of a burst were
     dropped. They wait while the pointer is on them, and stay 8 s when they have buttons.
+  - **Reply from the notch** (2026-10-24). A notification with a reply box gets a Reply
+    button. It opens a text box in the notification, which takes the keyboard. Enter or Send
+    hands the text to the app's activator under the box's id, the way Windows does, and Esc
+    closes the box. The notification stays up while you type. A reply is only offered when
+    the app has an activator, since otherwise the text would go nowhere. Other buttons send
+    the boxes' default values, as in Windows.
+  - Apps that registered only under `AppUserModelId` in the registry (Discord and other
+    unpackaged apps) make the listener's `AppInfo` fail with "not implemented". Their
+    notifications used to be dropped. Brim now takes the sender from the notification
+    database and the name from the registry.
 - Checked on this PC: WhatsApp, Teams, Outlook, Spotify and Edge register activators, so
   clicking their notifications in the notch opens the right place.
+- Replies were tested with a stand-in activator that records what it receives. The text
+  arrived exactly as typed, emoji included. They haven't been tried with a real WhatsApp
+  message yet.
 - Still to do:
-  - A reply typed in the notch is sent. Buttons tied to a reply box are hidden until then.
   - Win32 apps that keep their activator on a Start menu shortcut
     (`System.AppUserModel.ToastActivatorCLSID`) rather than in the registry are only started.
   - Icons for unpackaged apps that registered no `IconUri` (from the shortcut or exe).

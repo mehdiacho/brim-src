@@ -22,6 +22,7 @@ mod power;
 mod settings;
 mod shelf;
 mod spring;
+mod textline;
 mod todo;
 mod tray;
 mod ui;

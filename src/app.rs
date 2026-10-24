@@ -34,6 +34,7 @@ use crate::mascot::{self, Mascot};
 use crate::media::{self, ART_PX, Cmd, MediaInfo, SHARED};
 use crate::network::{self, Link, Net};
 use crate::notifications::{self, Toast};
+use crate::textline::{TextLine, clipboard_text};
 use crate::pomodoro::{self, Pomodoro};
 use crate::power::{self, Alert, Battery};
 use crate::settings::Settings;
@@ -77,6 +78,8 @@ const T_MENU: usize = 0xC;
 const T_INTRO: usize = 0xD;
 const T_IDLE: usize = 0x12;
 const T_NETWORK: usize = 0x14;
+/// Redraws while a text field has the keyboard, so its caret blinks.
+const T_BLINK: usize = 0x15;
 
 /// Nusa's "still moving" predicate effectively never goes false, so it renders every vsync even
 /// when nothing changes (≈4% of a core at idle). The baseline reproduces that; turning this off is
@@ -100,6 +103,8 @@ const STATUS_MS: u32 = 2500;
 const TOAST_MS: u32 = 5000;
 /// Notifications with buttons stay longer, to give time to pick one.
 const TOAST_BUTTONS_MS: u32 = 8000;
+/// Longest reply, in characters.
+const MAX_REPLY: usize = 1000;
 /// Reminders with buttons wait this long for an answer; plain notices go sooner.
 const PROMPT_MS: u32 = 15_000;
 const NOTICE_MS: u32 = 6_000;
@@ -178,6 +183,11 @@ pub enum Hit {
     ToastButton(u8),
     /// Put the notification away without opening it.
     ToastClose,
+    /// Open the reply box.
+    ToastReply,
+    /// The reply box itself, to put the caret somewhere.
+    ToastField,
+    ToastSend,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -245,6 +255,8 @@ pub struct App {
     pub toast_icon: Option<ID2D1BitmapBrush1>,
     /// Notifications waiting their turn.
     toasts: VecDeque<Toast>,
+    /// What's being typed into the shown toast's reply box, once it's open.
+    pub reply: Option<TextLine>,
     pub prompt: Option<Prompt>,
     /// Prompts waiting their turn, or pushed aside by a quick OSD.
     prompts: VecDeque<Prompt>,
@@ -457,6 +469,7 @@ impl App {
                 toast: None,
                 toast_icon: None,
                 toasts: VecDeque::new(),
+                reply: None,
                 prompt: None,
                 prompts: VecDeque::new(),
                 battery: power::battery(),
@@ -669,7 +682,7 @@ impl App {
         let ms = match kind {
             Osd::Prompt if self.prompt.as_ref().is_some_and(|p| !p.actions.is_empty()) => PROMPT_MS,
             Osd::Prompt => NOTICE_MS,
-            Osd::Toast if self.toast.as_ref().is_some_and(|t| !t.buttons.is_empty()) => TOAST_BUTTONS_MS,
+            Osd::Toast if self.toast.as_ref().is_some_and(Self::toast_row) => TOAST_BUTTONS_MS,
             Osd::Toast | Osd::Update => TOAST_MS,
             Osd::Battery | Osd::Network | Osd::Bluetooth => STATUS_MS,
             _ => OSD_MS,
@@ -697,6 +710,9 @@ impl App {
         self.osd = None;
         self.toast = None;
         self.toast_icon = None;
+        if self.reply.take().is_some() {
+            self.release_focus();
+        }
         self.prompt = None;
         if !self.toasts.is_empty() {
             return self.next_toast();
@@ -780,8 +796,73 @@ impl App {
     }
 
     pub fn toast_size(&self) -> (f32, f32) {
-        let buttons = self.toast.as_ref().is_some_and(|t| !t.buttons.is_empty());
-        (SIZE_TOAST.0, SIZE_TOAST.1 + if buttons { TOAST_BUTTONS_H } else { 0.0 })
+        let row = self.toast.as_ref().is_some_and(Self::toast_row);
+        (SIZE_TOAST.0, SIZE_TOAST.1 + if row { TOAST_BUTTONS_H } else { 0.0 })
+    }
+
+    /// The toast has a row under its text: buttons, or a reply box.
+    fn toast_row(t: &Toast) -> bool {
+        !t.buttons.is_empty() || t.reply.is_some()
+    }
+
+    /// Open the shown toast's reply box and take the keyboard for it.
+    fn open_reply(&mut self) {
+        if self.toast.as_ref().is_some_and(|t| t.reply.is_some()) {
+            self.reply = Some(TextLine::new(String::new(), MAX_REPLY));
+            self.request_focus();
+            self.dirty = true;
+        }
+    }
+
+    /// Send what's typed to the app, then move on to the next notification. Nothing is sent
+    /// while the box is blank.
+    fn send_reply(&mut self) {
+        let text = self.reply.as_ref().map(|r| r.text.trim().to_string()).unwrap_or_default();
+        if text.is_empty() {
+            return;
+        }
+        if let Some(t) = &self.toast
+            && let Some(r) = &t.reply
+        {
+            notifications::activate(t, r.send.clone(), t.user_input(Some(&text)));
+        }
+        self.hide_osd();
+    }
+
+    /// Close the reply box and give the keyboard back, leaving the toast up.
+    fn cancel_reply(&mut self) {
+        if self.reply.take().is_some() {
+            self.release_focus();
+            self.dirty = true;
+        }
+    }
+
+    /// WM_CHAR while the reply box has the keyboard.
+    fn reply_char(&mut self, ch: u16) {
+        if let Some(r) = self.reply.as_mut() {
+            r.char(ch);
+        }
+    }
+
+    /// WM_KEYDOWN while the reply box has the keyboard. True if handled.
+    fn reply_key(&mut self, vk: u16) -> bool {
+        let vk = VIRTUAL_KEY(vk);
+        let down = |k: VIRTUAL_KEY| unsafe { GetKeyState(k.0 as i32) } < 0;
+        // AltGr arrives as Ctrl+Alt and types characters of its own.
+        let ctrl = down(VK_CONTROL) && !down(VK_MENU);
+        match vk {
+            VK_ESCAPE => self.cancel_reply(),
+            VK_RETURN => self.send_reply(),
+            _ if (ctrl && vk == VK_V) || (down(VK_SHIFT) && vk == VK_INSERT) => {
+                if let Some(text) = clipboard_text(self.hwnd)
+                    && let Some(r) = self.reply.as_mut()
+                {
+                    r.paste(&text);
+                }
+            }
+            _ => return self.reply.as_mut().is_some_and(|r| r.key(vk, ctrl)),
+        }
+        true
     }
 
     fn on_update(&mut self, code: usize) {
@@ -891,8 +972,10 @@ impl App {
                 self.show_osd(Osd::Layout, "\u{E774}", keyboard_layout_name(), "");
             }
             T_OSD_HIDE => {
-                // A reminder or notification waits while the pointer is on it.
-                if matches!(self.osd, Some(Osd::Prompt | Osd::Toast)) && self.cursor().is_some_and(|c| c.2) {
+                // A reminder or notification waits while the pointer is on it, and a reply while
+                // it's being typed.
+                let typing = self.reply.is_some() && self.focused;
+                if matches!(self.osd, Some(Osd::Prompt | Osd::Toast)) && (typing || self.cursor().is_some_and(|c| c.2)) {
                     unsafe { SetTimer(hwnd, T_OSD_HIDE, 2000, None) };
                     return;
                 }
@@ -930,6 +1013,15 @@ impl App {
             T_MENU => {
                 if self.animating() {
                     self.frame();
+                }
+            }
+            T_BLINK => {
+                if self.focused {
+                    self.dirty = true;
+                } else {
+                    unsafe {
+                        let _ = KillTimer(hwnd, T_BLINK);
+                    }
                 }
             }
             _ => {}
@@ -1125,6 +1217,7 @@ impl App {
             }
             let _ = SetForegroundWindow(self.hwnd);
             let _ = SetFocus(Some(self.hwnd));
+            SetTimer(Some(self.hwnd), T_BLINK, 265, None);
         }
         self.focused = true;
     }
@@ -1252,19 +1345,41 @@ impl App {
             return;
         }
         if self.osd == Some(Osd::Toast) {
+            self.press = None;
+            // The reply box and its buttons keep the toast up; while it's open, only Send and
+            // the close button end it, so a stray click can't lose what's typed.
+            let hit = self.hit_at(x, y);
+            match hit {
+                Some(Hit::ToastReply) => return self.open_reply(),
+                Some(Hit::ToastSend) => return self.send_reply(),
+                _ if self.reply.is_some() && hit != Some(Hit::ToastClose) => {
+                    let font = &self.gfx.fonts.body;
+                    let caret = self.reply.as_ref().map(|r| self.text_caret_at(r, crate::draw::reply_text_left(), font, x));
+                    if let (Some(r), Some(c)) = (self.reply.as_mut(), caret)
+                        && hit == Some(Hit::ToastField)
+                    {
+                        r.caret = c;
+                        r.touch();
+                    }
+                    self.request_focus();
+                    self.dirty = true;
+                    return;
+                }
+                _ => {}
+            }
             // A click opens it the way Windows would, a button does what it says, and the close
             // button only puts it away. Each also moves on to the next.
-            self.press = None;
             self.hover = false;
             self.reach_block();
             if let Some(t) = self.toast.take() {
-                let act = match self.hit_at(x, y) {
-                    Some(Hit::ToastButton(i)) => t.buttons.get(i as usize).map(|b| b.1.clone()),
+                // Buttons carry the inputs' values, as in Windows; the toast itself doesn't.
+                let act = match hit {
+                    Some(Hit::ToastButton(i)) => t.buttons.get(i as usize).map(|b| (b.1.clone(), t.user_input(None))),
                     Some(Hit::ToastClose) => None,
-                    _ => Some(t.launch.clone()),
+                    _ => Some((t.launch.clone(), Vec::new())),
                 };
-                if let Some(act) = act {
-                    notifications::activate(&t, act);
+                if let Some((act, input)) = act {
+                    notifications::activate(&t, act, input);
                 }
             }
             self.hide_osd();
@@ -1407,7 +1522,7 @@ impl App {
                 }
             }
             // Handled on button-up with the rest of the notification.
-            Hit::ToastButton(_) | Hit::ToastClose => {}
+            Hit::ToastButton(_) | Hit::ToastClose | Hit::ToastReply | Hit::ToastField | Hit::ToastSend => {}
         }
         if !matches!(h, Hit::WaterReset) {
             self.water.confirm_reset = false;
@@ -1649,7 +1764,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             // Alt+F4 while the to-do form has the keyboard: close the form, never the app (the
             // tray's Exit is the way out). Swallowed even if the app is busy.
             with_app(|a| {
-                if a.todo.form.is_some() {
+                if a.reply.is_some() {
+                    a.cancel_reply();
+                } else if a.todo.form.is_some() {
                     a.close_todo_form();
                     a.dirty = true;
                 }
@@ -1713,6 +1830,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.wheel(delta, pt.x as f32 / s, pt.y as f32 / s);
                 true
             }
+            // The reply box comes first: it's on top of whatever page the form is on.
+            WM_CHAR if a.focused && a.reply.is_some() => {
+                a.reply_char(wp.0 as u16);
+                a.dirty = true;
+                true
+            }
+            WM_KEYDOWN if a.focused && a.reply.is_some() => {
+                let handled = a.reply_key(wp.0 as u16);
+                a.dirty = true;
+                handled
+            }
             WM_CHAR if a.focused && a.todo.form.is_some() => {
                 a.todo_char(wp.0 as u16);
                 a.dirty = true;
@@ -1727,6 +1855,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 if (wp.0 & 0xFFFF) as u32 == WA_INACTIVE {
                     a.focused = false;
                     a.prev_foreground = HWND::default();
+                    // A half-typed reply stays, but the toast goes in the usual time unless the
+                    // pointer is on it.
+                    if a.reply.is_some() {
+                        unsafe { SetTimer(Some(hwnd), T_OSD_HIDE, TOAST_BUTTONS_MS, None) };
+                    }
                     a.collapse_check();
                 }
                 false

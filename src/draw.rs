@@ -729,15 +729,36 @@ impl App {
         let fg = if self.hot(Hit::ToastClose) { WHITE } else { rgba(255, 255, 255, 0.35) };
         self.icon(Icon::Glyph("\u{E711}"), left + w - 23.0, 19.0, 6.0, fg);
         self.hit(Hit::ToastClose, close);
-        if t.buttons.is_empty() {
+        if let (Some(line), Some(reply)) = (&self.reply, &t.reply) {
+            let field = reply_field();
+            let active = self.focused;
+            let bg = if self.hot(Hit::ToastField) && !active { rgba(255, 255, 255, 0.1) } else { rgba(255, 255, 255, 0.07) };
+            self.fill(field, 13.0, bg);
+            if active {
+                let edge = rect(field.left + 0.75, field.top + 0.75, field.right - field.left - 1.5, field.bottom - field.top - 1.5);
+                self.outline(edge, 12.25, with_alpha(GREEN, 0.8), 1.5);
+            }
+            self.hit(Hit::ToastField, field);
+            let inner = rect(reply_text_left(), field.top, field.right - reply_text_left() - 12.0, field.bottom - field.top);
+            self.draw_text_line(line, inner, &fonts.body, &reply.placeholder, active);
+            let style = if line.text.trim().is_empty() { Style::Ghost } else { Style::Tint(GREEN) };
+            let send = rect(field.right + 6.0, field.top, left + w - 18.0 - field.right - 6.0, field.bottom - field.top);
+            self.pill_button(Hit::ToastSend, send, Some(Icon::Glyph("\u{E724}")), &reply.label, style);
             return;
         }
-        let n = t.buttons.len() as f32;
+        // The reply opener comes first, then the toast's own buttons.
+        let opener = t.reply.as_ref().map(|_| (Hit::ToastReply, Some(Icon::Glyph("\u{E97A}")), "Reply"));
+        let buttons = t.buttons.iter().enumerate().map(|(i, (label, _))| (Hit::ToastButton(i as u8), None, label.as_str()));
+        let row: Vec<_> = opener.into_iter().chain(buttons).collect();
+        if row.is_empty() {
+            return;
+        }
+        let n = row.len() as f32;
         let (bx, bw) = (tx, left + w - 18.0 - tx);
         let each = (bw - 6.0 * (n - 1.0)) / n;
-        for (i, (label, _)) in t.buttons.iter().enumerate() {
+        for (i, (hit, icon, label)) in row.into_iter().enumerate() {
             let r = rect(bx + i as f32 * (each + 6.0), h + 2.0, each, 26.0);
-            self.pill_button(Hit::ToastButton(i as u8), r, None, label, Style::Plain);
+            self.pill_button(hit, r, icon, label, Style::Plain);
         }
     }
 
@@ -775,6 +796,19 @@ impl App {
             x += bw + 6.0;
         }
     }
+}
+
+/// The toast's reply box, in the row under its text, leaving room for the send button.
+fn reply_field() -> D2D_RECT_F {
+    let (w, h) = SIZE_TOAST;
+    let left = CX - w / 2.0;
+    let tx = left + 58.0;
+    rect(tx, h + 2.0, left + w - 18.0 - 84.0 - tx, 26.0)
+}
+
+/// Where the reply's text starts.
+pub fn reply_text_left() -> f32 {
+    reply_field().left + 12.0
 }
 
 /// Clockwise arc from twelve o'clock covering `frac` of a circle.

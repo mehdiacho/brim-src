@@ -2,21 +2,18 @@
 //! round it's announced once, and "Later" brings it back a few minutes on. A new day clears the
 //! finished tasks and carries the rest over. Kept in `todo.txt`.
 
-use std::cell::Cell;
 use std::time::Instant;
 
-use windows::Win32::Foundation::{HGLOBAL, HWND, POINT, RECT};
+use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED;
-use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
-use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
-use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
 
 use crate::app::{App, Hit, PAGES, Page};
 use crate::chime::{self, Chime};
 use crate::draw::{Align, CL, CR, DIM, FAINT, GREEN, GREY, Icon, RED, Style, WHITE};
+use crate::textline::{TextLine, clipboard_text, first_line};
 use crate::util::{LAST_MINUTE, hhmm, load_pairs, rect, rgba, save_text, with_alpha};
 
 const FILE: &str = "todo.txt";
@@ -40,7 +37,6 @@ const LIST_BOTTOM: f32 = LIST_TOP + ROW_H * ROWS as f32;
 /// Seconds a scroll takes to glide to its row.
 const GLIDE: f32 = 0.16;
 const WHEEL_NOTCH: i32 = 120;
-const BLINK_MS: u128 = 530;
 const FIELD_H: f32 = 28.0;
 const FIELD_PAD: f32 = 10.0;
 const TIME_W: f32 = 120.0;
@@ -118,18 +114,10 @@ pub enum Field {
 pub struct Form {
     /// The task being edited; `None` for a new one.
     pub editing: Option<u32>,
-    pub title: String,
-    /// Caret in `title`, in characters.
-    pub caret: usize,
+    pub title: TextLine,
     /// Digits typed into the time mask, up to eight (hhmmhhmm).
     pub time: String,
     pub field: Field,
-    /// First half of a surrogate pair from `WM_CHAR`.
-    high: Option<u16>,
-    /// Last edit, so the caret stays solid while typing.
-    since: Instant,
-    /// How far the title is scrolled left to keep the caret in view, DIPs.
-    shift: Cell<f32>,
     /// A save was refused, so every problem shows, even in a field still being typed in.
     pub insist: bool,
 }
@@ -139,20 +127,16 @@ impl Form {
         let (title, time) = task.map_or_else(Default::default, |t| (t.title.clone(), t.time_digits()));
         Self {
             editing: task.map(|t| t.id),
-            caret: title.chars().count(),
-            title,
+            title: TextLine::new(title, MAX_TITLE),
             time,
             field: Field::Title,
-            high: None,
-            since: Instant::now(),
-            shift: Cell::new(0.0),
             insist: false,
         }
     }
 
     /// There's a title, and the time is either empty or complete and valid.
     pub fn valid(&self) -> bool {
-        !self.title.trim().is_empty() && parse_time(&self.time).is_some()
+        !self.title.text.trim().is_empty() && parse_time(&self.time).is_some()
     }
 
     /// Why the time can't be saved as typed. An unfinished time only counts once you're no
@@ -162,138 +146,46 @@ impl Form {
         time_problem(&self.time).or_else(|| (!typing && parse_time(&self.time).is_none()).then_some("Finish the time, or clear it"))
     }
 
-    /// One UTF-16 unit from `WM_CHAR`. Control characters (Backspace, Enter, Esc, Tab, Ctrl+key)
-    /// are left to `key`.
+    /// One UTF-16 unit from `WM_CHAR`.
     pub fn char(&mut self, unit: u16) {
-        let c = match unit {
-            0xD800..=0xDBFF => {
-                self.high = Some(unit);
-                return;
-            }
-            0xDC00..=0xDFFF => self.high.take().and_then(|h| char::decode_utf16([h, unit]).next()?.ok()),
-            _ => {
-                self.high = None;
-                char::from_u32(unit as u32)
-            }
-        };
-        let Some(c) = c.filter(|c| !c.is_control()) else { return };
         match self.field {
-            Field::Title => self.insert(&c.to_string()),
-            Field::Time => self.type_time(c),
+            Field::Title => self.title.char(unit),
+            // Only digits and separators count here, so surrogates and control characters drop out.
+            Field::Time => {
+                if let Some(c) = char::from_u32(unit as u32) {
+                    self.type_time(c);
+                    self.title.touch();
+                }
+            }
         }
-        self.since = Instant::now();
     }
 
     /// An editing key. True if it did something here.
     pub fn key(&mut self, vk: VIRTUAL_KEY, ctrl: bool) -> bool {
-        let n = self.title.chars().count();
-        let handled = match (self.field, vk) {
-            (_, VK_TAB) => {
-                self.field = if self.field == Field::Title { Field::Time } else { Field::Title };
-                true
-            }
-            (Field::Time, VK_BACK) if ctrl => {
-                self.time.clear();
-                true
-            }
-            (Field::Time, VK_BACK) => {
+        match (self.field, vk) {
+            (_, VK_TAB) => self.field = if self.field == Field::Title { Field::Time } else { Field::Title },
+            (Field::Title, _) => return self.title.key(vk, ctrl),
+            (Field::Time, VK_BACK) if !ctrl => {
                 self.time.pop();
-                true
             }
-            (Field::Time, VK_DELETE) => {
-                self.time.clear();
-                true
-            }
-            (Field::Time, VK_LEFT | VK_RIGHT | VK_HOME | VK_END) => true,
-            (Field::Title, VK_BACK) => {
-                let from = if ctrl { self.word_left() } else { self.caret.saturating_sub(1) };
-                self.cut(from, self.caret);
-                true
-            }
-            (Field::Title, VK_DELETE) => {
-                let to = if ctrl { self.word_right() } else { (self.caret + 1).min(n) };
-                self.cut(self.caret, to);
-                true
-            }
-            (Field::Title, VK_LEFT) => {
-                self.caret = if ctrl { self.word_left() } else { self.caret.saturating_sub(1) };
-                true
-            }
-            (Field::Title, VK_RIGHT) => {
-                self.caret = if ctrl { self.word_right() } else { (self.caret + 1).min(n) };
-                true
-            }
-            (Field::Title, VK_HOME) => {
-                self.caret = 0;
-                true
-            }
-            (Field::Title, VK_END) => {
-                self.caret = n;
-                true
-            }
-            _ => false,
-        };
-        if handled {
-            self.since = Instant::now();
+            (Field::Time, VK_BACK | VK_DELETE) => self.time.clear(),
+            (Field::Time, VK_LEFT | VK_RIGHT | VK_HOME | VK_END) => {}
+            _ => return false,
         }
-        handled
+        // The caret blink is shared by both fields.
+        self.title.touch();
+        true
     }
 
     /// Paste the first line of `text` that isn't blank, trimmed, into the active field.
     pub fn paste(&mut self, text: &str) {
-        let line = text.split(['\r', '\n']).map(str::trim).find(|l| !l.is_empty()).unwrap_or("");
         match self.field {
-            Field::Title => self.insert(line),
-            Field::Time => line.chars().for_each(|c| self.type_time(c)),
+            Field::Title => self.title.paste(text),
+            Field::Time => {
+                first_line(text).chars().for_each(|c| self.type_time(c));
+                self.title.touch();
+            }
         }
-        self.since = Instant::now();
-    }
-
-    fn insert(&mut self, s: &str) {
-        let room = MAX_TITLE.saturating_sub(self.title.chars().count());
-        let s: String = s.chars().map(|c| if c == '\t' { ' ' } else { c }).filter(|c| !c.is_control()).take(room).collect();
-        let at = self.byte_at(self.caret);
-        self.title.insert_str(at, &s);
-        self.caret += s.chars().count();
-    }
-
-    /// Remove the characters between two caret positions.
-    fn cut(&mut self, from: usize, to: usize) {
-        if from < to {
-            let (a, b) = (self.byte_at(from), self.byte_at(to));
-            self.title.replace_range(a..b, "");
-            self.caret = from;
-        }
-    }
-
-    fn byte_at(&self, caret: usize) -> usize {
-        self.title.char_indices().nth(caret).map_or(self.title.len(), |(i, _)| i)
-    }
-
-    /// Start of the word before the caret.
-    fn word_left(&self) -> usize {
-        let chars: Vec<char> = self.title.chars().take(self.caret).collect();
-        let mut i = chars.len();
-        while i > 0 && chars[i - 1].is_whitespace() {
-            i -= 1;
-        }
-        while i > 0 && !chars[i - 1].is_whitespace() {
-            i -= 1;
-        }
-        i
-    }
-
-    /// Start of the next word after the caret.
-    fn word_right(&self) -> usize {
-        let chars: Vec<char> = self.title.chars().collect();
-        let mut i = self.caret.min(chars.len());
-        while i < chars.len() && !chars[i].is_whitespace() {
-            i += 1;
-        }
-        while i < chars.len() && chars[i].is_whitespace() {
-            i += 1;
-        }
-        i
     }
 
     fn type_time(&mut self, c: char) {
@@ -304,10 +196,6 @@ impl Form {
             ':' | '.' if n % 4 == 1 => self.time.insert(n - 1, '0'),
             _ => {}
         }
-    }
-
-    fn before_caret(&self) -> String {
-        self.title.chars().take(self.caret).collect()
     }
 }
 
@@ -370,19 +258,6 @@ fn duration(mins: u32) -> String {
         (h, 0) => format!("{h} h"),
         (h, m) => format!("{h} h {m} min"),
     }
-}
-
-/// Horizontal scroll for a one-line field that keeps the caret (`at` DIPs into text `full` wide)
-/// inside `avail`, moving as little as it can.
-fn keep_in_view(shift: f32, at: f32, full: f32, avail: f32) -> f32 {
-    let mut s = shift;
-    if at - s > avail {
-        s = at - avail;
-    }
-    if at < s {
-        s = at;
-    }
-    s.min((full - avail).max(0.0)).max(0.0)
 }
 
 /// One `task=` line: id|start|end|done|fired|snooze|title, the title last so it may hold '|'.
@@ -556,7 +431,7 @@ impl Todo {
         {
             return Some(id);
         }
-        let title = form.title.trim().to_string();
+        let title = form.title.text.trim().to_string();
         let (start, end) = parse_time(&form.time)?;
         if title.is_empty() {
             return None;
@@ -660,28 +535,6 @@ fn title_box() -> D2D_RECT_F {
 
 fn time_box() -> D2D_RECT_F {
     rect(CL, 76.0, TIME_W, FIELD_H)
-}
-
-/// Unicode text on the clipboard (the start of it, if it's huge).
-fn clipboard_text(hwnd: HWND) -> Option<String> {
-    unsafe {
-        OpenClipboard(Some(hwnd)).ok()?;
-        let text = GetClipboardData(CF_UNICODETEXT.0 as u32).ok().and_then(|h| {
-            let mem = HGLOBAL(h.0);
-            let p = GlobalLock(mem) as *const u16;
-            if p.is_null() {
-                return None;
-            }
-            let units = std::slice::from_raw_parts(p, GlobalSize(mem) / 2);
-            let units = &units[..units.len().min(1 << 16)];
-            let end = units.iter().position(|&u| u == 0).unwrap_or(units.len());
-            let s = String::from_utf16_lossy(&units[..end]);
-            let _ = GlobalUnlock(mem);
-            Some(s)
-        });
-        let _ = CloseClipboard();
-        text
-    }
 }
 
 impl App {
@@ -817,36 +670,14 @@ impl App {
 
     fn draw_todo_form(&self, f: &Form) {
         let fonts = &self.gfx.fonts;
-        let blink = (f.since.elapsed().as_millis() / BLINK_MS) % 2 == 0;
+        let blink = f.title.blink_on();
         let on_title = self.focused && f.field == Field::Title;
         let on_time = self.focused && f.field == Field::Time;
 
         let tb = title_box();
-        self.todo_field(TodoHit::TitleField, tb, on_title, f.insist && f.title.trim().is_empty());
-        let (ix, iw) = (tb.left + FIELD_PAD, tb.right - tb.left - 2.0 * FIELD_PAD);
-        if f.title.is_empty() {
-            f.shift.set(0.0);
-            self.text("What needs doing?", &fonts.body, rect(ix, tb.top, iw, FIELD_H), with_alpha(WHITE, 0.35));
-            if on_title && blink {
-                self.todo_caret(ix, tb);
-            }
-        } else if on_title {
-            // Drawn unclipped by DirectWrite (no ellipsis) and scrolled so the caret stays in view.
-            let full = self.width(&f.title, &fonts.body);
-            let at = self.width(&f.before_caret(), &fonts.body);
-            // Keep room for the caret itself at the right edge.
-            let shift = keep_in_view(f.shift.get(), at, full, iw - 2.0);
-            f.shift.set(shift);
-            unsafe { self.gfx.dc.PushAxisAlignedClip(&rect(ix - 1.0, tb.top, iw + 2.0, FIELD_H), D2D1_ANTIALIAS_MODE_ALIASED) };
-            self.text(&f.title, &fonts.body, rect(ix - shift, tb.top, full + 8.0, FIELD_H), WHITE);
-            if blink {
-                self.todo_caret(ix + at - shift, tb);
-            }
-            unsafe { self.gfx.dc.PopAxisAlignedClip() };
-        } else {
-            f.shift.set(0.0);
-            self.text(&f.title, &fonts.body, rect(ix, tb.top, iw, FIELD_H), WHITE);
-        }
+        self.todo_field(TodoHit::TitleField, tb, on_title, f.insist && f.title.text.trim().is_empty());
+        let inner = rect(tb.left + FIELD_PAD, tb.top, tb.right - tb.left - 2.0 * FIELD_PAD, FIELD_H);
+        self.draw_text_line(&f.title, inner, &fonts.body, "What needs doing?", on_title);
 
         let tm = time_box();
         let error = f.time_error(on_time);
@@ -863,7 +694,7 @@ impl App {
             self.text(&rest, &fonts.body, rect(mx + tw, tm.top, tm.right - mx - tw, FIELD_H), with_alpha(WHITE, 0.3));
         }
         if on_time && blink {
-            self.todo_caret(mx + tw, tm);
+            self.text_caret(mx + tw, tm);
         }
 
         let hx = tm.right + 12.0;
@@ -905,10 +736,6 @@ impl App {
         self.hit(hit, r);
     }
 
-    fn todo_caret(&self, x: f32, field: D2D_RECT_F) {
-        self.fill(rect(x, field.top + 7.0, 1.5, FIELD_H - 14.0), 0.0, WHITE);
-    }
-
     /// The to-do page is the one on screen.
     fn todo_showing(&self) -> bool {
         PAGES.get(self.page) == Some(&Page::Todo)
@@ -927,17 +754,7 @@ impl App {
     /// The caret position in the title nearest window x `x`, as last drawn.
     fn title_caret_at(&self, x: f32) -> Option<usize> {
         let f = self.todo.form.as_ref()?;
-        let target = x - (title_box().left + FIELD_PAD) + f.shift.get();
-        let mut prefix = String::new();
-        let mut best = (0, (self.width(&prefix, &self.gfx.fonts.body) - target).abs());
-        for (i, c) in f.title.chars().enumerate() {
-            prefix.push(c);
-            let d = (self.width(&prefix, &self.gfx.fonts.body) - target).abs();
-            if d < best.1 {
-                best = (i + 1, d);
-            }
-        }
-        Some(best.0)
+        Some(self.text_caret_at(&f.title, title_box().left + FIELD_PAD, &self.gfx.fonts.body, x))
     }
 
     fn open_todo_form(&mut self, id: Option<u32>) {
@@ -980,11 +797,11 @@ impl App {
                 if let Some(f) = self.todo.form.as_mut() {
                     if h == TodoHit::TitleField {
                         f.field = Field::Title;
-                        f.caret = caret.unwrap_or(f.caret);
+                        f.title.caret = caret.unwrap_or(f.title.caret);
                     } else {
                         f.field = Field::Time;
                     }
-                    f.since = Instant::now();
+                    f.title.touch();
                 }
                 self.request_focus();
             }
@@ -1068,14 +885,6 @@ mod tests {
         t
     }
 
-    fn typed(s: &str) -> Form {
-        let mut f = Form::new(None);
-        for u in s.encode_utf16() {
-            f.char(u);
-        }
-        f
-    }
-
     #[test]
     fn time_mask_parses_and_validates() {
         assert_eq!(parse_time(""), Some((None, None)));
@@ -1134,55 +943,38 @@ mod tests {
         f.time = "0905".into();
         assert!(f.time_error(true).is_none());
 
-        f.title = "Stretch".into();
+        f.title.text = "Stretch".into();
         assert!(f.valid());
         // Paste skips blank lines and splits on a lone CR too.
         f.field = Field::Title;
-        f.caret = 7;
+        f.title.caret = 7;
         f.paste("\r\n   \n  Yoga\rmat\n");
-        assert_eq!(f.title, "StretchYoga");
-        f.title = "   ".into();
+        assert_eq!(f.title.text, "StretchYoga");
+        f.title.text = "   ".into();
         assert!(!f.valid());
     }
 
     #[test]
-    fn title_editing_ignores_control_chars_and_joins_surrogates() {
-        // Backspace, Tab, Enter, Esc, Ctrl+V and DEL arrive as WM_CHAR too.
-        let mut f = typed("Ca\u{8}\t\r\u{1B}\u{16}\u{7F}ll mum");
-        assert_eq!(f.title, "Call mum");
-        assert_eq!(f.caret, 8);
-        // A surrogate pair makes one character; a stray low surrogate is dropped.
-        f.char(0xD83D);
-        f.char(0xDE00);
-        f.char(0xDE00);
-        assert_eq!(f.title, "Call mum\u{1F600}");
-        assert_eq!(f.caret, 9);
-
-        f.key(VK_HOME, false);
-        f.key(VK_RIGHT, true);
-        assert_eq!(f.caret, 5);
-        f.char('A' as u16);
-        assert_eq!(f.title, "Call Amum\u{1F600}");
-        f.key(VK_BACK, true);
-        assert_eq!(f.title, "Call mum\u{1F600}");
-        f.key(VK_END, false);
-        f.key(VK_BACK, false);
-        f.key(VK_LEFT, false);
-        f.key(VK_DELETE, false);
-        assert_eq!(f.title, "Call mu");
+    fn title_keys_go_to_the_title_and_tab_switches_fields() {
+        let mut f = Form::new(None);
+        for u in "Call mum".encode_utf16() {
+            f.char(u);
+        }
+        assert!(f.key(VK_BACK, true));
+        assert_eq!(f.title.text, "Call ");
         assert!(!f.key(VK_F5, false));
-
-        f.title = "x".repeat(MAX_TITLE - 2);
-        f.caret = 0;
-        f.paste("abcdef\nghi");
-        assert_eq!(f.title.chars().count(), MAX_TITLE);
-        assert!(f.title.starts_with("abx"));
-        assert_eq!(f.caret, 2);
+        f.title.text = "x".repeat(MAX_TITLE - 2);
+        f.title.caret = 0;
+        f.paste("abcdef");
+        assert_eq!(f.title.text.chars().count(), MAX_TITLE);
 
         assert!(f.key(VK_TAB, false));
         assert_eq!(f.field, Field::Time);
         f.char('a' as u16);
+        f.char(0xD83D);
         assert_eq!(f.time, "");
+        assert!(f.key(VK_LEFT, false));
+        assert_eq!(f.title.text.chars().count(), MAX_TITLE);
     }
 
     #[test]
@@ -1253,7 +1045,7 @@ mod tests {
         let mut t = list(vec![]);
         for (title, time) in [("Untimed", ""), ("Late", "1700"), ("Early", "08000900")] {
             let mut f = Form::new(None);
-            f.title = format!("  {title} ");
+            f.title.text = format!("  {title} ");
             f.time = time.into();
             assert!(t.commit(&f).is_some());
         }
@@ -1268,21 +1060,21 @@ mod tests {
         t.due(17 * 60);
         let late = t.tasks.iter().find(|x| x.id == 2).unwrap();
         let mut f = Form::new(Some(late));
-        assert_eq!((f.title.as_str(), f.time.as_str(), f.caret), ("Late", "1700", 4));
+        assert_eq!((f.title.text.as_str(), f.time.as_str(), f.title.caret), ("Late", "1700", 4));
         f.time = "16001630".into();
         assert_eq!(t.commit(&f), Some(2));
         let late = t.tasks.iter().find(|x| x.id == 2).unwrap();
         assert_eq!((late.start, late.end, late.fired), (Some(960), Some(990), false));
 
         f.time = "1600".into();
-        f.title = String::new();
+        f.title.text = String::new();
         assert_eq!(t.commit(&f), None);
 
         // The task being edited went meanwhile (finished, then dropped at midnight): saving the
         // form doesn't bring it back as a new open task.
         t.toggle(2);
         t.roll(t.day + 1);
-        f.title = "Late".into();
+        f.title.text = "Late".into();
         assert_eq!(t.commit(&f), Some(2));
         assert!(t.tasks.iter().all(|x| x.id != 2));
         assert_eq!(t.tasks.len(), 1);
@@ -1310,22 +1102,12 @@ mod tests {
         (1..=4).for_each(|i| t.remove(i));
         assert_eq!(t.scroll, 0);
         let mut f = Form::new(None);
-        f.title = "New".into();
+        f.title.text = "New".into();
         for _ in 0..3 {
             t.commit(&f);
         }
         assert_eq!(t.tasks.len(), 6);
         assert_eq!(t.scroll, 2);
-    }
-
-    #[test]
-    fn caret_stays_in_view() {
-        assert_eq!(keep_in_view(0.0, 50.0, 100.0, 200.0), 0.0);
-        assert_eq!(keep_in_view(0.0, 250.0, 250.0, 200.0), 50.0);
-        assert_eq!(keep_in_view(50.0, 220.0, 250.0, 200.0), 50.0);
-        assert_eq!(keep_in_view(50.0, 30.0, 250.0, 200.0), 30.0);
-        // Deleting from the end pulls the text back so it doesn't leave a gap.
-        assert_eq!(keep_in_view(50.0, 210.0, 210.0, 200.0), 10.0);
     }
 
     #[test]

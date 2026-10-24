@@ -12,6 +12,10 @@
 //! then delivered the way Windows does it: a protocol launch opens the URI, and anything else goes
 //! to the app's toast activator (`INotificationActivationCallback`), found in its package manifest
 //! or under `AppUserModelId` in the registry. An app without one is just started.
+//!
+//! A toast with a reply box (an `<input>` and a button bound to it by `hint-inputId`) can be
+//! answered from the notch: the typed text goes to the activator with the button's arguments, keyed
+//! by the input's id, the same way Windows hands it over.
 
 use std::collections::HashSet;
 use std::ffi::c_void;
@@ -22,13 +26,13 @@ use windows::Data::Xml::Dom::{XmlDocument, XmlElement};
 use windows::Foundation::Size;
 use windows::UI::Notifications::Management::{UserNotificationListener, UserNotificationListenerAccessStatus};
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
-use windows::Win32::Foundation::{E_ACCESSDENIED, ERROR_SUCCESS, HMODULE};
+use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, ERROR_SUCCESS, HMODULE};
 use windows::Win32::Storage::Packaging::Appx::{GetPackagePathByFullName, GetPackagesByPackageFamily};
 use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, COINIT_MULTITHREADED, CoAllowSetForegroundWindow, CoCreateInstance, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
-use windows::Win32::UI::Notifications::INotificationActivationCallback;
+use windows::Win32::UI::Notifications::{INotificationActivationCallback, NOTIFICATION_USER_INPUT_DATA};
 use windows::Win32::UI::Shell::{AO_NONE, ApplicationActivationManager, IApplicationActivationManager, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, SW_SHOWNORMAL};
 use windows::core::{Error, GUID, HSTRING, Interface, PCSTR, PCWSTR, PWSTR, Result, s, w};
@@ -56,6 +60,35 @@ pub struct Toast {
     pub activator: Option<GUID>,
     /// The toast's logo or the app's, premultiplied BGRA, `ICON_PX` square.
     pub icon: Option<Vec<u8>>,
+    /// Each `<input>`'s id and its default value, sent along with every button.
+    pub inputs: Vec<(String, String)>,
+    /// A reply box, when the app has an activator to send the text to.
+    pub reply: Option<Reply>,
+}
+
+/// A toast's text box and the button that sends what's typed in it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reply {
+    /// The `<input>`'s id; the app finds the text under it.
+    pub input: String,
+    pub placeholder: String,
+    /// The send button's label.
+    pub label: String,
+    pub send: Activation,
+}
+
+impl Toast {
+    /// What goes to the app with a button: every input's default, with `typed` in the reply box.
+    pub fn user_input(&self, typed: Option<&str>) -> Vec<(String, String)> {
+        let reply = self.reply.as_ref().map(|r| r.input.as_str());
+        self.inputs
+            .iter()
+            .map(|(id, v)| match typed {
+                Some(t) if reply == Some(id.as_str()) => (id.clone(), t.to_string()),
+                _ => (id.clone(), v.clone()),
+            })
+            .collect()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -133,15 +166,31 @@ fn poll(seen: &mut Option<HashSet<u32>>, asked: &mut bool) -> Result<()> {
 }
 
 fn toast(n: &UserNotification) -> Result<Toast> {
-    let info = n.AppInfo()?;
-    let app = info.DisplayInfo()?.DisplayName()?.to_string_lossy();
-    let aumid = info.AppUserModelId()?.to_string_lossy();
-    let binding = n.Notification()?.Visual()?.GetBinding(&KnownNotificationBindings::ToastGeneric()?)?;
-    let texts = binding.GetTextElements()?;
+    // Says which step failed, since the listener's errors don't.
+    let at = |what: &'static str| move |e: Error| Error::new(e.code(), format!("{what}: {}", e.message()));
+    let id = n.Id()?;
+    let row = db::row(id);
+    // The listener can't describe apps that registered only under `AppUserModelId` (it fails with
+    // E_NOTIMPL), so the database's record of the sender stands in, with the registered name.
+    let info = n.AppInfo().ok();
+    let aumid = info
+        .as_ref()
+        .and_then(|i| i.AppUserModelId().ok())
+        .map(|s| s.to_string_lossy())
+        .or_else(|| row.as_ref().map(|r| r.aumid.clone()).filter(|a| !a.is_empty()))
+        .ok_or_else(|| Error::new(E_FAIL, "no app id"))?;
+    let app = info
+        .as_ref()
+        .and_then(|i| i.DisplayInfo().and_then(|d| d.DisplayName()).ok())
+        .map(|s| s.to_string_lossy())
+        .or_else(|| aumid_value(&aumid, w!("DisplayName")))
+        .unwrap_or_else(|| aumid.clone());
+    let visual = n.Notification().and_then(|t| t.Visual()).map_err(at("visual"))?;
+    let binding = visual.GetBinding(&KnownNotificationBindings::ToastGeneric()?).map_err(at("binding"))?;
+    let texts = binding.GetTextElements().map_err(at("texts"))?;
     let text = |i: u32| texts.GetAt(i).and_then(|t| t.Text()).map(|s| s.to_string_lossy()).unwrap_or_default();
     let count = texts.Size()?;
-    let id = n.Id()?;
-    let payload = match db::payload(id) {
+    let payload = match row.map(|r| r.xml) {
         Some(xml) => parse(&xml).unwrap_or_else(|e| {
             log(format!("notifications: toast {id} XML: {e}"));
             Payload::default()
@@ -157,11 +206,15 @@ fn toast(n: &UserNotification) -> Result<Toast> {
         .logo
         .as_deref()
         .and_then(file_url_bytes)
-        .or_else(|| info.DisplayInfo().and_then(|d| d.GetLogo(Size { Width: 64.0, Height: 64.0 })).and_then(|r| crate::media::read_all(&r.cast()?)).ok())
+        .or_else(|| {
+            let logo = info.as_ref()?.DisplayInfo().and_then(|d| d.GetLogo(Size { Width: 64.0, Height: 64.0 }));
+            logo.and_then(|r| crate::media::read_all(&r.cast()?)).ok()
+        })
         .or_else(|| std::fs::read(aumid_value(&aumid, w!("IconUri"))?).ok())
         .and_then(|bytes| crate::media::square_pixels(&bytes, ICON_PX).ok());
+    let activator = activator(&aumid);
     Ok(Toast {
-        activator: activator(&aumid),
+        activator,
         app,
         aumid,
         title: text(0),
@@ -169,6 +222,9 @@ fn toast(n: &UserNotification) -> Result<Toast> {
         launch: payload.launch,
         buttons: payload.buttons,
         icon,
+        inputs: payload.inputs,
+        // Without an activator the app would start without ever seeing the text.
+        reply: payload.reply.filter(|_| activator.is_some()),
     })
 }
 
@@ -178,11 +234,13 @@ struct Payload {
     buttons: Vec<(String, Activation)>,
     /// `src` of an `appLogoOverride` image.
     logo: Option<String>,
+    inputs: Vec<(String, String)>,
+    reply: Option<Reply>,
 }
 
 impl Default for Payload {
     fn default() -> Self {
-        Self { launch: Activation::App(String::new()), buttons: Vec::new(), logo: None }
+        Self { launch: Activation::App(String::new()), buttons: Vec::new(), logo: None, inputs: Vec::new(), reply: None }
     }
 }
 
@@ -192,17 +250,43 @@ fn parse(xml: &str) -> Result<Payload> {
     let attr = |e: &XmlElement, name: &str| e.GetAttribute(&HSTRING::from(name)).map(|s| s.to_string_lossy()).unwrap_or_default();
     let root = doc.DocumentElement()?;
     let mut p = Payload { launch: activation(&attr(&root, "activationType"), attr(&root, "launch")), ..Default::default() };
+    // Text boxes by id, with their placeholder; a selection box only sends its default.
+    let mut boxes = Vec::new();
+    let inputs = doc.GetElementsByTagName(&HSTRING::from("input"))?;
+    for i in 0..inputs.Length()? {
+        let e: XmlElement = inputs.Item(i)?.cast()?;
+        let id = attr(&e, "id");
+        if id.is_empty() {
+            continue;
+        }
+        if attr(&e, "type") == "text" {
+            boxes.push((id.clone(), attr(&e, "placeHolderContent")));
+        }
+        p.inputs.push((id, attr(&e, "defaultInput")));
+    }
     let actions = doc.GetElementsByTagName(&HSTRING::from("action"))?;
     for i in 0..actions.Length()? {
         let e: XmlElement = actions.Item(i)?.cast()?;
-        // Context-menu entries live behind right-click in Windows; a button tied to a reply box
-        // needs the text Brim can't take yet.
-        if attr(&e, "placement") == "contextMenu" || !attr(&e, "hint-inputId").is_empty() {
+        // Context-menu entries live behind right-click in Windows.
+        if attr(&e, "placement") == "contextMenu" {
             continue;
         }
         let label = attr(&e, "content");
+        let act = activation(&attr(&e, "activationType"), attr(&e, "arguments"));
+        let bound = attr(&e, "hint-inputId");
+        if !bound.is_empty() {
+            // The send button beside a text box. Only an app activation can carry the text.
+            if let Some((input, hint)) = boxes.iter().find(|(id, _)| *id == bound)
+                && matches!(act, Activation::App(_))
+                && p.reply.is_none()
+            {
+                let or = |s: String, d: &str| if s.trim().is_empty() { d.to_string() } else { s };
+                p.reply = Some(Reply { input: input.clone(), placeholder: or(hint.clone(), "Type a reply"), label: or(label, "Send"), send: act });
+            }
+            continue;
+        }
         if !label.is_empty() && p.buttons.len() < MAX_BUTTONS {
-            p.buttons.push((label, activation(&attr(&e, "activationType"), attr(&e, "arguments"))));
+            p.buttons.push((label, act));
         }
     }
     let images = doc.GetElementsByTagName(&HSTRING::from("image"))?;
@@ -321,9 +405,10 @@ fn package_path(family: &str) -> Option<String> {
     }
 }
 
-/// Do what clicking the toast (or one of its buttons) in Windows would. Call on the UI thread
-/// straight after the click, while Brim may still hand the foreground on.
-pub fn activate(t: &Toast, act: Activation) {
+/// Do what clicking the toast (or one of its buttons) in Windows would, handing the app `input`
+/// (input id, value) as Windows does for buttons and replies. Call on the UI thread straight after
+/// the click, while Brim may still hand the foreground on.
+pub fn activate(t: &Toast, act: Activation, input: Vec<(String, String)>) {
     if act == Activation::Dismiss {
         return;
     }
@@ -338,7 +423,7 @@ pub fn activate(t: &Toast, act: Activation) {
         let done = match &act {
             Activation::Protocol(uri) => open(uri),
             Activation::App(args) => match activator {
-                Some(clsid) => call_activator(&clsid, &aumid, args),
+                Some(clsid) => call_activator(&clsid, &aumid, args, &input),
                 None => launch(&aumid),
             },
             Activation::Dismiss => Ok(()),
@@ -360,11 +445,15 @@ fn open(uri: &str) -> Result<()> {
     if done.0 as usize > 32 { Ok(()) } else { Err(Error::from_thread()) }
 }
 
-fn call_activator(clsid: &GUID, aumid: &str, args: &str) -> Result<()> {
+fn call_activator(clsid: &GUID, aumid: &str, args: &str, input: &[(String, String)]) -> Result<()> {
+    // The wide strings live until the call returns.
+    let wide: Vec<(HSTRING, HSTRING)> = input.iter().map(|(k, v)| (HSTRING::from(k), HSTRING::from(v))).collect();
+    let data: Vec<NOTIFICATION_USER_INPUT_DATA> =
+        wide.iter().map(|(k, v)| NOTIFICATION_USER_INPUT_DATA { Key: PCWSTR(k.as_ptr()), Value: PCWSTR(v.as_ptr()) }).collect();
     unsafe {
         let cb: INotificationActivationCallback = CoCreateInstance(clsid, None, CLSCTX_LOCAL_SERVER)?;
         let _ = CoAllowSetForegroundWindow(&cb, None);
-        cb.Activate(&HSTRING::from(aumid), &HSTRING::from(args), &[])
+        cb.Activate(&HSTRING::from(aumid), &HSTRING::from(args), &data)
     }
 }
 
@@ -429,8 +518,14 @@ mod db {
         }
     }
 
-    /// The XML of the toast with this listener Id.
-    pub fn payload(id: u32) -> Option<String> {
+    pub struct Row {
+        pub xml: String,
+        /// The sending app's AUMID.
+        pub aumid: String,
+    }
+
+    /// The XML and sender of the toast with this listener Id.
+    pub fn row(id: u32) -> Option<Row> {
         let api = API.get_or_init(load).as_ref()?;
         let path = format!("{}\\Microsoft\\Windows\\Notifications\\wpndatabase.db\0", std::env::var("LOCALAPPDATA").ok()?);
         unsafe {
@@ -443,13 +538,15 @@ mod db {
             (api.busy_timeout)(db, 250);
             let mut st = std::ptr::null_mut();
             let mut out = None;
-            if (api.prepare)(db, c"select Payload from Notification where Id = ?1".as_ptr().cast(), -1, &mut st, std::ptr::null_mut()) == 0 {
+            let sql = c"select n.Payload, h.PrimaryId from Notification n left join NotificationHandler h on h.RecordId = n.HandlerId where n.Id = ?1";
+            if (api.prepare)(db, sql.as_ptr().cast(), -1, &mut st, std::ptr::null_mut()) == 0 {
                 (api.bind_int64)(st, 1, id as i64);
                 if (api.step)(st) == SQLITE_ROW {
-                    let (p, n) = ((api.column_blob)(st, 0) as *const u8, (api.column_bytes)(st, 0));
-                    if !p.is_null() && n > 0 {
-                        out = Some(String::from_utf8_lossy(std::slice::from_raw_parts(p, n as usize)).into_owned());
-                    }
+                    let text = |col: i32| {
+                        let (p, n) = ((api.column_blob)(st, col) as *const u8, (api.column_bytes)(st, col));
+                        (!p.is_null() && n > 0).then(|| String::from_utf8_lossy(std::slice::from_raw_parts(p, n as usize)).into_owned())
+                    };
+                    out = text(0).map(|xml| Row { xml, aumid: text(1).unwrap_or_default() });
                 }
                 (api.finalize)(st);
             }
@@ -468,6 +565,41 @@ mod tests {
         assert_eq!(percent_decode("C%3A%5CUsers%5Cme%20x.png"), "C:\\Users\\me x.png");
         assert_eq!(percent_decode("C:\\plain.png"), "C:\\plain.png");
         assert_eq!(percent_decode("bad%2"), "bad%2");
+    }
+
+    #[test]
+    fn reply_box_pairs_with_its_send_button() {
+        let xml = r#"<toast launch="open"><visual><binding template="ToastGeneric"><text>Ann</text></binding></visual><actions>
+            <input id="tb" type="text" placeHolderContent="Message Ann"/>
+            <input id="snooze" type="selection" defaultInput="5"><selection id="5" content="5 min"/></input>
+            <action content="" arguments="send=1" hint-inputId="tb" activationType="background"/>
+            <action content="Like" arguments="like=1"/>
+            <action content="Copy" arguments="copy" placement="contextMenu"/>
+            </actions></toast>"#;
+        let p = parse(xml).unwrap();
+        let reply = p.reply.clone().unwrap();
+        assert_eq!((reply.input.as_str(), reply.placeholder.as_str(), reply.label.as_str()), ("tb", "Message Ann", "Send"));
+        assert_eq!(reply.send, Activation::App("send=1".into()));
+        assert_eq!(p.buttons, vec![("Like".to_string(), Activation::App("like=1".into()))]);
+        let t = Toast {
+            app: String::new(),
+            aumid: String::new(),
+            title: String::new(),
+            body: String::new(),
+            launch: p.launch,
+            buttons: p.buttons,
+            activator: None,
+            icon: None,
+            inputs: p.inputs,
+            reply: p.reply,
+        };
+        let pairs = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+        assert_eq!(t.user_input(Some("On my way")), pairs(&[("tb", "On my way"), ("snooze", "5")]));
+        assert_eq!(t.user_input(None), pairs(&[("tb", ""), ("snooze", "5")]));
+
+        // A box bound to a protocol button can't carry the text, so there's no reply.
+        let xml = r#"<toast><actions><input id="tb" type="text"/><action content="Go" arguments="https://x" activationType="protocol" hint-inputId="tb"/></actions></toast>"#;
+        assert!(parse(xml).unwrap().reply.is_none());
     }
 
     #[test]
