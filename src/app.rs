@@ -855,6 +855,7 @@ impl App {
     /// and Brim is on screen to show notifications instead.
     pub fn sync_banners(&self) {
         banners::WANTED.store(self.settings.banners && !self.user_hidden, std::sync::atomic::Ordering::Relaxed);
+        crate::notifications::wake();
     }
 
     /// Show the oldest waiting notification; each gets its turn.

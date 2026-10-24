@@ -23,7 +23,7 @@ use crate::util::{data_dir, log, save_text};
 const FILE: &str = "banners.txt";
 
 /// Brim should be showing notifications in place of Windows' banners: the switch is on and
-/// Brim isn't hidden. The notifications thread applies changes on its next poll.
+/// Brim isn't hidden. The notifications thread applies changes when it's woken.
 pub static WANTED: AtomicBool = AtomicBool::new(false);
 
 /// Every app Brim has shown a notification for, and whether Brim has its banners off now.

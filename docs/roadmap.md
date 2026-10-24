@@ -179,6 +179,13 @@ uses (section 4).
   - Not yet: the multi-activity split (section 4) still needs to reuse the bridge.
 
 **Speed:** the packaged build can use the listener's change event instead of the 3 s poll.
+- **Done (2026-10-24):** the notifications thread subscribes to `NotificationChanged` once it has
+  access, and reads the list when it fires, plus once a minute in case an event goes missing.
+  Unpackaged, the subscription fails ("Element not found") and it polls every 3 s as before. The
+  banners switch now wakes the thread too, so it applies at once instead of on the next poll.
+  - Measured (2026-10-24) with four test toasts sent and then removed, from send to Brim's log:
+    packaged (a loose `Add-AppxPackage -Register`), 108–149 ms in and 72–117 ms out; unpackaged,
+    0.8–1.6 s in and 0.4–2.9 s out.
 
 ## 3. Lyrics
 

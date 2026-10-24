@@ -1,10 +1,10 @@
-//! Mirrored toast notifications, polled every 3 s on their own MTA thread like Nusa, and acted on
-//! when clicked.
+//! Mirrored toast notifications, read on their own MTA thread and acted on when clicked.
 //!
-//! `UserNotificationListener.NotificationChanged` only fires for packaged apps, so an unpackaged
-//! build has to poll. The first poll only records what is already in Action Center; later polls
-//! hand each new toast to the UI thread. Without notification access every poll fails quickly and
-//! the thread keeps trying, which is what Nusa does too.
+//! `UserNotificationListener.NotificationChanged` only fires for packaged apps. The packaged build
+//! reads the list when it fires (and once a minute in case one is missed); an unpackaged build
+//! can't subscribe, so it polls every 3 s like Nusa. The first read only records what is already in
+//! Action Center; later ones hand each new toast to the UI thread. Without notification access
+//! every read fails quickly and the thread keeps trying, which is what Nusa does too.
 //!
 //! The listener only gives the text. What a click does comes from the toast's own XML, which
 //! Windows keeps in its notification database (`wpndatabase.db`, opened read-only through the
@@ -25,11 +25,11 @@
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::sync::atomic::Ordering;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
 use windows::Data::Xml::Dom::{XmlDocument, XmlElement};
-use windows::Foundation::Size;
+use windows::Foundation::{Size, TypedEventHandler};
 use windows::UI::Notifications::Management::{UserNotificationListener, UserNotificationListenerAccessStatus};
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
 use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, ERROR_SUCCESS, HMODULE};
@@ -50,6 +50,8 @@ use crate::banners;
 use crate::util::{log, post};
 
 const POLL: Duration = Duration::from_secs(3);
+/// With the change event, the list is still read this often in case an event goes missing.
+const RESYNC: Duration = Duration::from_secs(60);
 /// App icons are decoded to this many pixels square (32 DIP at 200%).
 pub const ICON_PX: u32 = 64;
 /// Windows shows at most three buttons on a toast; so does Brim.
@@ -126,6 +128,48 @@ pub static HELD: Mutex<Vec<Toast>> = Mutex::new(Vec::new());
 /// Notifications already in the notification centre that the first poll reads for the page.
 const SEED: usize = 40;
 
+/// Set when the notifications thread should read the list now rather than at its next poll.
+static WAKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+/// Read the list now: something changed (a notification, or the banners switch).
+pub fn wake() {
+    *WAKE.0.lock().unwrap() = true;
+    WAKE.1.notify_one();
+}
+
+/// Sleep until woken or for `most`.
+fn wait(most: Duration) {
+    let guard = WAKE.0.lock().unwrap();
+    let (mut woken, _) = WAKE.1.wait_timeout_while(guard, most, |w| !*w).unwrap();
+    *woken = false;
+}
+
+/// The change-event subscription, kept for as long as the thread runs.
+enum Changes {
+    /// Not tried yet: it needs notification access first.
+    Untried,
+    Subscribed { _listener: UserNotificationListener },
+    /// Unpackaged, or it failed: poll.
+    Unavailable,
+}
+
+fn subscribe(listener: &UserNotificationListener) -> Changes {
+    let handler = TypedEventHandler::new(|_, _| {
+        wake();
+        Ok(())
+    });
+    match listener.NotificationChanged(&handler) {
+        Ok(_) => {
+            log("notifications: listening for changes");
+            Changes::Subscribed { _listener: listener.clone() }
+        }
+        Err(e) => {
+            log(format!("notifications: no change event ({e}), polling every {} s", POLL.as_secs()));
+            Changes::Unavailable
+        }
+    }
+}
+
 pub fn spawn() {
     let _ = std::thread::Builder::new().name("notifications".into()).spawn(|| {
         crate::util::log_thread("notifications");
@@ -137,8 +181,9 @@ pub fn spawn() {
         let mut asked = false;
         // Whether Windows' banners were last turned off (true) or put back (false).
         let mut banners_off = None;
+        let mut changes = Changes::Untried;
         loop {
-            match poll(&mut seen, &mut asked, &mut banners_off) {
+            match poll(&mut seen, &mut asked, &mut banners_off, &mut changes) {
                 Ok(()) => last_error = None,
                 Err(e) => {
                     let code = e.code();
@@ -148,12 +193,12 @@ pub fn spawn() {
                     }
                 }
             }
-            std::thread::sleep(POLL);
+            wait(if matches!(changes, Changes::Subscribed { .. }) { RESYNC } else { POLL });
         }
     });
 }
 
-fn poll(seen: &mut Option<HashSet<u32>>, asked: &mut bool, banners_off: &mut Option<bool>) -> Result<()> {
+fn poll(seen: &mut Option<HashSet<u32>>, asked: &mut bool, banners_off: &mut Option<bool>, changes: &mut Changes) -> Result<()> {
     let want = banners::WANTED.load(Ordering::Relaxed);
     if !want && *banners_off != Some(false) {
         banners::apply(false);
@@ -167,6 +212,9 @@ fn poll(seen: &mut Option<HashSet<u32>>, asked: &mut bool, banners_off: &mut Opt
     }
     if status != UserNotificationListenerAccessStatus::Allowed {
         return Err(Error::from(E_ACCESSDENIED));
+    }
+    if matches!(changes, Changes::Untried) {
+        *changes = subscribe(&listener);
     }
     // Only once Brim can read notifications, or they'd show nowhere.
     if want && *banners_off != Some(true) {
@@ -218,6 +266,9 @@ fn poll(seen: &mut Option<HashSet<u32>>, asked: &mut bool, banners_off: &mut Opt
         fresh = keep;
         held.extend(quiet);
         log(format!("notifications: {} held back while Windows is quiet", before - fresh.len()));
+    }
+    if !fresh.is_empty() || !gone.is_empty() {
+        log(format!("notifications: {} new, {} gone", fresh.len(), gone.len()));
     }
     if !gone.is_empty() {
         GONE.lock().unwrap().extend(gone);
