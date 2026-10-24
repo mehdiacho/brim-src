@@ -70,14 +70,28 @@ dropped later.
 **The problem:** every notification shows twice, once in the notch and once as a Windows banner.
 
 **What Windows allows** (checked on this PC, 2026-10-24):
-- No public API lets one app stop another app's banner before it appears.
-- With **Do Not Disturb** on, Windows shows no banners, but notifications still go to the
-  notification centre, where Brim's listener reads them. So the plan is:
-  - A setting, "Brim shows notifications", that turns Do Not Disturb on, and Brim shows them
-    instead.
-  - Still to check: that the listener keeps receiving under Do Not Disturb, and whether Brim can
-    switch it on itself (`FocusSessionManager`, Windows 11) or has to ask you to.
-- **The other route** is to turn banners off per app in Windows Settings, by hand for each app.
+- No public API lets one app stop another app's banners.
+- But the per-app "Show notification banners" switch in Windows Settings is a registry value
+  (`ShowBanner` under `Notifications\Settings\<app>`), and Windows reads it as each notification
+  arrives. Turned off, the notification skips the banner and goes straight to the notification
+  centre, where Brim still reads it. Tested: the change takes effect at once, without Do Not
+  Disturb.
+
+**Done (2026-10-24): "Hide Windows banners"** in the tray menu (`banners` in settings.txt):
+- Brim turns banners off for each app whose notifications it shows, and remembers what the app
+  had before (`banners.txt`). An app's first notification after the switch goes on still gets a
+  Windows banner; after that only Brim shows it.
+- Banners come back when the switch goes off, Brim is hidden, Brim quits, or Windows signs out.
+  If Brim is killed, they stay off until it next starts and tidies up.
+- An app whose banners you turned off yourself is left alone, and Brim no longer pops its
+  notifications up either.
+- Brim holds notifications back when Windows would hold its banners (Do Not Disturb, a
+  presentation, a fullscreen game); they wait in the notification centre. Not yet checked with
+  Windows 11's Do Not Disturb.
+- Alarms, reminders and calls stay up until you act on them. With banners off, Windows doesn't
+  show them either, so this matters.
+- A notification opened or cleared elsewhere (or a call that ended) leaves the notch too.
+- The MSIX turns off registry redirection so Windows sees the change (not yet tested installed).
 
 **Actions** (first part done 2026-10-24):
 - Done:
@@ -107,8 +121,8 @@ dropped later.
 - Checked on this PC: WhatsApp, Teams, Outlook, Spotify and Edge register activators, so
   clicking their notifications in the notch opens the right place.
 - Replies were tested with a stand-in activator that records what it receives. The text
-  arrived exactly as typed, emoji included. They haven't been tried with a real WhatsApp
-  message yet.
+  arrived exactly as typed, emoji included. Mehdi then replied to a real WhatsApp message
+  from the notch, and it was sent (2026-10-24).
 - Still to do:
   - Win32 apps that keep their activator on a Start menu shortcut
     (`System.AppUserModel.ToastActivatorCLSID`) rather than in the registry are only started.

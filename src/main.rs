@@ -2,6 +2,7 @@
 
 mod app;
 mod audio;
+mod banners;
 mod bluetooth;
 mod chime;
 mod draw;

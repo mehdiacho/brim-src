@@ -16,9 +16,14 @@
 //! A toast with a reply box (an `<input>` and a button bound to it by `hint-inputId`) can be
 //! answered from the notch: the typed text goes to the activator with the button's arguments, keyed
 //! by the input's id, the same way Windows hands it over.
+//!
+//! Brim holds its notifications back when Windows would hold its banners (Do Not Disturb, a
+//! presentation, a fullscreen game), and leaves out apps whose banners the user turned off. Alarms,
+//! reminders and calls stay up until they're answered, as Windows keeps them.
 
 use std::collections::HashSet;
 use std::ffi::c_void;
+use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
@@ -33,11 +38,14 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::Win32::UI::Notifications::{INotificationActivationCallback, NOTIFICATION_USER_INPUT_DATA};
-use windows::Win32::UI::Shell::{AO_NONE, ApplicationActivationManager, IApplicationActivationManager, ShellExecuteW};
+use windows::Win32::UI::Shell::{
+    AO_NONE, ApplicationActivationManager, IApplicationActivationManager, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_QUIET_TIME, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState, ShellExecuteW,
+};
 use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, SW_SHOWNORMAL};
 use windows::core::{Error, GUID, HSTRING, Interface, PCSTR, PCWSTR, PWSTR, Result, s, w};
 
 use crate::app::WM_NOTIFICATION;
+use crate::banners;
 use crate::util::{log, post};
 
 const POLL: Duration = Duration::from_secs(3);
@@ -48,6 +56,8 @@ const MAX_BUTTONS: usize = 3;
 
 #[derive(Clone, Debug)]
 pub struct Toast {
+    /// The listener's id, to notice when it leaves the notification centre.
+    pub id: u32,
     pub app: String,
     pub aumid: String,
     pub title: String,
@@ -64,6 +74,8 @@ pub struct Toast {
     pub inputs: Vec<(String, String)>,
     /// A reply box, when the app has an activator to send the text to.
     pub reply: Option<Reply>,
+    /// An alarm, reminder or call: it stays until it's acted on or put away.
+    pub sticky: bool,
 }
 
 /// A toast's text box and the button that sends what's typed in it.
@@ -103,6 +115,8 @@ pub enum Activation {
 
 /// Toasts waiting for the UI thread, oldest first.
 pub static QUEUE: Mutex<Vec<Toast>> = Mutex::new(Vec::new());
+/// Toasts that left the notification centre (opened or cleared elsewhere, a call that ended).
+pub static GONE: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 
 pub fn spawn() {
     let _ = std::thread::Builder::new().name("notifications".into()).spawn(|| {
@@ -113,8 +127,10 @@ pub fn spawn() {
         let mut seen: Option<HashSet<u32>> = None;
         let mut last_error = None;
         let mut asked = false;
+        // Whether Windows' banners were last turned off (true) or put back (false).
+        let mut banners_off = None;
         loop {
-            match poll(&mut seen, &mut asked) {
+            match poll(&mut seen, &mut asked, &mut banners_off) {
                 Ok(()) => last_error = None,
                 Err(e) => {
                     let code = e.code();
@@ -129,7 +145,12 @@ pub fn spawn() {
     });
 }
 
-fn poll(seen: &mut Option<HashSet<u32>>, asked: &mut bool) -> Result<()> {
+fn poll(seen: &mut Option<HashSet<u32>>, asked: &mut bool, banners_off: &mut Option<bool>) -> Result<()> {
+    let want = banners::WANTED.load(Ordering::Relaxed);
+    if !want && *banners_off != Some(false) {
+        banners::apply(false);
+        *banners_off = Some(false);
+    }
     let listener = UserNotificationListener::Current()?;
     let mut status = listener.GetAccessStatus()?;
     if status == UserNotificationListenerAccessStatus::Unspecified && !*asked {
@@ -138,6 +159,11 @@ fn poll(seen: &mut Option<HashSet<u32>>, asked: &mut bool) -> Result<()> {
     }
     if status != UserNotificationListenerAccessStatus::Allowed {
         return Err(Error::from(E_ACCESSDENIED));
+    }
+    // Only once Brim can read notifications, or they'd show nowhere.
+    if want && *banners_off != Some(true) {
+        banners::apply(true);
+        *banners_off = Some(true);
     }
     let list = listener.GetNotificationsAsync(NotificationKinds::Toast)?.join()?;
     if seen.is_none() {
@@ -151,18 +177,37 @@ fn poll(seen: &mut Option<HashSet<u32>>, asked: &mut bool) -> Result<()> {
         now.insert(id);
         if seen.as_ref().is_some_and(|s| !s.contains(&id)) {
             match toast(&n) {
-                Ok(t) if !t.app.to_ascii_lowercase().starts_with("brim") => fresh.push(t),
-                Ok(_) => {}
+                Ok(t) if t.app.to_ascii_lowercase().starts_with("brim") || banners::muted(&t.aumid) => {}
+                Ok(t) => {
+                    banners::shown(&t.aumid);
+                    fresh.push(t);
+                }
                 Err(e) => log(format!("notifications: reading {id}: {e}")),
             }
         }
     }
+    let gone: Vec<u32> = seen.as_ref().map(|s| s.difference(&now).copied().collect()).unwrap_or_default();
     *seen = Some(now);
+    // They're in the notification centre for later, as Windows' banners would be.
+    if !fresh.is_empty() && quiet() {
+        log(format!("notifications: {} held back while Windows is quiet", fresh.len()));
+        fresh.clear();
+    }
+    if !gone.is_empty() {
+        GONE.lock().unwrap().extend(gone);
+    }
     if !fresh.is_empty() {
         QUEUE.lock().unwrap().extend(fresh);
+    }
+    if !QUEUE.lock().unwrap().is_empty() || !GONE.lock().unwrap().is_empty() {
         post(WM_NOTIFICATION);
     }
     Ok(())
+}
+
+/// Windows is holding its banners: Do Not Disturb, a presentation, or something fullscreen.
+fn quiet() -> bool {
+    unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| matches!(s, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE | QUNS_QUIET_TIME))
 }
 
 fn toast(n: &UserNotification) -> Result<Toast> {
@@ -214,6 +259,8 @@ fn toast(n: &UserNotification) -> Result<Toast> {
         .and_then(|bytes| crate::media::square_pixels(&bytes, ICON_PX).ok());
     let activator = activator(&aumid);
     Ok(Toast {
+        id,
+        sticky: matches!(payload.scenario.as_str(), "alarm" | "reminder" | "incomingCall" | "urgent"),
         activator,
         app,
         aumid,
@@ -236,11 +283,13 @@ struct Payload {
     logo: Option<String>,
     inputs: Vec<(String, String)>,
     reply: Option<Reply>,
+    /// The toast's `scenario`: `alarm`, `reminder`, `incomingCall`, `urgent`, or empty.
+    scenario: String,
 }
 
 impl Default for Payload {
     fn default() -> Self {
-        Self { launch: Activation::App(String::new()), buttons: Vec::new(), logo: None, inputs: Vec::new(), reply: None }
+        Self { launch: Activation::App(String::new()), buttons: Vec::new(), logo: None, inputs: Vec::new(), reply: None, scenario: String::new() }
     }
 }
 
@@ -249,7 +298,7 @@ fn parse(xml: &str) -> Result<Payload> {
     doc.LoadXml(&HSTRING::from(xml))?;
     let attr = |e: &XmlElement, name: &str| e.GetAttribute(&HSTRING::from(name)).map(|s| s.to_string_lossy()).unwrap_or_default();
     let root = doc.DocumentElement()?;
-    let mut p = Payload { launch: activation(&attr(&root, "activationType"), attr(&root, "launch")), ..Default::default() };
+    let mut p = Payload { launch: activation(&attr(&root, "activationType"), attr(&root, "launch")), scenario: attr(&root, "scenario"), ..Default::default() };
     // Text boxes by id, with their placeholder; a selection box only sends its default.
     let mut boxes = Vec::new();
     let inputs = doc.GetElementsByTagName(&HSTRING::from("input"))?;
@@ -592,6 +641,8 @@ mod tests {
             icon: None,
             inputs: p.inputs,
             reply: p.reply,
+            id: 0,
+            sticky: false,
         };
         let pairs = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
         assert_eq!(t.user_input(Some("On my way")), pairs(&[("tb", "On my way"), ("snooze", "5")]));
@@ -600,6 +651,12 @@ mod tests {
         // A box bound to a protocol button can't carry the text, so there's no reply.
         let xml = r#"<toast><actions><input id="tb" type="text"/><action content="Go" arguments="https://x" activationType="protocol" hint-inputId="tb"/></actions></toast>"#;
         assert!(parse(xml).unwrap().reply.is_none());
+    }
+
+    #[test]
+    fn scenario_is_read_from_the_root() {
+        assert_eq!(parse(r#"<toast scenario="incomingCall"><visual/></toast>"#).unwrap().scenario, "incomingCall");
+        assert_eq!(parse("<toast><visual/></toast>").unwrap().scenario, "");
     }
 
     #[test]

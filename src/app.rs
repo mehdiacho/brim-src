@@ -33,6 +33,7 @@ use crate::lyrics::Lyrics;
 use crate::mascot::{self, Mascot};
 use crate::media::{self, ART_PX, Cmd, MediaInfo, SHARED};
 use crate::network::{self, Link, Net};
+use crate::banners;
 use crate::notifications::{self, Toast};
 use crate::textline::{TextLine, clipboard_text};
 use crate::pomodoro::{self, Pomodoro};
@@ -421,6 +422,7 @@ impl App {
             hooks::spawn_keyboard();
             hooks::install_win_events();
             bluetooth::spawn();
+            banners::WANTED.store(settings.banners, std::sync::atomic::Ordering::Relaxed);
             notifications::spawn();
             network::watch();
             power::register(hwnd);
@@ -687,8 +689,10 @@ impl App {
             Osd::Battery | Osd::Network | Osd::Bluetooth => STATUS_MS,
             _ => OSD_MS,
         };
-        unsafe {
-            SetTimer(Some(self.hwnd), T_OSD_HIDE, ms, None);
+        if !(kind == Osd::Toast && self.toast_sticky()) {
+            unsafe {
+                SetTimer(Some(self.hwnd), T_OSD_HIDE, ms, None);
+            }
         }
         self.retarget();
     }
@@ -772,10 +776,27 @@ impl App {
     }
 
     fn on_notification(&mut self) {
+        // Opened or cleared elsewhere: it no longer needs showing, unless a reply is being typed.
+        let gone: Vec<u32> = notifications::GONE.lock().unwrap().drain(..).collect();
+        self.toasts.retain(|t| !gone.contains(&t.id));
+        if self.osd == Some(Osd::Toast) && self.reply.is_none() && self.toast.as_ref().is_some_and(|t| gone.contains(&t.id)) {
+            self.hide_osd();
+        }
         self.toasts.extend(notifications::QUEUE.lock().unwrap().drain(..));
         if self.osd != Some(Osd::Toast) {
             self.next_toast();
         }
+    }
+
+    /// The shown toast is an alarm, reminder or call, which waits to be acted on.
+    fn toast_sticky(&self) -> bool {
+        self.toast.as_ref().is_some_and(|t| t.sticky)
+    }
+
+    /// Tell the notifications thread whether Windows' banners should be off: the switch is on
+    /// and Brim is on screen to show notifications instead.
+    pub fn sync_banners(&self) {
+        banners::WANTED.store(self.settings.banners && !self.user_hidden, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Show the oldest waiting notification; each gets its turn.
@@ -1621,6 +1642,11 @@ impl App {
                 self.settings.save();
                 self.retarget();
             }
+            tray::ID_BANNERS => {
+                self.settings.banners = !self.settings.banners;
+                self.settings.save();
+                self.sync_banners();
+            }
             tray::ID_CHECK => {
                 let _ = self.update_tx.send(update::Req::Check);
             }
@@ -1720,7 +1746,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     let handled = match msg {
         WM_DESTROY => {
             tray::remove(hwnd);
+            // Windows shows its banners again while Brim isn't running.
+            banners::WANTED.store(false, std::sync::atomic::Ordering::Relaxed);
+            banners::apply(false);
             unsafe { PostQuitMessage(0) };
+            Some(())
+        }
+        // Signing out or shutting down ends Brim without WM_DESTROY.
+        WM_ENDSESSION if wp.0 != 0 => {
+            banners::WANTED.store(false, std::sync::atomic::Ordering::Relaxed);
+            banners::apply(false);
             Some(())
         }
         WM_HOTKEY if wp.0 as i32 == crate::reach::HOTKEY_ID => {
@@ -1857,7 +1892,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     a.prev_foreground = HWND::default();
                     // A half-typed reply stays, but the toast goes in the usual time unless the
                     // pointer is on it.
-                    if a.reply.is_some() {
+                    if a.reply.is_some() && !a.toast_sticky() {
                         unsafe { SetTimer(Some(hwnd), T_OSD_HIDE, TOAST_BUTTONS_MS, None) };
                     }
                     a.collapse_check();

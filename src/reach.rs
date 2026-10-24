@@ -219,6 +219,7 @@ impl App {
             self.retarget();
         }
         self.apply_visibility();
+        self.sync_banners();
     }
 
     pub fn register_hotkey(&self) {

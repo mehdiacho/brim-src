@@ -21,11 +21,13 @@ pub struct Settings {
     pub shape: Shape,
     pub ears: bool,
     pub roundness: Roundness,
+    /// Turn Windows' banners off for the apps Brim shows, so each notification shows once.
+    pub banners: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round }
+        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round, banners: false }
     }
 }
 
@@ -54,6 +56,7 @@ impl Settings {
                 }
                 "ears" => s.ears = on,
                 "roundness" => s.roundness = Roundness::parse(v),
+                "banners" => s.banners = on,
                 _ => {}
             }
         }
@@ -62,7 +65,7 @@ impl Settings {
 
     pub fn save(&self) {
         let text = format!(
-            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\n",
+            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\n",
             self.minimal as u8,
             self.mascot as u8,
             self.auto_download as u8,
@@ -72,7 +75,8 @@ impl Settings {
             self.hotkey,
             self.shape.key(),
             self.ears as u8,
-            self.roundness.key()
+            self.roundness.key(),
+            self.banners as u8
         );
         save_text("settings.txt", &text);
     }
