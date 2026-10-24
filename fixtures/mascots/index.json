@@ -1,0 +1,14 @@
+{
+  "v": 1,
+  "mascots": [
+    {
+      "id": "dot",
+      "name": "Dot",
+      "style": "Minimal",
+      "version": 1,
+      "file": "dot-1.svg",
+      "bytes": 960,
+      "sha256": "9bc9a71a71322fcfe0705b01cddfe6e3b8fe7c74d47d1f3ff621d14fd13385ed"
+    }
+  ]
+}

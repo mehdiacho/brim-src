@@ -334,7 +334,7 @@ impl App {
             self.fill(rect(x, -r, w, h + r), r, rgba(0, 0, 0, 1.0));
             unsafe { dc.PushAxisAlignedClip(&rect(x, 0.0, w, h), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
             let rest = 1.0 - self.a_live.x.max(self.a_exp.x).max(self.a_osd.x).clamp(0.0, 1.0);
-            if self.settings.mascot && rest > 0.01 {
+            if self.mascot.pack.is_some() && rest > 0.01 {
                 self.layer(rest, false);
                 self.draw_mascot();
             }

@@ -14,6 +14,7 @@ mod media;
 mod menu;
 mod network;
 mod notifications;
+mod packs;
 mod pomodoro;
 mod power;
 mod settings;

@@ -30,10 +30,11 @@ use crate::chime::{self, Chime};
 use crate::draw::{Canvas, GREEN, Icon};
 use crate::gfx::Gfx;
 use crate::lyrics::Lyrics;
-use crate::mascot::{self, Mascot};
+use crate::mascot::{self, Mascot, Pack};
 use crate::media::{self, ART_PX, Cmd, MediaInfo, SHARED};
 use crate::network::{self, Link, Net};
 use crate::notifications::{self, Toast};
+use crate::packs;
 use crate::pomodoro::{self, Pomodoro};
 use crate::power::{self, Alert, Battery};
 use crate::settings::Settings;
@@ -62,6 +63,8 @@ pub const WM_SHELF: u32 = WM_APP + 14;
 pub const WM_SHELF_DRAG: u32 = WM_APP + 15;
 /// From the drop target: wParam 1 a drag entered, 0 it left, 2 something was dropped.
 pub const WM_DRAG: u32 = WM_APP + 16;
+/// Mascot packs: wParam is `packs::MANIFEST`, `READY` or `FAILED`.
+pub const WM_MASCOT: u32 = WM_APP + 17;
 pub const WM_TRAY: u32 = WM_APP + 20;
 
 // Lives in Win32_UI_Controls, which is otherwise unneeded.
@@ -269,6 +272,7 @@ pub struct App {
 
     media_tx: Sender<Cmd>,
     update_tx: Sender<update::Req>,
+    mascot_tx: Sender<packs::Req>,
     /// Version already announced by a tray balloon, so each release is announced once.
     announced: String,
     /// Set when this run is the first after an update, for a notice once the intro finishes.
@@ -380,6 +384,7 @@ impl App {
             }
             update::AUTO_DOWNLOAD.store(settings.auto_download, std::sync::atomic::Ordering::Relaxed);
             let update_tx = update::spawn();
+            let mascot_tx = packs::spawn();
             let media_tx = media::spawn();
             hooks::spawn_keyboard();
             hooks::install_win_events();
@@ -456,6 +461,7 @@ impl App {
                 drag_out: None,
                 media_tx,
                 update_tx,
+                mascot_tx,
                 announced: String::new(),
                 updated,
                 dirty: true,
@@ -465,6 +471,7 @@ impl App {
             };
             app.water.roll(day);
             app.todo.roll(day);
+            app.load_mascot();
             app.retarget();
             app.update_region();
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -514,7 +521,7 @@ impl App {
             Some(_) => SIZE_OSD,
             None if self.hover => SIZE_EXPANDED,
             None if self.live() => SIZE_LIVE,
-            None if self.settings.mascot => mascot::SIZE,
+            None if self.mascot.pack.is_some() => mascot::SIZE,
             None => SIZE_IDLE,
         };
         self.w.set(w);
@@ -573,6 +580,12 @@ impl App {
                 self.art_key = 0;
                 self.load_art();
                 self.on_shelf_thumbs();
+                if let Some(p) = self.mascot.pack.take() {
+                    match p.rebuild(&self.gfx.dc) {
+                        Ok(p) => self.mascot.pack = Some(p),
+                        Err(e) => log(format!("mascot: rebuild failed: {e}")),
+                    }
+                }
             }
             Err(e) => log(format!("device recreate failed: {e}")),
         }
@@ -1385,14 +1398,92 @@ impl App {
         self.dirty = true;
     }
 
+    /// Show the chosen mascot if its pack is on disk and verified; otherwise ask for it.
+    fn load_mascot(&mut self) {
+        let id = self.settings.mascot.clone();
+        if id.is_empty() {
+            self.mascot.pack = None;
+            return;
+        }
+        if let Some(p) = &self.mascot.pack
+            && p.id == id
+            // Up to date, or dropped from the manifest: keep what's showing.
+            && packs::find(&id).is_none_or(|e| e.file == p.file)
+        {
+            return;
+        }
+        let Some(entry) = packs::find(&id) else {
+            self.fetch_mascot(&id);
+            return;
+        };
+        let Some(bytes) = packs::load_local(&entry) else {
+            self.fetch_mascot(&id);
+            return;
+        };
+        match Pack::new(&self.gfx.dc, &id, &entry.file, bytes) {
+            Ok(p) => {
+                log(format!("mascot: showing {id} ({})", entry.file));
+                self.mascot.pack = Some(p);
+            }
+            Err(e) => {
+                // Unusable pack (or no SVG support): turn the mascot off rather than retry forever.
+                log(format!("mascot: {} failed to parse ({e}); turning it off", entry.file));
+                self.mascot.pack = None;
+                self.settings.mascot.clear();
+                self.settings.save();
+                let _ = self.mascot_tx.send(packs::Req::Clear);
+            }
+        }
+        self.retarget();
+    }
+
+    fn fetch_mascot(&mut self, id: &str) {
+        if packs::pending().as_deref() != Some(id) {
+            packs::set_pending(id);
+            let _ = self.mascot_tx.send(packs::Req::Get(id.to_string()));
+        }
+    }
+
+    /// Picked from the tray's mascot list ("" for off).
+    pub fn choose_mascot(&mut self, id: &str) {
+        if id == self.settings.mascot && (id.is_empty() || self.mascot.pack.is_some()) {
+            return;
+        }
+        self.settings.mascot = id.to_string();
+        self.settings.save();
+        if self.mascot.pack.as_ref().is_some_and(|p| p.id != id) {
+            self.mascot.pack = None;
+        }
+        if id.is_empty() {
+            let _ = self.mascot_tx.send(packs::Req::Clear);
+        }
+        self.load_mascot();
+        self.retarget();
+    }
+
+    fn on_mascot(&mut self, code: usize) {
+        match code {
+            // A newer manifest may carry a new version of the current pack.
+            packs::MANIFEST | packs::READY => self.load_mascot(),
+            packs::FAILED => {
+                if !self.settings.mascot.is_empty() && self.mascot.pack.is_none() && packs::pending().is_none() {
+                    self.settings.mascot.clear();
+                    self.settings.save();
+                    self.retarget();
+                    self.show_osd(Osd::Update, "\u{E783}", "Couldn't download the mascot", "");
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn refresh_mascots(&self) {
+        let _ = self.mascot_tx.send(packs::Req::Manifest);
+    }
+
     fn command(&mut self, cmd: u32) {
         match cmd {
             tray::ID_AUTOSTART => tray::set_autostart(!tray::autostart_enabled()),
-            tray::ID_MASCOT => {
-                self.settings.mascot = !self.settings.mascot;
-                self.settings.save();
-                self.retarget();
-            }
             tray::ID_MINIMAL => {
                 self.settings.minimal = !self.settings.minimal;
                 self.settings.save();
@@ -1509,6 +1600,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 // shown without holding the app borrow.
                 let state = with_app(|a| {
                     unsafe { SetTimer(Some(hwnd), T_MENU, 16, None) };
+                    a.refresh_mascots();
                     a.settings.clone()
                 });
                 if let Some(settings) = state {
@@ -1520,6 +1612,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         let _ = KillTimer(Some(hwnd), T_MENU);
                     }
                     match cmd {
+                        tray::ID_MASCOT => {
+                            // A second list in place of a submenu, which the themed menu lacks.
+                            unsafe { SetTimer(Some(hwnd), T_MENU, 16, None) };
+                            let picked = tray::mascot_menu(hwnd, &settings.mascot);
+                            unsafe {
+                                let _ = KillTimer(Some(hwnd), T_MENU);
+                            }
+                            if let Some(id) = picked {
+                                with_app(|a| a.choose_mascot(&id));
+                            }
+                        }
                         tray::ID_ABOUT => update::open(update::PAGE),
                         tray::ID_FEEDBACK => feedback::open(),
                         tray::ID_EXIT => unsafe {
@@ -1680,6 +1783,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_UPDATE => {
                 a.on_update(wp.0);
+                true
+            }
+            WM_MASCOT => {
+                a.on_mascot(wp.0);
                 true
             }
             WM_LAYOUT => {

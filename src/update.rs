@@ -151,7 +151,7 @@ fn download(r: Release, manual: bool) {
     }
 }
 
-fn client() -> Result<HttpClient> {
+pub fn client() -> Result<HttpClient> {
     // WinRT's HttpClient goes through the WinINet cache; the feed must always be fresh.
     let filter = HttpBaseProtocolFilter::new()?;
     filter.CacheControl()?.SetReadBehavior(HttpCacheReadBehavior::NoCache)?;
@@ -193,7 +193,8 @@ fn fetch_verified(r: &Release) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn sha256(data: &[u8]) -> Result<String> {
+/// Lower-case hex SHA-256.
+pub fn sha256(data: &[u8]) -> Result<String> {
     let mut out = [0u8; 32];
     unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut out).ok()? };
     Ok(out.iter().map(|b| format!("{b:02x}")).collect())

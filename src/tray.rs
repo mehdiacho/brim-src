@@ -10,6 +10,7 @@ use windows::ApplicationModel::{StartupTask, StartupTaskState};
 use windows::core::{PCWSTR, h, w};
 
 use crate::menu::Item;
+use crate::packs;
 
 use crate::app::WM_TRAY;
 use crate::settings::Settings;
@@ -28,6 +29,9 @@ pub const ID_DOWNLOAD: u32 = 8;
 pub const ID_AUTO_DOWNLOAD: u32 = 9;
 pub const ID_AUTO_INSTALL: u32 = 10;
 pub const ID_FEEDBACK: u32 = 11;
+/// In the mascot list: off, then one id per manifest entry.
+const ID_MASCOT_OFF: u32 = 100;
+const ID_MASCOT_FIRST: u32 = 101;
 
 /// Sent as the tray callback's lParam when a balloon is clicked.
 pub const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
@@ -97,7 +101,7 @@ pub fn menu(hwnd: HWND, settings: &Settings, autostart: bool, update: &Status, a
     items.extend([
         Item::Separator,
         toggle(ID_AUTOSTART, "\u{E7E8}", "Start with Windows", autostart),
-        toggle(ID_MASCOT, "\u{E76E}", "Mascot", settings.mascot),
+        action(ID_MASCOT, "\u{E76E}", &mascot_label(&settings.mascot)),
         toggle(ID_MINIMAL, "\u{E73F}", "Minimal notch", settings.minimal),
         Item::Separator,
         Item::Label("Updates"),
@@ -109,6 +113,44 @@ pub fn menu(hwnd: HWND, settings: &Settings, autostart: bool, update: &Status, a
         action(ID_EXIT, "\u{E711}", "Quit Brim"),
     ]);
     crate::menu::show(hwnd, items, apply)
+}
+
+fn mascot_label(current: &str) -> String {
+    if current.is_empty() {
+        return "Mascot: off".to_string();
+    }
+    match packs::find(current) {
+        Some(e) => format!("Mascot: {}", e.name),
+        None => format!("Mascot: {current}"),
+    }
+}
+
+/// The mascot list (the themed menu has no submenus, so this is a second menu opened from the
+/// first): Off, then every pack in the manifest, the current one ticked. Returns the id picked,
+/// "" for off, or None if dismissed.
+pub fn mascot_menu(hwnd: HWND, current: &str) -> Option<String> {
+    let entries = packs::entries();
+    let pending = packs::pending();
+    let tick = |on: bool| if on { "\u{E73E}" } else { "" };
+    let mut items = vec![
+        Item::Label("Mascot"),
+        Item::Action { id: ID_MASCOT_OFF, icon: tick(current.is_empty()), label: "Off".to_string(), accent: false, enabled: true },
+    ];
+    if entries.is_empty() {
+        items.push(Item::Action { id: 0, icon: "\u{E895}", label: "Looking for mascots…".to_string(), accent: false, enabled: false });
+    }
+    for (i, e) in entries.iter().enumerate() {
+        let mut label = if e.style.trim().is_empty() { e.name.clone() } else { format!("{} · {}", e.name, e.style) };
+        if pending.as_deref() == Some(e.id.as_str()) {
+            label.push_str(" (downloading…)");
+        }
+        items.push(Item::Action { id: ID_MASCOT_FIRST + i as u32, icon: tick(e.id == current), label, accent: false, enabled: true });
+    }
+    match crate::menu::show(hwnd, items, |_| {}) {
+        ID_MASCOT_OFF => Some(String::new()),
+        id if id >= ID_MASCOT_FIRST => entries.get((id - ID_MASCOT_FIRST) as usize).map(|e| e.id.clone()),
+        _ => None,
+    }
 }
 
 fn startup_task() -> windows::core::Result<StartupTask> {

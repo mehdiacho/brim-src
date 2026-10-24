@@ -1,0 +1,2 @@
+# Fixture packs are checked byte for byte against their sha256.
+fixtures/** -text
