@@ -86,8 +86,11 @@ dropped later.
 - An app whose banners you turned off yourself is left alone, and Brim no longer pops its
   notifications up either.
 - Brim holds notifications back when Windows would hold its banners (Do Not Disturb, a
-  presentation, a fullscreen game); they wait in the notification centre. Not yet checked with
-  Windows 11's Do Not Disturb.
+  presentation, a fullscreen game); they wait in the notification centre. Calls, reminders and
+  alarms still come through. Windows 11 doesn't report Do Not Disturb the old way, so Brim reads
+  the shell's quiet-hours state instead. Mehdi turned DND on and off to check it (2026-10-24): a
+  notification sent while it was on stayed out of the notch; the one after it showed.
+  - Not yet: the apps you set as priority in Windows still get held.
 - Alarms, reminders and calls stay up until you act on them. With banners off, Windows doesn't
   show them either, so this matters.
 - A notification opened or cleared elsewhere (or a call that ended) leaves the notch too.

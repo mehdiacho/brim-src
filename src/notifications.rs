@@ -18,8 +18,9 @@
 //! by the input's id, the same way Windows hands it over.
 //!
 //! Brim holds its notifications back when Windows would hold its banners (Do Not Disturb, a
-//! presentation, a fullscreen game), and leaves out apps whose banners the user turned off. Alarms,
-//! reminders and calls stay up until they're answered, as Windows keeps them.
+//! presentation, a fullscreen game), letting only alarms, reminders and calls through, and leaves
+//! out apps whose banners the user turned off. Alarms, reminders and calls stay up until they're
+//! answered, as Windows keeps them.
 
 use std::collections::HashSet;
 use std::ffi::c_void;
@@ -34,7 +35,7 @@ use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, U
 use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, ERROR_SUCCESS, HMODULE};
 use windows::Win32::Storage::Packaging::Appx::{GetPackagePathByFullName, GetPackagesByPackageFamily};
 use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, COINIT_MULTITHREADED, CoAllowSetForegroundWindow, CoCreateInstance, CoInitializeEx};
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::Win32::UI::Notifications::{INotificationActivationCallback, NOTIFICATION_USER_INPUT_DATA};
@@ -188,10 +189,12 @@ fn poll(seen: &mut Option<HashSet<u32>>, asked: &mut bool, banners_off: &mut Opt
     }
     let gone: Vec<u32> = seen.as_ref().map(|s| s.difference(&now).copied().collect()).unwrap_or_default();
     *seen = Some(now);
-    // They're in the notification centre for later, as Windows' banners would be.
-    if !fresh.is_empty() && quiet() {
-        log(format!("notifications: {} held back while Windows is quiet", fresh.len()));
-        fresh.clear();
+    // Held ones are in the notification centre for later, as Windows' banners would be. Calls,
+    // reminders and alarms still come through, as Do Not Disturb lets them by default.
+    if !fresh.is_empty() && (quiet() || do_not_disturb()) {
+        let before = fresh.len();
+        fresh.retain(|t| t.sticky);
+        log(format!("notifications: {} held back while Windows is quiet", before - fresh.len()));
     }
     if !gone.is_empty() {
         GONE.lock().unwrap().extend(gone);
@@ -205,9 +208,26 @@ fn poll(seen: &mut Option<HashSet<u32>>, asked: &mut bool, banners_off: &mut Opt
     Ok(())
 }
 
-/// Windows is holding its banners: Do Not Disturb, a presentation, or something fullscreen.
+/// Windows is holding its banners for a presentation or something fullscreen.
 fn quiet() -> bool {
     unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| matches!(s, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE | QUNS_QUIET_TIME))
+}
+
+/// Do Not Disturb is on. Windows 11 doesn't report it through `SHQueryUserNotificationState`,
+/// but the shell publishes the active quiet-hours profile as a WNF state
+/// (`WNF_SHEL_QUIETHOURS_ACTIVE_PROFILE_CHANGED`): 0 when off, 1 for priority only, 2 for alarms
+/// only.
+fn do_not_disturb() -> bool {
+    type Query = unsafe extern "system" fn(*const u64, *const c_void, *const c_void, *mut u32, *mut c_void, *mut u32) -> i32;
+    const QUIET_HOURS_PROFILE: u64 = 0x0D83_063E_A3BF_1C75;
+    unsafe {
+        let Ok(ntdll) = GetModuleHandleW(w!("ntdll.dll")) else { return false };
+        let Some(f) = GetProcAddress(ntdll, s!("NtQueryWnfStateData")) else { return false };
+        let query: Query = std::mem::transmute(f);
+        let (mut stamp, mut profile, mut size) = (0u32, 0u32, 4u32);
+        let status = query(&QUIET_HOURS_PROFILE, std::ptr::null(), std::ptr::null(), &mut stamp, &mut profile as *mut u32 as _, &mut size);
+        status == 0 && size == 4 && profile != 0
+    }
 }
 
 fn toast(n: &UserNotification) -> Result<Toast> {
