@@ -1,60 +1,29 @@
 # Roadmap after 0.2.0
 
-The order is a suggestion. Notifications come first because they're the daily annoyance. Shapes and
-positioning come next because they need the same thing underneath: a layout that isn't hard-wired
-to one centred pill.
+The order is Mehdi's call (2026-10-24): **shapes first, then notifications**. Positioning comes
+after shapes because both need the same groundwork: a layout that isn't fixed to one centred pill.
 
-## 1. Notifications that replace Windows' own
+Many options below start life as settings so we can see which ones people use. Some will be
+dropped later.
 
-**The problem:** every notification shows twice, once in the notch and once as a Windows banner.
+## Done since 0.2.0
 
-**What Windows allows** (checked on this PC, 2026-10-24):
-- No public API lets one app stop another app's banner before it appears. The listener Brim uses
-  (`UserNotificationListener`) only sees notifications after Windows has shown them.
-- With **Do Not Disturb** on, Windows shows no banners, but notifications still go to the
-  notification centre, where the listener can read them. So the clean route is:
-  - A setting, "Brim shows notifications", that turns Do Not Disturb on, and Brim shows them
-    instead.
-  - Still to check: that the listener really keeps receiving under Do Not Disturb, and whether
-    Brim can switch it on itself (the `FocusSessionManager` API on Windows 11) or has to ask you to.
-- **The other route** is to turn banners off per app in Windows Settings. This is finer-grained,
-  but it's set by hand for each app.
+- The album colour fills the live pill from the left as track progress.
+- On the open panel, the album colour washes up the lower part.
+- The seek bar glides to a clicked point.
+- **Clicks reach what's under the notch.** The resting notch (idle or live) lets clicks through to
+  whatever is under it. For example, the close button of a window snapped to the left half is no
+  longer blocked.
+  - It opens only after the pointer rests on it for 250 ms (`hover_delay` in settings.txt). Other
+    notch apps offer the same delay as a slider.
+  - A click during that wait goes to the window beneath, and the notch stays shut until the button
+    comes up.
+  - A drag that arrives with the button held still opens the shelf.
+- **Ctrl+Alt+B hides and shows Brim.** It's also in the tray menu. The shortcut is `hotkey` in
+  settings.txt.
+- **A click puts a notification away**, instead of waiting for it to time out.
 
-**Actions:**
-- Windows keeps every toast's full definition in its notification database:
-  - the click argument
-  - the buttons
-  - reply boxes
-- Brim can read that database. WhatsApp's toasts have a click argument (`action=Click…`), buttons,
-  and a reply box.
-- WhatsApp registers a toast activator (a COM class named in its manifest). Brim can call it
-  exactly as Windows does, which gives:
-  - Clicking a notification in the notch opens the right chat.
-  - The buttons work.
-  - A reply typed in the notch is sent.
-- Apps without an activator fall back to just opening the app.
-
-**History:** Brim keeps its own list. Hovering the notch shows a slim, faded stack you can scroll;
-click one to act on it.
-
-**Speed:** Brim polls every 3 s to match Nusa. The packaged (MSIX) build can switch to the
-listener's change event, so notifications arrive instantly.
-
-## 2. Lyrics
-
-- **Source:** Nusa gets its lyrics from **LRCLIB**. Its binary has the `lrclib.net/api/search`
-  URL and a credit line. Brim uses LRCLIB too: it does an exact lookup by title, artist, album
-  and duration first, then falls back to search.
-- **Spotify's own lyrics** come from Musixmatch, through a private Spotify endpoint that needs your
-  Spotify web login cookie. That goes against Spotify's terms and breaks whenever Spotify changes
-  it, so it's not worth building on. Musixmatch's official API charges for synced lyrics.
-- **Timing:** it already comes from Spotify itself (the playback position Windows reports). When
-  lyrics drift, it's because the LRCLIB file was timed against a different release of the song.
-  Fixes:
-  - In the search fallback, pick the result whose duration is closest.
-  - Add a small per-song nudge (±0.5 s steps) that Brim remembers.
-
-## 3. Shapes
+## 1. Shapes
 
 - **The shapes:**
   - The current pill.
@@ -72,34 +41,119 @@ listener's change event, so notifications arrive instantly.
   - CPU/GPU/RAM
   - network speed
   - clipboard history
-  - timers and stopwatches
-  - stocks or crypto tickers
+  - stopwatch
+  - tickers
   - smart-home toggles
   - a quick-launch dock
   - meeting mute status
 
+## 2. Notifications that replace Windows' own
+
+**The problem:** every notification shows twice, once in the notch and once as a Windows banner.
+
+**What Windows allows** (checked on this PC, 2026-10-24):
+- No public API lets one app stop another app's banner before it appears.
+- With **Do Not Disturb** on, Windows shows no banners, but notifications still go to the
+  notification centre, where Brim's listener reads them. So the plan is:
+  - A setting, "Brim shows notifications", that turns Do Not Disturb on, and Brim shows them
+    instead.
+  - Still to check: that the listener keeps receiving under Do Not Disturb, and whether Brim can
+    switch it on itself (`FocusSessionManager`, Windows 11) or has to ask you to.
+- **The other route** is to turn banners off per app in Windows Settings, by hand for each app.
+
+**Actions:**
+- Windows' notification database holds each toast's click argument, buttons and reply boxes, and
+  Brim can read it.
+- WhatsApp registers a toast activator (`ToastActivatorCLSID` in its manifest). Brim can call it
+  exactly as Windows does:
+  - Clicking opens the right chat.
+  - The buttons work.
+  - A reply typed in the notch is sent.
+- Apps without an activator fall back to opening the app.
+
+**History:** a slim, faded list on hover, scrollable; click one to act on it.
+
+**How a new one appears** (a setting, so we can see what people pick):
+- **Bell:** a small bubble splits off the notch showing just a bell (and a count); click it to read.
+- **Split:** the bubble shows the notification itself beside the notch.
+- **Below:** the notification drops down under the notch instead of beside it.
+
+**The split animation:** like a water droplet. The notch stretches sideways, necks in the middle,
+then pinches off into two with a little bounce. It's the same animation the multi-activity split
+uses (section 4).
+
+**Speed:** the packaged build can use the listener's change event instead of the 3 s poll.
+
+## 3. Lyrics
+
+- **Source:** Nusa uses **LRCLIB**, and so does Brim.
+- **Spotify's own lyrics** (Musixmatch, through a private endpoint that needs your Spotify login
+  cookie) are ruled out: it goes against Spotify's terms and breaks whenever Spotify changes it.
+- **Timing:** it already follows Spotify's real playback position. When lyrics drift, the LRCLIB
+  file was timed against a different release of the song. Fixes:
+  - In the search fallback, pick the result whose duration is closest.
+  - Add a per-song nudge that Brim remembers.
+
 ## 4. More than one thing at once
 
-Today a running focus timer and music share one pill, and the countdown can be mistaken for the
-track. Pick the style in settings:
-- **Split:** the pill splits into two bubbles, music in the main one and the timer in a small one
-  beside it (like Apple's).
-- **Stacked:** a second, thinner layer under the pill for the other activity.
-- **Rotate:** they take turns every few seconds.
-
-Music keeps the progress glow either way; the timer gets its own colour ring.
+Music and a running timer share one pill today, and the countdown can be mistaken for the track.
+Pick the style in settings:
+- **Split:** two bubbles with the droplet animation.
+- **Stacked:** a second, thinner layer under the pill.
+- **Rotate:** they take turns.
 
 ## 5. Position anywhere along the edge
 
-1. Hold the notch for about 2 s after a triple-click to enter move mode.
-2. Drag it along any screen edge. It turns to face the edge it's on: on the left or right edges
-   the layout runs vertically, and on the bottom edge it flips.
-3. In a corner it becomes a floating island, like a punch-hole camera, instead of a notch.
+1. Triple-click and hold for about 2 s to enter move mode.
+2. Drag the notch along any edge. It turns to face the edge it's on.
+3. In a corner it becomes a floating island, like a punch-hole camera.
 
-This needs the slot-based layout from section 3, so it comes after shapes.
+## 6. More ways to keep out of the way
 
-## Now in 0.2.x
+The resting notch is already click-through (see "Done since 0.2.0"). Ideas if that isn't enough:
+- **Open on click instead of hover**, as a setting. NotchNook offers both.
+- **Step aside for window buttons:** when the close, maximise or minimise button of the window
+  under the notch is right there, the notch shrinks to a thin line. Brim can ask that window what
+  is at that point (`WM_NCHITTEST`), the same way Windows 11 finds the maximise button for snap
+  layouts.
+- **Hold a key to see through:** while you hold, say, Ctrl, even the open panel turns
+  see-through and click-through.
+- **Keep the hover area tight** to the visible notch, never wider. Notchy shipped exactly this
+  fix after users said icons beside the notch were unclickable.
 
-- The album colour fills the live pill from the left as track progress.
-- On the open panel, the album colour washes up the lower part.
-- The seek bar glides to a clicked point.
+## 7. Add-ons
+
+The core Brim stays light: the notch, music, notifications, timers and the like. Heavier
+features are **add-ons** you choose to install from an Add-ons page, each one saying up front
+what it costs ("uses about N MB of memory while recording").
+
+- **How they're built:** each add-on is its own small signed program, downloaded only when you
+  add it and running only while it's switched on. Brim talks to it over a local pipe. So:
+  - An add-on that's off costs nothing.
+  - A crash in one can't take the notch down.
+  - It can be removed cleanly.
+- **Usage data:** we'd like to see which settings and add-ons people use. If we do, it has to be
+  opt-in and anonymous, sent through the existing feedback Worker, and switchable off in the menu.
+
+**First add-on ideas:**
+- **Screen and game clips:**
+  - Capture with Windows Graphics Capture.
+  - Encode on the graphics card through Media Foundation (NVENC, AMF or Quick Sync), so games
+    barely notice.
+  - A replay buffer keeps the last 30 s in memory, and a hotkey saves it as a clip.
+  - Full recording on demand.
+  - The notch shows a red dot while recording and the clip's thumbnail when saved; clips can go
+    to the shelf.
+- **Crosshair:** a click-through overlay that stays on even when Brim is hidden.
+  - It works over windowed and borderless games.
+  - Most "exclusive fullscreen" games on Windows 10/11 actually run with fullscreen optimisations,
+    which let overlays like this show (Crosshair X works the same way).
+  - It doesn't inject into the game, which keeps it clear of anti-cheat.
+  - Settings: shape, colour, size, gap, outline, per-game profiles.
+- **Others:**
+  - an FPS and performance readout
+  - a colour picker
+  - screenshot and annotate
+  - a clipboard history
+  - Discord voice status
+  - a stream deck–style button row
