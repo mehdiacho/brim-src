@@ -373,7 +373,7 @@ impl App {
         let (w, h) = SIZE_LIVE;
         let left = CX - w / 2.0;
         let p = &self.pomodoro;
-        self.draw_aura();
+        self.draw_progress_glow();
         if self.media.is_some() {
             self.art(rect(left + 5.0, 4.0, h - 8.0, h - 8.0), 4.0);
         } else if p.running() {
@@ -412,9 +412,9 @@ impl App {
         let off = (1.0 - t) * 26.0 * self.page_dir;
         let base = self.canvas.alpha.get();
 
-        // The album aura belongs to the media page and slides away with it.
+        // The album wash belongs to the media page and fades with it.
         self.canvas.alpha.set(base * if page == Page::Media { t } else { 0.0 });
-        self.draw_aura();
+        self.draw_media_wash();
         self.canvas.alpha.set(base);
         self.draw_drag_glow();
         self.draw_clock_header();
@@ -557,8 +557,8 @@ impl App {
             None => self.text(&media.album, &fonts.small, rect(tx, 80.0, tw, 18.0), with_alpha(GREY, 0.7)),
         }
 
-        // Progress, draggable to seek.
-        let frac = if media.duration > 0.0 { (pos / media.duration).clamp(0.0, 1.0) } else { 0.0 };
+        // Progress, draggable to seek. The bar glides to a clicked point; the track jumps.
+        let frac = self.ambient.progress.x.clamp(0.0, 1.0);
         let thick = if self.hot(Hit::Seek) || self.seek.is_some() { 6.0 } else { 4.0 };
         let py = 106.0 - thick / 2.0;
         self.fill(rect(tx, py, tw, thick), thick / 2.0, DIM);

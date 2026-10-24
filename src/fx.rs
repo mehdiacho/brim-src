@@ -1,7 +1,7 @@
-//! Ambient light. The resting notch has a slow cyan-to-violet underglow; while something plays,
-//! a soft glow in the album's colour drifts along the bottom of the pill; and a file dragged onto
-//! the shelf washes the panel in blue, with a brighter pool that follows the pointer and a ripple
-//! when it's dropped.
+//! Ambient light. The resting notch has a slow cyan-to-violet underglow. While something plays,
+//! the album's colour fills the live pill from the left as far as the track has got, and washes
+//! up through the lower part of the open panel. A file dragged onto the shelf washes the panel in
+//! blue, with a brighter pool that follows the pointer and a ripple when it's dropped.
 //!
 //! Every glow is drawn on the opaque black pill and then faded towards the top by laying a black
 //! gradient over it, which looks the same as masking it and costs one more fill.
@@ -15,7 +15,7 @@ use windows::core::Interface;
 use windows_numerics::Vector2;
 
 use crate::app::App;
-use crate::gfx::{DRAG_STOPS, radial};
+use crate::gfx::{DRAG_STOPS, linear, radial};
 use crate::spring::Spring;
 use crate::util::{rect, rgba};
 
@@ -27,8 +27,13 @@ pub struct Ambient {
     /// 0..1 while a drag is over the notch.
     pub drag: Spring,
     pub dropped: Option<Instant>,
-    /// The aura's brush, made for one device and one album colour.
-    aura: RefCell<Option<(usize, [u32; 3], ID2D1RadialGradientBrush)>>,
+    /// How far through the track the progress glow and seek bar show. It follows the real
+    /// position, so a click on the seek bar glides there instead of jumping.
+    pub progress: Spring,
+    track: Option<u64>,
+    /// The album-colour brushes, made for one device and one colour: a radial spread and a
+    /// vertical wash.
+    aura: RefCell<Option<(usize, [u32; 3], ID2D1RadialGradientBrush, ID2D1LinearGradientBrush)>>,
 }
 
 impl Default for Ambient {
@@ -37,6 +42,8 @@ impl Default for Ambient {
             media: Spring::new(0.0, (60.0, 15.0)),
             drag: Spring::new(0.0, (260.0, 24.0)),
             dropped: None,
+            progress: Spring::new(0.0, (170.0, 26.0)),
+            track: None,
             aura: RefCell::new(None),
         }
     }
@@ -46,6 +53,7 @@ impl Ambient {
     pub fn step(&mut self, dt: f32) {
         self.media.step(dt);
         self.drag.step(dt);
+        self.progress.step(dt);
     }
 }
 
@@ -77,6 +85,19 @@ impl App {
         let playing = self.media.as_ref().is_some_and(|m| m.playing);
         self.ambient.media.set(if !shown { 0.0 } else if playing { 1.0 } else { 0.45 });
         self.ambient.drag.set(self.drag_over as u8 as f32);
+        let Some(m) = &self.media else { return };
+        let target = match self.seek {
+            Some(f) => f,
+            None if m.duration > 0.0 => (m.position_now() / m.duration).clamp(0.0, 1.0),
+            None => 0.0,
+        };
+        let p = &mut self.ambient.progress;
+        // A new track starts where it starts rather than sweeping back from the old one.
+        if self.ambient.track != Some(m.key) {
+            self.ambient.track = Some(m.key);
+            (p.x, p.v) = (target, 0.0);
+        }
+        p.set(target);
     }
 
     /// Lay the black fade over `[top, bottom]` of the pill: opaque at `top`, clear at `bottom`.
@@ -108,31 +129,70 @@ impl App {
         self.fade(&fx.fade, top, h);
     }
 
-    /// A glow in the album's colour rising from the bottom of the pill, drifting side to side.
-    pub fn draw_aura(&self) {
+    /// Run `f` with the album-colour brushes, or not at all when they can't be made.
+    fn with_aura(&self, f: impl FnOnce(&ID2D1RadialGradientBrush, &ID2D1LinearGradientBrush)) {
+        let c = normalised(self.accent, 0.9);
+        let dev = self.gfx.dc.as_raw() as usize;
+        let key = [c.r.to_bits(), c.g.to_bits(), c.b.to_bits()];
+        let mut cache = self.ambient.aura.borrow_mut();
+        if !cache.as_ref().is_some_and(|(d, k, _, _)| *d == dev && *k == key) {
+            let a = |a: f32| D2D1_COLOR_F { a, ..c };
+            let spread = radial(&self.gfx.dc, &[(0.0, a(0.6)), (0.55, a(0.22)), (1.0, a(0.0))]);
+            let wash = linear(&self.gfx.dc, &[(0.0, a(0.0)), (0.3, a(0.12)), (1.0, a(0.6))]);
+            *cache = spread.and_then(|s| wash.map(|w| (dev, key, s, w))).ok();
+        }
+        if let Some((_, _, spread, wash)) = cache.as_ref() {
+            f(spread, wash);
+        }
+    }
+
+    /// The album's colour filling the live pill from the left as far as the track has got, with
+    /// a soft leading edge.
+    pub fn draw_progress_glow(&self) {
         let k = self.ambient.media.x.clamp(0.0, 1.0) * self.canvas.alpha.get();
         if k < 0.01 {
             return;
         }
         let (x, w, h, _) = self.pill();
-        let c = normalised(self.accent, 0.9);
-        let dev = self.gfx.dc.as_raw() as usize;
-        let key = [c.r.to_bits(), c.g.to_bits(), c.b.to_bits()];
-        let mut cache = self.ambient.aura.borrow_mut();
-        if !cache.as_ref().is_some_and(|(d, k, _)| *d == dev && *k == key) {
-            let made = radial(&self.gfx.dc, &[(0.0, D2D1_COLOR_F { a: 0.6, ..c }), (0.55, D2D1_COLOR_F { a: 0.22, ..c }), (1.0, D2D1_COLOR_F { a: 0.0, ..c })]);
-            *cache = made.ok().map(|b| (dev, key, b));
+        let fill = w * self.ambient.progress.x.clamp(0.0, 1.0);
+        self.with_aura(|_, wash| unsafe {
+            wash.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 });
+            wash.SetEndPoint(Vector2 { X: 0.0, Y: h });
+            let edge = fill.min(16.0);
+            wash.SetOpacity(k);
+            self.gfx.dc.FillRectangle(&rect(x, 0.0, fill - edge, h), wash);
+            const SLICES: usize = 8;
+            let sw = edge / SLICES as f32;
+            for i in 0..SLICES {
+                let f = 1.0 - (i as f32 + 0.5) / SLICES as f32;
+                wash.SetOpacity(k * f * f);
+                self.gfx.dc.FillRectangle(&rect(x + fill - edge + i as f32 * sw, 0.0, sw, h), wash);
+            }
+        });
+    }
+
+    /// The album's colour washing up through the lower four-fifths of the open panel, spread
+    /// wide and brightest in the middle, breathing gently while it plays.
+    pub fn draw_media_wash(&self) {
+        let mut k = self.ambient.media.x.clamp(0.0, 1.0) * self.canvas.alpha.get();
+        if k < 0.01 {
+            return;
         }
-        let Some((_, _, brush)) = cache.as_ref() else { return };
-        let t = self.start.elapsed().as_secs_f32();
-        let cx = x + w / 2.0 + (t * 0.45).sin() * 0.26 * w;
-        unsafe {
-            brush.SetCenter(Vector2 { X: cx, Y: h });
-            brush.SetRadiusX(0.34 * w);
-            brush.SetRadiusY(1.1 * h);
-            brush.SetOpacity(k);
-            self.gfx.dc.FillRectangle(&rect(x, 0.0, w, h), brush);
+        if self.media.as_ref().is_some_and(|m| m.playing) {
+            k *= 0.93 + 0.07 * (self.start.elapsed().as_secs_f32() * 0.8).sin();
         }
+        let (x, w, h, _) = self.pill();
+        self.with_aura(|spread, wash| unsafe {
+            wash.SetStartPoint(Vector2 { X: 0.0, Y: 0.2 * h });
+            wash.SetEndPoint(Vector2 { X: 0.0, Y: h });
+            wash.SetOpacity(k * 0.75);
+            self.gfx.dc.FillRectangle(&rect(x, 0.0, w, h), wash);
+            spread.SetCenter(Vector2 { X: x + w / 2.0, Y: 1.05 * h });
+            spread.SetRadiusX(0.62 * w);
+            spread.SetRadiusY(0.95 * h);
+            spread.SetOpacity(k * 0.8);
+            self.gfx.dc.FillRectangle(&rect(x, 0.0, w, h), spread);
+        });
     }
 
     /// The blue wash over the panel while a drag is over it, with a pool of light under the pointer.
