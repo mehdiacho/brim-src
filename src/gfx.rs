@@ -20,6 +20,8 @@ use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::System::Threading::WaitForSingleObjectEx;
 use windows::core::{Interface, Result, w};
 
+use crate::util::rgba;
+
 pub struct Gfx {
     _d3d: ID3D11Device,
     pub dc: ID2D1DeviceContext,
@@ -35,6 +37,55 @@ pub struct Gfx {
     pub fonts: Fonts,
     /// Round line caps, for progress arcs.
     pub round_caps: Option<ID2D1StrokeStyle>,
+    pub fx: Fx,
+}
+
+/// Gradient brushes for the ambient effects. Their end points are set each frame.
+pub struct Fx {
+    /// Cyan to blue to violet: the resting notch's underglow.
+    pub idle: ID2D1LinearGradientBrush,
+    /// Blue to violet: the wash over the panel while a file is dragged onto the shelf.
+    pub drag: ID2D1LinearGradientBrush,
+    /// Black, opaque at the start point and clear at the end. Laid over a glow on the black pill,
+    /// it fades the glow out towards the top.
+    pub fade: ID2D1LinearGradientBrush,
+    /// The same, with the shelf glow's softer falloff.
+    pub drag_fade: ID2D1LinearGradientBrush,
+    /// A soft light-blue halo behind each eye.
+    pub halo: ID2D1RadialGradientBrush,
+}
+
+pub const IDLE_STOPS: [(f32, D2D1_COLOR_F); 3] = [(0.0, rgba(26, 189, 255, 1.0)), (0.5, rgba(41, 112, 255, 1.0)), (1.0, rgba(117, 77, 255, 1.0))];
+pub const DRAG_STOPS: [(f32, D2D1_COLOR_F); 3] = [(0.0, rgba(40, 170, 240, 1.0)), (0.5, rgba(52, 104, 236, 1.0)), (1.0, rgba(104, 78, 222, 1.0))];
+
+pub fn stops(dc: &ID2D1DeviceContext, stops: &[(f32, D2D1_COLOR_F)]) -> Result<ID2D1GradientStopCollection> {
+    let list: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|&(position, color)| D2D1_GRADIENT_STOP { position, color }).collect();
+    // The render target's version: straight-alpha stops, gamma 2.2, clamped.
+    let rt: &ID2D1RenderTarget = dc;
+    unsafe { rt.CreateGradientStopCollection(&list, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP) }
+}
+
+pub fn linear(dc: &ID2D1DeviceContext, list: &[(f32, D2D1_COLOR_F)]) -> Result<ID2D1LinearGradientBrush> {
+    let props = D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES::default();
+    unsafe { dc.CreateLinearGradientBrush(&props, None, &stops(dc, list)?) }
+}
+
+pub fn radial(dc: &ID2D1DeviceContext, list: &[(f32, D2D1_COLOR_F)]) -> Result<ID2D1RadialGradientBrush> {
+    let props = D2D1_RADIAL_GRADIENT_BRUSH_PROPERTIES::default();
+    unsafe { dc.CreateRadialGradientBrush(&props, None, &stops(dc, list)?) }
+}
+
+impl Fx {
+    fn new(dc: &ID2D1DeviceContext) -> Result<Self> {
+        let black = |a| rgba(0, 0, 0, a);
+        Ok(Self {
+            idle: linear(dc, &IDLE_STOPS)?,
+            drag: linear(dc, &DRAG_STOPS)?,
+            fade: linear(dc, &[(0.0, black(1.0)), (1.0, black(0.0))])?,
+            drag_fade: linear(dc, &[(0.0, black(1.0)), (0.22, black(0.92)), (0.58, black(0.45)), (1.0, black(0.0))])?,
+            halo: radial(dc, &[(0.0, rgba(140, 217, 255, 0.55)), (0.6, rgba(89, 166, 255, 0.15)), (1.0, rgba(77, 140, 255, 0.0))])?,
+        })
+    }
 }
 
 const SWAP_FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
@@ -163,7 +214,8 @@ impl Gfx {
                 ..Default::default()
             };
             let round_caps = d2d.CreateStrokeStyle(&caps, None).ok().and_then(|s| s.cast::<ID2D1StrokeStyle>().ok());
-            let gfx = Self { _d3d: d3d, dc, dwrite, swap, latency, _dcomp: dcomp, _target: target, _visual: visual, width, height, scale, fonts, round_caps };
+            let fx = Fx::new(&dc)?;
+            let gfx = Self { _d3d: d3d, dc, dwrite, swap, latency, _dcomp: dcomp, _target: target, _visual: visual, width, height, scale, fonts, round_caps, fx };
             Ok(gfx)
         }
     }

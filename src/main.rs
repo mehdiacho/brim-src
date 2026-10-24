@@ -6,6 +6,7 @@ mod bluetooth;
 mod chime;
 mod draw;
 mod feedback;
+mod fx;
 mod gfx;
 mod hooks;
 mod lyrics;

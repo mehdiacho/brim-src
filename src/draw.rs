@@ -334,9 +334,12 @@ impl App {
             self.fill(rect(x, -r, w, h + r), r, rgba(0, 0, 0, 1.0));
             unsafe { dc.PushAxisAlignedClip(&rect(x, 0.0, w, h), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
             let rest = 1.0 - self.a_live.x.max(self.a_exp.x).max(self.a_osd.x).clamp(0.0, 1.0);
-            if self.settings.mascot && rest > 0.01 {
+            if rest > 0.01 {
                 self.layer(rest, false);
-                self.draw_mascot();
+                self.draw_idle_glow(self.mascot.glow.x);
+                if self.settings.mascot {
+                    self.draw_mascot();
+                }
             }
             if self.a_live.x > 0.01 {
                 self.layer(self.a_live.x, self.a_live.target > 0.0);
@@ -370,6 +373,7 @@ impl App {
         let (w, h) = SIZE_LIVE;
         let left = CX - w / 2.0;
         let p = &self.pomodoro;
+        self.draw_aura();
         if self.media.is_some() {
             self.art(rect(left + 5.0, 4.0, h - 8.0, h - 8.0), 4.0);
         } else if p.running() {
@@ -408,6 +412,11 @@ impl App {
         let off = (1.0 - t) * 26.0 * self.page_dir;
         let base = self.canvas.alpha.get();
 
+        // The album aura belongs to the media page and slides away with it.
+        self.canvas.alpha.set(base * if page == Page::Media { t } else { 0.0 });
+        self.draw_aura();
+        self.canvas.alpha.set(base);
+        self.draw_drag_glow();
         self.draw_clock_header();
 
         self.canvas.alpha.set(base * t.max(0.15));
@@ -440,6 +449,7 @@ impl App {
         unsafe { self.gfx.dc.SetTransform(&Matrix3x2::identity()) };
         self.canvas.off_x.set(0.0);
         self.canvas.alpha.set(base);
+        self.draw_ripple();
 
         // Page arrows and dots.
         self.round_button(Hit::PageBack, EL + 17.0, MID_Y, 11.0, "\u{E76B}", CHIP);

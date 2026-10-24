@@ -256,6 +256,7 @@ pub struct App {
     pub todo: Todo,
     pub shelf: Shelf,
     pub mascot: Mascot,
+    pub ambient: crate::fx::Ambient,
     /// (yyyymmdd, minute of the day) as of the last tick.
     pub now: (u32, u32),
     /// The window has keyboard focus, for typing into the to-do form.
@@ -449,6 +450,7 @@ impl App {
                 todo: Todo::load(),
                 shelf: Shelf::load(),
                 mascot: Mascot::default(),
+                ambient: Default::default(),
                 now: (day, minute),
                 focused: false,
                 prev_foreground: HWND::default(),
@@ -512,6 +514,8 @@ impl App {
             Some(Osd::Toast) => SIZE_TOAST,
             Some(Osd::Prompt) => SIZE_PROMPT,
             Some(_) => SIZE_OSD,
+            // A drag swells the panel a little, so it reads as ready to take the file.
+            None if self.hover && self.drag_over => (SIZE_EXPANDED.0 * 1.018, SIZE_EXPANDED.1 * 1.035),
             None if self.hover => SIZE_EXPANDED,
             None if self.live() => SIZE_LIVE,
             None if self.settings.mascot => mascot::SIZE,
@@ -546,11 +550,15 @@ impl App {
             log(format!("fps {:.1}", self.fps.0 as f32 / (now - self.fps.1).as_secs_f32()));
             self.fps = (0, now);
         }
+        self.aim_mascot();
+        self.aim_ambient();
         let (n, step) = substeps(dt);
         for _ in 0..n {
             for s in self.springs() {
                 s.step(step);
             }
+            self.mascot.step(step);
+            self.ambient.step(step);
         }
         self.update_region();
         if let Err(e) = self.draw() {
@@ -614,7 +622,7 @@ impl App {
     }
 
     /// Pointer position in window DIPs, and whether it's over the pill.
-    fn cursor(&self) -> Option<(f32, f32, bool)> {
+    pub fn cursor(&self) -> Option<(f32, f32, bool)> {
         let mut pt = POINT::default();
         let mut wr = RECT::default();
         unsafe {
@@ -1373,6 +1381,7 @@ impl App {
             }
             2 => {
                 self.drag_over = false;
+                self.ambient.dropped = Some(Instant::now());
                 self.on_shelf_drop();
                 self.show_page(Page::Shelf);
                 self.collapse_check();
