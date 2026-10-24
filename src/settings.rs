@@ -1,5 +1,6 @@
 //! `key=value` settings in `%LOCALAPPDATA%\Brim\settings.txt`.
 
+use crate::bubble::ToastStyle;
 use crate::shape::{Roundness, Shape};
 use crate::util::{data_dir, save_text};
 
@@ -23,11 +24,13 @@ pub struct Settings {
     pub roundness: Roundness,
     /// Turn Windows' banners off for the apps Brim shows, so each notification shows once.
     pub banners: bool,
+    /// How a new notification appears: in the notch, under a bell, or split off beside or below.
+    pub toast_style: ToastStyle,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round, banners: false }
+        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round, banners: false, toast_style: ToastStyle::Notch }
     }
 }
 
@@ -57,6 +60,7 @@ impl Settings {
                 "ears" => s.ears = on,
                 "roundness" => s.roundness = Roundness::parse(v),
                 "banners" => s.banners = on,
+                "toast_style" => s.toast_style = ToastStyle::parse(v),
                 _ => {}
             }
         }
@@ -65,7 +69,7 @@ impl Settings {
 
     pub fn save(&self) {
         let text = format!(
-            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\n",
+            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\ntoast_style={}\n",
             self.minimal as u8,
             self.mascot as u8,
             self.auto_download as u8,
@@ -76,7 +80,8 @@ impl Settings {
             self.shape.key(),
             self.ears as u8,
             self.roundness.key(),
-            self.banners as u8
+            self.banners as u8,
+            self.toast_style.key()
         );
         save_text("settings.txt", &text);
     }

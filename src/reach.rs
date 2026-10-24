@@ -87,6 +87,8 @@ impl App {
             || self.press.is_some()
             || matches!(self.osd, Some(Osd::Toast | Osd::Prompt | Osd::Update));
         let Some((x, y, over)) = self.cursor() else { return self.set_through(true) };
+        // The bell waits to be clicked.
+        let solid = solid || (self.bubble.kind == Some(crate::bubble::Kind::Bell) && self.on_bubble(x, y));
         let button = left_button_down();
         let now = Instant::now();
         // See-through only while the pointer rests on the notch and clicks still pass through;

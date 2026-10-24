@@ -70,6 +70,8 @@ pub struct Canvas {
     pub alpha: std::cell::Cell<f32>,
     /// Horizontal offset of the sliding page, added to registered hit rectangles.
     pub off_x: std::cell::Cell<f32>,
+    /// Vertical offset, for the notification in the bubble under the notch.
+    pub off_y: std::cell::Cell<f32>,
     pub hits_on: std::cell::Cell<bool>,
     pub hits: std::cell::RefCell<Vec<(Hit, D2D_RECT_F)>>,
     /// The album art is drawn once, on its own, moving between the live notch and the open
@@ -193,8 +195,8 @@ impl App {
     /// Register a clickable rectangle for the layer being drawn.
     pub fn hit(&self, h: Hit, r: D2D_RECT_F) {
         if self.canvas.hits_on.get() {
-            let dx = self.canvas.off_x.get();
-            self.canvas.hits.borrow_mut().push((h, D2D_RECT_F { left: r.left + dx, right: r.right + dx, ..r }));
+            let (dx, dy) = (self.canvas.off_x.get(), self.canvas.off_y.get());
+            self.canvas.hits.borrow_mut().push((h, D2D_RECT_F { left: r.left + dx, right: r.right + dx, top: r.top + dy, bottom: r.bottom + dy }));
         }
     }
 
@@ -332,6 +334,8 @@ impl App {
         self.canvas.off_x.set(0.0);
         let o = self.body_outline();
         let see = self.see_through.x.clamp(0.0, 1.0);
+        // The bubble and its bridge go under the notch, so the notch's own edge stays on top.
+        self.fill_bubble(&o);
         if o.w >= 1.0 && o.h >= 1.0 && self.begin_body(&o, 1.0 - (1.0 - SEE_THROUGH) * see) {
             self.canvas.alpha.set(1.0);
             self.canvas.hits_on.set(false);
@@ -366,6 +370,7 @@ impl App {
             self.end_body();
             self.draw_edge_cue(&o, see);
         }
+        self.draw_bubble();
         self.gfx.end_frame(self.present_interval())
     }
 
@@ -684,6 +689,8 @@ impl App {
     fn draw_osd(&self) {
         let Some(kind) = self.osd else { return };
         match kind {
+            // Unless it's in the bubble beside the notch.
+            Osd::Toast if self.toast_in_bubble() => return,
             Osd::Toast => return self.draw_toast(),
             Osd::Prompt => return self.draw_prompt(),
             Osd::Update => {}
@@ -708,7 +715,7 @@ impl App {
         }
     }
 
-    fn draw_toast(&self) {
+    pub fn draw_toast(&self) {
         let Some(t) = &self.toast else { return };
         let (w, h) = SIZE_TOAST;
         let left = CX - w / 2.0;

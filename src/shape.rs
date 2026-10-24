@@ -530,9 +530,10 @@ impl App {
         }
     }
 
-    /// Window region for the outline, in pixels. The top corners sit above the window.
-    pub fn shape_region(&self, hwnd: HWND, o: &Outline, s: f32) -> [i32; 7] {
-        let key = [
+    /// Window region for the outline, in pixels, plus the bubble beside it (`bubble`, from
+    /// `bubble_region`). The top corners sit above the window.
+    pub fn shape_region(&self, hwnd: HWND, o: &Outline, s: f32, bubble: [i32; 9]) -> [i32; 16] {
+        let body = [
             (o.x * s).floor() as i32,
             (-o.ry * s).floor() as i32,
             ((o.x + o.w) * s).ceil() as i32 + 1,
@@ -541,10 +542,13 @@ impl App {
             (2.0 * o.ry * s).round() as i32,
             (o.attach() * s).round() as i32,
         ];
+        let mut key = [0; 16];
+        key[..7].copy_from_slice(&body);
+        key[7..].copy_from_slice(&bubble);
         if key == self.region {
             return key;
         }
-        let [l, t, r, b, dx, dy, e] = key;
+        let [l, t, r, b, dx, dy, e] = body;
         unsafe {
             let hrgn = CreateRoundRectRgn(l, t, r, b, dx.max(1), dy.max(1));
             if e > 0 {
@@ -561,6 +565,7 @@ impl App {
                     let _ = DeleteObject(circle.into());
                 }
             }
+            crate::bubble::add_region(hrgn, &bubble);
             SetWindowRgn(hwnd, Some(hrgn), false);
         }
         key

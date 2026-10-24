@@ -162,6 +162,22 @@ dropped later.
 then pinches off into two with a little bounce. It's the same animation the multi-activity split
 uses (section 4).
 
+- **Done (2026-10-24):** "New notifications" in the tray menu (`toast_style` in settings.txt):
+  In the notch (the default, as before), Bell, Split and Below. The bubble is `src/bubble.rs`.
+  - The split: a small bud comes out of the notch's side (or bottom, for Below), joined by a
+    bridge that necks in as it moves away and pinches off just as it lands. Only then does the
+    bud grow into the notification, with a slight bounce. Going back is the reverse: it shrinks
+    to the bud, then is drawn in and the bridge forms again. (Growing at full size from the
+    start was tried first: the neck was over within a frame and couldn't be seen.)
+  - Split widens the window 190 DIP to the right only, so the notch stays at the screen's centre.
+  - Under the bell, alarms, reminders and calls still show at once. The rest wait; a click on the
+    bell shows them in the notch one after another, and the bell goes once they've all been seen.
+  - While a notification is in the bubble, the notch doesn't open under the pointer.
+  - Tested with a test app ID (2026-10-24), with burst screenshots of each split and return.
+    Split and Below: the close button in the bubble highlights and works. Bell: two waited
+    under a bell showing 2; a click showed both in turn.
+  - Not yet: the multi-activity split (section 4) still needs to reuse the bridge.
+
 **Speed:** the packaged build can use the listener's change event instead of the 3 s poll.
 
 ## 3. Lyrics

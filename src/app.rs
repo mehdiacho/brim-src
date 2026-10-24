@@ -26,6 +26,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
 
+use crate::bubble::Bubble;
 use crate::chime::{self, Chime};
 use crate::draw::{Canvas, GREEN, Icon};
 use crate::gfx::Gfx;
@@ -193,6 +194,8 @@ pub enum Hit {
     /// The reply box itself, to put the caret somewhere.
     ToastField,
     ToastSend,
+    /// The bell beside the notch: show the notifications waiting under it.
+    Bell,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -261,7 +264,11 @@ pub struct App {
     /// Recent notifications, for the notifications page.
     pub history: History,
     /// Notifications waiting their turn.
-    toasts: VecDeque<Toast>,
+    pub toasts: VecDeque<Toast>,
+    /// The bubble beside or under the notch, for the Bell, Split and Below styles.
+    pub bubble: Bubble,
+    /// The bell was clicked: show what was waiting one after another, until none are left.
+    pub reading: bool,
     /// What's being typed into the shown toast's reply box, once it's open.
     pub reply: Option<TextLine>,
     pub prompt: Option<Prompt>,
@@ -312,7 +319,7 @@ pub struct App {
     /// Hidden with the shortcut or the tray menu.
     pub user_hidden: bool,
     pub reach: crate::reach::Reach,
-    pub region: [i32; 7],
+    pub region: [i32; 16],
     /// Half-sun roundness: 1 for the semicircle at rest, 0 for the dome (panel, popups).
     pub round: Spring,
     /// 1 while the pointer rests on the notch but clicks pass through it (see-through look).
@@ -341,13 +348,14 @@ fn primary_monitor() -> (RECT, f32) {
     }
 }
 
-/// Window rectangle in pixels: fixed DIP size, top-centre of the primary monitor.
-fn placement() -> (i32, i32, i32, i32, f32) {
+/// Window rectangle in pixels: fixed DIP size, top-centre of the primary monitor, reaching
+/// `extra` DIPs further right (room for the Split bubble) with the notch still centred.
+fn placement(extra: f32) -> (i32, i32, i32, i32, f32) {
     let (mon, scale) = primary_monitor();
     let w = (WIN_W * scale).round() as i32;
     let h = (WIN_H * scale).round() as i32;
     let x = mon.left + (mon.right - mon.left - w) / 2;
-    (x, mon.top, w, h, scale)
+    (x, mon.top, w + (extra * scale).round() as i32, h, scale)
 }
 
 pub fn run() -> Result<()> {
@@ -394,7 +402,8 @@ impl App {
             };
             RegisterClassExW(&class);
 
-            let (x, y, pw, ph, scale) = placement();
+            let mut settings = Settings::load();
+            let (x, y, pw, ph, scale) = placement(settings.toast_style.extra_width());
             let hwnd = CreateWindowExW(
                 // Layered so that WS_EX_TRANSPARENT can make the resting notch click-through.
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_LAYERED,
@@ -415,7 +424,6 @@ impl App {
 
             let gfx = Gfx::new(hwnd, pw as u32, ph as u32, scale)?;
             let brush = gfx.dc.CreateSolidColorBrush(&rgba(0, 0, 0, 1.0), None)?;
-            let mut settings = Settings::load();
             let current = env!("CARGO_PKG_VERSION");
             let updated = !settings.version.is_empty() && settings.version != current;
             if settings.version != current {
@@ -478,6 +486,8 @@ impl App {
                 toast_icon: None,
                 history: History::default(),
                 toasts: VecDeque::new(),
+                bubble: Bubble::default(),
+                reading: false,
                 reply: None,
                 prompt: None,
                 prompts: VecDeque::new(),
@@ -513,7 +523,7 @@ impl App {
                 fullscreen: false,
                 user_hidden: false,
                 reach: Default::default(),
-                region: [0; 7],
+                region: [0; 16],
                 round: Spring::new(1.0, preset::DEFAULT),
                 see_through: Spring::new(0.0, preset::FAST),
                 taskbar_created,
@@ -527,7 +537,8 @@ impl App {
         }
     }
 
-    fn springs(&mut self) -> [&mut Spring; 10] {
+    fn springs(&mut self) -> [&mut Spring; 15] {
+        let [bl, bt, bw, bh, ba] = self.bubble.springs();
         [
             &mut self.round,
             &mut self.see_through,
@@ -539,6 +550,11 @@ impl App {
             &mut self.a_osd,
             &mut self.level,
             &mut self.page_t,
+            bl,
+            bt,
+            bw,
+            bh,
+            ba,
         ]
     }
 
@@ -565,33 +581,37 @@ impl App {
     }
 
     pub fn retarget(&mut self) {
-        let sun = self.sun_size(self.osd, self.hover, self.live());
+        // A notification in the bubble leaves the notch as it was, and the notch doesn't open
+        // under the pointer while it's there.
+        let beside = self.toast_in_bubble();
+        let (osd, hover) = if beside { (None, false) } else { (self.osd, self.hover) };
+        let sun = self.sun_size(osd, hover, self.live());
         self.round.set(sun.is_some() as u8 as f32);
-        let (w, h) = sun.unwrap_or_else(|| match self.osd {
+        let (w, h) = sun.unwrap_or_else(|| match osd {
             Some(Osd::Toast) => self.toast_size(),
             Some(Osd::Prompt) => SIZE_PROMPT,
             Some(_) => SIZE_OSD,
             // A drag swells the panel a little, so it reads as ready to take the file.
-            None if self.hover && self.drag_over => (SIZE_EXPANDED.0 * 1.018, SIZE_EXPANDED.1 * 1.035),
-            None if self.hover => SIZE_EXPANDED,
+            None if hover && self.drag_over => (SIZE_EXPANDED.0 * 1.018, SIZE_EXPANDED.1 * 1.035),
+            None if hover => SIZE_EXPANDED,
             None if self.live() => SIZE_LIVE,
             None if self.mascot_shown() => mascot::SIZE,
             None => SIZE_IDLE,
         });
         self.w.set(w);
         self.h.set(h);
-        let osd = self.osd.is_some();
+        let osd = osd.is_some();
         self.a_osd.set(osd as u8 as f32);
-        self.a_exp.set((!osd && self.hover) as u8 as f32);
-        self.a_live.set((!osd && !self.hover && self.live()) as u8 as f32);
-        self.dirty = true;
+        self.a_exp.set((!osd && hover) as u8 as f32);
+        self.a_live.set((!osd && !hover && self.live()) as u8 as f32);
+        self.aim_bubble();
     }
 
     fn animating(&mut self) -> bool {
         if self.hidden {
             return false;
         }
-        if CONTINUOUS || self.dirty || self.history.animating() || self.springs().iter().any(|s| !s.settled()) {
+        if CONTINUOUS || self.dirty || self.history.animating() || self.bubble.ringing() || self.springs().iter().any(|s| !s.settled()) {
             return true;
         }
         let shows_media = self.a_live.target > 0.0 || self.a_exp.target > 0.0;
@@ -618,6 +638,7 @@ impl App {
             self.mascot.step(step);
             self.ambient.step(step);
         }
+        self.bubble.settle();
         self.update_region();
         if let Err(e) = self.draw() {
             log(format!("present failed ({e}); recreating device"));
@@ -647,11 +668,12 @@ impl App {
     /// The outline in window pixels, with the top corners pushed above the window.
     fn update_region(&mut self) {
         let o = self.body_outline();
-        self.region = self.shape_region(self.hwnd, &o, self.gfx.scale);
+        let bubble = self.bubble_region(&o, self.gfx.scale);
+        self.region = self.shape_region(self.hwnd, &o, self.gfx.scale, bubble);
     }
 
     fn place(&mut self) {
-        let (x, y, w, h, scale) = placement();
+        let (x, y, w, h, scale) = placement(self.toast_style().extra_width());
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
         }
@@ -659,12 +681,12 @@ impl App {
             log(format!("resize: {e}"));
             self.recreate_device();
         }
-        self.region = [0; 7];
+        self.region = [0; 16];
         self.update_region();
         self.dirty = true;
     }
 
-    /// Pointer position in window DIPs, and whether it's over the pill.
+    /// Pointer position in window DIPs, and whether it's over the pill or the bubble.
     pub fn cursor(&self) -> Option<(f32, f32, bool)> {
         let mut pt = POINT::default();
         let mut wr = RECT::default();
@@ -674,7 +696,7 @@ impl App {
         }
         let s = self.gfx.scale;
         let (x, y) = ((pt.x - wr.left) as f32 / s, (pt.y - wr.top) as f32 / s);
-        Some((x, y, self.body_outline().contains(x, y)))
+        Some((x, y, self.body_outline().contains(x, y) || self.on_bubble(x, y)))
     }
 
     fn show_osd(&mut self, kind: Osd, icon: &'static str, text: impl Into<String>, detail: impl Into<String>) {
@@ -725,8 +747,13 @@ impl App {
             self.release_focus();
         }
         self.prompt = None;
-        if !self.toasts.is_empty() {
+        // Under the bell, only an alarm or call goes ahead without being asked for.
+        let next = self.toasts.front().is_some_and(|t| !self.bell_waits() || t.sticky);
+        if next {
             return self.next_toast();
+        }
+        if self.toasts.is_empty() {
+            self.reading = false;
         }
         match self.prompts.pop_front() {
             Some(p) => self.show_prompt(p),
@@ -798,7 +825,22 @@ impl App {
         for t in held.into_iter().chain(fresh.iter().cloned()) {
             self.remember(t, None);
         }
+        let arrived = !fresh.is_empty();
         self.toasts.extend(fresh);
+        if self.bell_waits() {
+            // They wait under the bell, except an alarm or call, which goes first.
+            if let Some(i) = self.toasts.iter().position(|t| t.sticky) {
+                let t = self.toasts.remove(i).unwrap();
+                self.toasts.push_front(t);
+                if self.osd != Some(Osd::Toast) {
+                    return self.next_toast();
+                }
+            }
+            if arrived {
+                self.bubble.ring();
+            }
+            return self.retarget();
+        }
         if self.osd != Some(Osd::Toast) {
             self.next_toast();
         }
@@ -1302,8 +1344,10 @@ impl App {
             }
             let _ = KillTimer(Some(self.hwnd), T_COLLAPSE);
         }
-        if !self.hover {
-            self.hover = true;
+        // On the bubble the notch stays as it is.
+        let hover = !self.on_bubble(x, y);
+        if hover != self.hover {
+            self.hover = hover;
             self.retarget();
         }
         if self.seek.is_some() {
@@ -1388,6 +1432,10 @@ impl App {
         }
         if self.osd == Some(Osd::Toast) {
             self.press = None;
+            // In the bubble, only a click on it counts.
+            if self.toast_in_bubble() && !self.on_bubble(x, y) {
+                return;
+            }
             // The reply box and its buttons keep the toast up; while it's open, only Send and
             // the close button end it, so a stray click can't lose what's typed.
             let hit = self.hit_at(x, y);
@@ -1396,7 +1444,8 @@ impl App {
                 Some(Hit::ToastSend) => return self.send_reply(),
                 _ if self.reply.is_some() && hit != Some(Hit::ToastClose) => {
                     let font = &self.gfx.fonts.body;
-                    let caret = self.reply.as_ref().map(|r| self.text_caret_at(r, crate::draw::reply_text_left(), font, x));
+                    let dx = self.toast_offset().0;
+                    let caret = self.reply.as_ref().map(|r| self.text_caret_at(r, crate::draw::reply_text_left(), font, x - dx));
                     if let (Some(r), Some(c)) = (self.reply.as_mut(), caret)
                         && hit == Some(Hit::ToastField)
                     {
@@ -1569,6 +1618,11 @@ impl App {
             }
             // Handled on button-up with the rest of the notification.
             Hit::ToastButton(_) | Hit::ToastClose | Hit::ToastReply | Hit::ToastField | Hit::ToastSend => {}
+            Hit::Bell => {
+                self.reading = true;
+                self.reach_block();
+                self.next_toast();
+            }
         }
         if !matches!(h, Hit::WaterReset) {
             self.water.confirm_reset = false;
@@ -1665,6 +1719,21 @@ impl App {
             tray::ID_MINIMAL => {
                 self.settings.minimal = !self.settings.minimal;
                 self.settings.save();
+                self.retarget();
+            }
+            tray::ID_TOAST_STYLE => {
+                let was = self.settings.toast_style;
+                self.settings.toast_style = was.next();
+                self.settings.save();
+                self.reading = false;
+                if was.extra_width() != self.settings.toast_style.extra_width() {
+                    self.place();
+                }
+                // What waited under the bell shows now; nothing new waits under a bell just
+                // turned on.
+                if self.osd != Some(Osd::Toast) && !self.bell_waits() {
+                    self.next_toast();
+                }
                 self.retarget();
             }
             tray::ID_BANNERS => {

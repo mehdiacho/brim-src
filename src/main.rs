@@ -4,6 +4,7 @@ mod app;
 mod audio;
 mod banners;
 mod bluetooth;
+mod bubble;
 mod chime;
 mod draw;
 mod feedback;

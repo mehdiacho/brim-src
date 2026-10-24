@@ -12,6 +12,7 @@ use windows::core::{PCWSTR, h, w};
 use crate::menu::Item;
 
 use crate::app::WM_TRAY;
+use crate::bubble::ToastStyle;
 use crate::settings::Settings;
 use crate::shape::{Roundness, Shape};
 use crate::update::Status;
@@ -34,6 +35,7 @@ pub const ID_SHAPE: u32 = 13;
 pub const ID_EARS: u32 = 14;
 pub const ID_ROUNDNESS: u32 = 15;
 pub const ID_BANNERS: u32 = 16;
+pub const ID_TOAST_STYLE: u32 = 17;
 
 /// Sent as the tray callback's lParam when a balloon is clicked.
 pub const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
@@ -108,6 +110,7 @@ pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, autostart: bool, upda
         toggle(ID_MASCOT, "\u{E76E}", "Mascot", settings.mascot),
         toggle(ID_MINIMAL, "\u{E73F}", "Minimal notch", settings.minimal),
         toggle(ID_BANNERS, "\u{EA8F}", "Hide Windows banners", settings.banners),
+        Item::Choice { id: ID_TOAST_STYLE, icon: "\u{E8BD}", label: "New notifications".into(), options: ToastStyle::LABELS, index: settings.toast_style.index() },
         Item::Separator,
         Item::Label("Look"),
         Item::Choice { id: ID_SHAPE, icon: "\u{F158}", label: "Shape".into(), options: Shape::LABELS, index: settings.shape.index() },

@@ -37,6 +37,13 @@ impl Spring {
         self.target = target;
     }
 
+    /// Jump straight to `x`, at rest there.
+    pub fn snap(&mut self, x: f32) {
+        self.x = x;
+        self.v = 0.0;
+        self.target = x;
+    }
+
     pub fn step(&mut self, dt: f32) {
         if self.settled() {
             return;
