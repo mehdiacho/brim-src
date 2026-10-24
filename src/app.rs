@@ -281,7 +281,9 @@ pub struct App {
     /// Hidden with the shortcut or the tray menu.
     pub user_hidden: bool,
     pub reach: crate::reach::Reach,
-    region: (i32, i32, i32, i32),
+    pub region: (i32, i32, i32, i32, i32, i32),
+    /// Half-sun roundness: 1 for the semicircle at rest, 0 for the dome (panel, popups).
+    pub round: Spring,
     taskbar_created: u32,
 }
 
@@ -473,7 +475,8 @@ impl App {
                 fullscreen: false,
                 user_hidden: false,
                 reach: Default::default(),
-                region: (0, 0, 0, 0),
+                region: (0, 0, 0, 0, 0, 0),
+                round: Spring::new(1.0, preset::DEFAULT),
                 taskbar_created,
             };
             app.water.roll(day);
@@ -485,8 +488,9 @@ impl App {
         }
     }
 
-    fn springs(&mut self) -> [&mut Spring; 8] {
+    fn springs(&mut self) -> [&mut Spring; 9] {
         [
+            &mut self.round,
             &mut self.w,
             &mut self.h,
             &mut self.intro,
@@ -521,7 +525,9 @@ impl App {
     }
 
     pub fn retarget(&mut self) {
-        let (w, h) = match self.osd {
+        let sun = self.sun_size(self.osd, self.hover, self.live());
+        self.round.set(sun.is_some() as u8 as f32);
+        let (w, h) = sun.unwrap_or_else(|| match self.osd {
             Some(Osd::Toast) => SIZE_TOAST,
             Some(Osd::Prompt) => SIZE_PROMPT,
             Some(_) => SIZE_OSD,
@@ -531,7 +537,7 @@ impl App {
             None if self.live() => SIZE_LIVE,
             None if self.settings.mascot => mascot::SIZE,
             None => SIZE_IDLE,
-        };
+        });
         self.w.set(w);
         self.h.set(h);
         let osd = self.osd.is_some();
@@ -601,22 +607,7 @@ impl App {
     /// Pill rectangle in window pixels, with the top corners pushed above the window.
     fn update_region(&mut self) {
         let (x, w, h, r) = self.pill();
-        let s = self.gfx.scale;
-        let rgn = (
-            (x * s).floor() as i32,
-            (-r * s).floor() as i32,
-            ((x + w) * s).ceil() as i32 + 1,
-            (h * s).ceil() as i32 + 1,
-        );
-        if rgn == self.region {
-            return;
-        }
-        self.region = rgn;
-        let d = (2.0 * r * s).round() as i32;
-        unsafe {
-            let hrgn = CreateRoundRectRgn(rgn.0, rgn.1, rgn.2, rgn.3, d, d);
-            SetWindowRgn(self.hwnd, Some(hrgn), false);
-        }
+        self.region = self.shape_region(self.hwnd, x, w, h, r, self.gfx.scale);
     }
 
     fn place(&mut self) {
@@ -628,7 +619,7 @@ impl App {
             log(format!("resize: {e}"));
             self.recreate_device();
         }
-        self.region = (0, 0, 0, 0);
+        self.region = (0, 0, 0, 0, 0, 0);
         self.update_region();
         self.dirty = true;
     }
@@ -643,8 +634,8 @@ impl App {
         }
         let s = self.gfx.scale;
         let (x, y) = ((pt.x - wr.left) as f32 / s, (pt.y - wr.top) as f32 / s);
-        let (px, pw, ph, _) = self.pill();
-        Some((x, y, x >= px && x <= px + pw && y >= 0.0 && y <= ph))
+        let (px, pw, ph, r) = self.pill();
+        Some((x, y, crate::shape::inside(x, y, px, pw, ph, r)))
     }
 
     fn show_osd(&mut self, kind: Osd, icon: &'static str, text: impl Into<String>, detail: impl Into<String>) {
@@ -1444,6 +1435,12 @@ impl App {
                 self.retarget();
             }
             tray::ID_HIDE => self.toggle_hidden(),
+            tray::ID_SHAPE => {
+                self.settings.shape = self.settings.shape.next();
+                self.settings.save();
+                self.region = (0, 0, 0, 0, 0, 0);
+                self.retarget();
+            }
             tray::ID_MINIMAL => {
                 self.settings.minimal = !self.settings.minimal;
                 self.settings.save();

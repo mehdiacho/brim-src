@@ -15,6 +15,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::app::{App, Hit, Osd, PAGES, Page, SIZE_EXPANDED, SIZE_LIVE, SIZE_OSD, SIZE_PROMPT, SIZE_TOAST, WIN_W};
 use crate::media::ART_PX;
+use crate::shape::Shape;
 use crate::util::{contains, mmss, rect, rgba, utf16, with_alpha};
 
 pub const WHITE: D2D1_COLOR_F = rgba(255, 255, 255, 1.0);
@@ -78,8 +79,7 @@ impl App {
         let s = self.intro.x.max(0.0);
         let w = (self.w.x * s).max(0.0);
         let h = (self.h.x * s).max(0.0);
-        let r = (h * 0.5).min(26.0);
-        ((WIN_W - w) / 2.0, w, h, r)
+        ((WIN_W - w) / 2.0, w, h, self.corner(w, h))
     }
 
     fn a(&self, c: D2D1_COLOR_F) -> D2D1_COLOR_F {
@@ -303,7 +303,7 @@ impl App {
         self.hit(h, r);
     }
 
-    fn art(&self, r: D2D_RECT_F, radius: f32) {
+    pub fn art(&self, r: D2D_RECT_F, radius: f32) {
         let Some(brush) = &self.art else {
             self.fill(r, radius, DIM);
             self.text_at("\u{E8D6}", &self.gfx.fonts.icon, r, GREY, Align::Centre);
@@ -331,8 +331,7 @@ impl App {
         if w >= 1.0 && h >= 1.0 {
             self.canvas.alpha.set(1.0);
             self.canvas.hits_on.set(false);
-            self.fill(rect(x, -r, w, h + r), r, rgba(0, 0, 0, 1.0));
-            unsafe { dc.PushAxisAlignedClip(&rect(x, 0.0, w, h), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+            self.begin_body(x, w, h, r);
             let rest = 1.0 - self.a_live.x.max(self.a_exp.x).max(self.a_osd.x).clamp(0.0, 1.0);
             if rest > 0.01 {
                 self.layer(rest, false);
@@ -353,7 +352,7 @@ impl App {
                 self.layer(self.a_osd.x, self.a_osd.target > 0.0);
                 self.draw_osd();
             }
-            unsafe { dc.PopAxisAlignedClip() };
+            self.end_body(self.shape() == Shape::Sun);
         }
         self.gfx.end_frame(self.present_interval())
     }
@@ -370,6 +369,9 @@ impl App {
     }
 
     fn draw_live(&self) {
+        if self.shape() == Shape::Sun {
+            return self.draw_live_sun();
+        }
         let (w, h) = SIZE_LIVE;
         let left = CX - w / 2.0;
         let p = &self.pomodoro;
@@ -626,6 +628,8 @@ impl App {
         match kind {
             Osd::Toast => return self.draw_toast(),
             Osd::Prompt => return self.draw_prompt(),
+            Osd::Update => {}
+            _ if self.shape() == Shape::Sun => return self.draw_osd_sun(kind),
             _ => {}
         }
         let (w, h) = SIZE_OSD;

@@ -22,18 +22,20 @@ dropped later.
 - **Ctrl+Alt+B hides and shows Brim.** It's also in the tray menu. The shortcut is `hotkey` in
   settings.txt.
 - **A click puts a notification away**, instead of waiting for it to time out.
+- **Three shapes**, picked from the tray menu ("Shape: …" cycles them; `shape` in settings.txt):
+  - **Pill:** the original.
+  - **Flared:** Nusa's outline, with concave ears at the top corners that grow with the panel.
+  - **Half-sun:** a semicircle hanging from the top edge. The live activity puts the album art in
+    the middle and the title and artist along the rim, each letter turned to the curve. Volume
+    and brightness become a gauge around the rim. The open panel and notifications ease into a
+    rounded dome so their content still fits.
 
 ## 1. Shapes
 
-- **The shapes:**
-  - The current pill.
-  - Nusa's shape, with flared top corners (the checklist in `NusaSetup\NUSA-LOOK.md`).
-  - A half-sun: a semicircle hanging from the top edge.
-- **Each shape describes its own content slots** instead of the pages assuming a rectangle:
-  - straight lines for the pill
-  - arcs for the half-sun
-- **Text on an arc:** DirectWrite gives each glyph's advance, so a title can be laid glyph by
-  glyph along the curve, each glyph rotated to the tangent.
+- **Still to do:**
+  - Nusa's soft shadow under the open panel. It needs the window region to grow by the shadow's
+    width, and that band would then catch clicks, so it waits for a decision.
+  - Arc layouts for the rest of the half-sun's content (the timer, the shelf while dragging).
 - **Notch studio** (later): design a shape and pick what it shows. Possible modules besides
   today's:
   - calendar next-up

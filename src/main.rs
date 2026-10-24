@@ -17,6 +17,7 @@ mod network;
 mod notifications;
 mod pomodoro;
 mod reach;
+mod shape;
 mod power;
 mod settings;
 mod shelf;

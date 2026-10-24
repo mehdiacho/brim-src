@@ -29,6 +29,7 @@ pub const ID_AUTO_DOWNLOAD: u32 = 9;
 pub const ID_AUTO_INSTALL: u32 = 10;
 pub const ID_FEEDBACK: u32 = 11;
 pub const ID_HIDE: u32 = 12;
+pub const ID_SHAPE: u32 = 13;
 
 /// Sent as the tray callback's lParam when a balloon is clicked.
 pub const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
@@ -101,6 +102,7 @@ pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, autostart: bool, upda
         toggle(ID_AUTOSTART, "\u{E7E8}", "Start with Windows", autostart),
         toggle(ID_MASCOT, "\u{E76E}", "Mascot", settings.mascot),
         toggle(ID_MINIMAL, "\u{E73F}", "Minimal notch", settings.minimal),
+        action(ID_SHAPE, "\u{F158}", &format!("Shape: {}", settings.shape.label())),
         Item::Separator,
         Item::Label("Updates"),
         action(ID_CHECK, "\u{E895}", "Check for updates"),

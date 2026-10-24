@@ -1,5 +1,6 @@
 //! `key=value` settings in `%LOCALAPPDATA%\Brim\settings.txt`.
 
+use crate::shape::Shape;
 use crate::util::{data_dir, save_text};
 
 #[derive(Clone, Debug)]
@@ -18,11 +19,13 @@ pub struct Settings {
     pub hotkey: String,
     /// How long the pointer rests on the notch before it opens, in ms.
     pub hover_delay: u32,
+    /// Outline of the notch.
+    pub shape: Shape,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), hover_delay: 250 }
+        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), hover_delay: 250, shape: Shape::Pill }
     }
 }
 
@@ -45,6 +48,7 @@ impl Settings {
                 "page" => s.page = v.parse().unwrap_or(0),
                 "hotkey" if !v.is_empty() => s.hotkey = v.to_string(),
                 "hover_delay" => s.hover_delay = v.parse().map_or(s.hover_delay, |ms: u32| ms.min(2000)),
+                "shape" => s.shape = Shape::parse(v),
                 _ => {}
             }
         }
@@ -53,7 +57,7 @@ impl Settings {
 
     pub fn save(&self) {
         let text = format!(
-            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nhover_delay={}\n",
+            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nhover_delay={}\nshape={}\n",
             self.minimal as u8,
             self.mascot as u8,
             self.auto_download as u8,
@@ -61,7 +65,8 @@ impl Settings {
             self.version,
             self.page,
             self.hotkey,
-            self.hover_delay
+            self.hover_delay,
+            self.shape.key()
         );
         save_text("settings.txt", &text);
     }
