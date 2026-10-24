@@ -29,6 +29,7 @@ use windows::core::{Result, w};
 use crate::chime::{self, Chime};
 use crate::draw::{Canvas, GREEN, Icon};
 use crate::gfx::Gfx;
+use crate::history::{History, HistoryHit};
 use crate::lyrics::Lyrics;
 use crate::mascot::{self, Mascot};
 use crate::media::{self, ART_PX, Cmd, MediaInfo, SHARED};
@@ -148,9 +149,11 @@ pub enum Page {
     Water,
     Shelf,
     Todo,
+    History,
 }
 
-pub const PAGES: [Page; 5] = [Page::Media, Page::Focus, Page::Water, Page::Shelf, Page::Todo];
+/// History last, so saved page numbers keep their pages; it wraps round to the left of Media.
+pub const PAGES: [Page; 6] = [Page::Media, Page::Focus, Page::Water, Page::Shelf, Page::Todo, Page::History];
 
 /// Everything clickable. The drawing code registers each with its rectangle as it draws.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -178,6 +181,7 @@ pub enum Hit {
     WaterReset,
     Shelf(ShelfHit),
     Todo(TodoHit),
+    History(HistoryHit),
     /// A prompt button, by index.
     Prompt(u8),
     /// A notification's button, by index.
@@ -254,6 +258,8 @@ pub struct App {
     pub toast: Option<Toast>,
     /// The shown notification's icon.
     pub toast_icon: Option<ID2D1BitmapBrush1>,
+    /// Recent notifications, for the notifications page.
+    pub history: History,
     /// Notifications waiting their turn.
     toasts: VecDeque<Toast>,
     /// What's being typed into the shown toast's reply box, once it's open.
@@ -470,6 +476,7 @@ impl App {
                 osd_detail: String::new(),
                 toast: None,
                 toast_icon: None,
+                history: History::default(),
                 toasts: VecDeque::new(),
                 reply: None,
                 prompt: None,
@@ -584,7 +591,7 @@ impl App {
         if self.hidden {
             return false;
         }
-        if CONTINUOUS || self.dirty || self.springs().iter().any(|s| !s.settled()) {
+        if CONTINUOUS || self.dirty || self.history.animating() || self.springs().iter().any(|s| !s.settled()) {
             return true;
         }
         let shows_media = self.a_live.target > 0.0 || self.a_exp.target > 0.0;
@@ -779,10 +786,19 @@ impl App {
         // Opened or cleared elsewhere: it no longer needs showing, unless a reply is being typed.
         let gone: Vec<u32> = notifications::GONE.lock().unwrap().drain(..).collect();
         self.toasts.retain(|t| !gone.contains(&t.id));
+        for &id in &gone {
+            self.dirty |= self.history.remove(id).is_some();
+        }
         if self.osd == Some(Osd::Toast) && self.reply.is_none() && self.toast.as_ref().is_some_and(|t| gone.contains(&t.id)) {
             self.hide_osd();
         }
-        self.toasts.extend(notifications::QUEUE.lock().unwrap().drain(..));
+        // Everything that arrives goes on the notifications page, shown or not.
+        let held: Vec<Toast> = notifications::HELD.lock().unwrap().drain(..).collect();
+        let fresh: Vec<Toast> = notifications::QUEUE.lock().unwrap().drain(..).collect();
+        for t in held.into_iter().chain(fresh.iter().cloned()) {
+            self.remember(t, None);
+        }
+        self.toasts.extend(fresh);
         if self.osd != Some(Osd::Toast) {
             self.next_toast();
         }
@@ -802,18 +818,22 @@ impl App {
     /// Show the oldest waiting notification; each gets its turn.
     fn next_toast(&mut self) {
         let Some(t) = self.toasts.pop_front() else { return };
-        self.toast_icon = t.icon.as_ref().and_then(|px| {
-            let bmp = self.gfx.bitmap(px, notifications::ICON_PX, notifications::ICON_PX).ok()?;
-            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
-                extendModeX: D2D1_EXTEND_MODE_CLAMP,
-                extendModeY: D2D1_EXTEND_MODE_CLAMP,
-                interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
-            };
-            unsafe { self.gfx.dc.CreateBitmapBrush(&bmp, Some(&props), None).ok() }
-        });
+        let listed = self.history.entries.iter().find(|e| e.toast.id == t.id).and_then(|e| e.icon.clone());
+        self.toast_icon = listed.or_else(|| self.toast_brush(&t));
         let app = t.app.clone();
         self.toast = Some(t);
         self.show_osd(Osd::Toast, "\u{EA8F}", app, "");
+    }
+
+    /// A brush for the notification's icon, if it has one.
+    pub fn toast_brush(&self, t: &Toast) -> Option<ID2D1BitmapBrush1> {
+        let bmp = self.gfx.bitmap(t.icon.as_ref()?, notifications::ICON_PX, notifications::ICON_PX).ok()?;
+        let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+            extendModeX: D2D1_EXTEND_MODE_CLAMP,
+            extendModeY: D2D1_EXTEND_MODE_CLAMP,
+            interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+        };
+        unsafe { self.gfx.dc.CreateBitmapBrush(&bmp, Some(&props), None).ok() }
     }
 
     pub fn toast_size(&self) -> (f32, f32) {
@@ -846,6 +866,7 @@ impl App {
             && let Some(r) = &t.reply
         {
             notifications::activate(t, r.send.clone(), t.user_input(Some(&text)));
+            self.history.remove(t.id);
         }
         self.hide_osd();
     }
@@ -1401,6 +1422,8 @@ impl App {
                 };
                 if let Some((act, input)) = act {
                     notifications::activate(&t, act, input);
+                    // Acted on, so done with, as Windows treats a clicked banner.
+                    self.history.remove(t.id);
                 }
             }
             self.hide_osd();
@@ -1448,6 +1471,7 @@ impl App {
         let scrolled = match PAGES[self.page] {
             Page::Shelf => self.shelf_scroll(delta, x, y),
             Page::Todo => self.todo_scroll(delta, x, y),
+            Page::History => self.history_scroll(delta, x, y),
             _ => false,
         };
         if scrolled {
@@ -1535,6 +1559,7 @@ impl App {
             }
             Hit::Shelf(s) => self.shelf_click(s),
             Hit::Todo(t) => self.todo_click(t),
+            Hit::History(h) => self.history_click(h),
             Hit::Prompt(i) => {
                 let action = self.prompt.as_ref().and_then(|p| p.actions.get(i as usize)).map(|a| a.1);
                 if let Some(a) = action {

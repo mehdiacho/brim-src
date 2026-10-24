@@ -132,6 +132,26 @@ dropped later.
   - Icons for unpackaged apps that registered no `IconUri` (from the shortcut or exe).
 
 **History:** a slim, faded list on hover, scrollable; click one to act on it.
+- **Done (2026-10-24):** a Notifications page in the open panel. It's the last page, so it's one
+  step left of Media, and saved page numbers still point at the same pages.
+  - One line per notification, newest first, up to 40: icon, app, title, as much of the body
+    as fits, and how long ago ("now", "5m", "3h", "2d"). Rows fade towards the bottom of the
+    list, five fit at once, and the wheel scrolls a row a notch.
+  - A row under the pointer lights up and shows a × that takes it off the list. A click acts
+    on it the way a click on the notification would, then takes it off.
+  - Clear empties the list. It leaves Windows' notification centre alone.
+  - What it holds: everything that arrives, shown or not. That includes notifications held back
+    during Do Not Disturb (before, they were only in the notification centre), apps whose
+    banners you turned off, and the newest 40 already in the notification centre when Brim
+    starts.
+  - A notification opened or cleared elsewhere leaves the list. So does one you acted on from
+    the pop-up (clicked, a button, a reply), as Windows does with a clicked banner. Closing the
+    pop-up with × keeps it on the list.
+  - Tested with a test app ID (2026-10-24): seven sent before Brim started were listed, and one
+    that arrived while DND happened to be on was held and listed. Scrolling, hover, ×, Clear,
+    a click (logged as an app start) and a removal from the notification centre all behaved.
+  - Not yet: the list isn't kept across restarts (it refills from the notification centre), and
+    acting on one from Brim doesn't remove it from Windows' notification centre.
 
 **How a new one appears** (a setting, so we can see what people pick):
 - **Bell:** a small bubble splits off the notch showing just a bell (and a count); click it to read.

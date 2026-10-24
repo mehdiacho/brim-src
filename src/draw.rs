@@ -499,6 +499,10 @@ impl App {
                 self.draw_title("To-do", Some(("Today", GREEN)), None);
                 self.draw_todo();
             }
+            Page::History => {
+                self.draw_title(crate::history::TITLE, None, None);
+                self.draw_history();
+            }
         }
         unsafe { self.gfx.dc.SetTransform(&Matrix3x2::identity()) };
         self.canvas.off_x.set(0.0);
@@ -763,7 +767,7 @@ impl App {
     }
 
     /// A square premultiplied bitmap (`px` wide) drawn into `r` with rounded corners.
-    fn bitmap_tile(&self, brush: &ID2D1BitmapBrush1, r: D2D_RECT_F, radius: f32, px: u32) {
+    pub fn bitmap_tile(&self, brush: &ID2D1BitmapBrush1, r: D2D_RECT_F, radius: f32, px: u32) {
         let k = (r.right - r.left) / px as f32;
         unsafe {
             brush.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: r.left, M32: r.top });

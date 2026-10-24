@@ -59,6 +59,8 @@ const MAX_BUTTONS: usize = 3;
 pub struct Toast {
     /// The listener's id, to notice when it leaves the notification centre.
     pub id: u32,
+    /// When it arrived, in 100 ns ticks since 1601.
+    pub when: i64,
     pub app: String,
     pub aumid: String,
     pub title: String,
@@ -118,6 +120,11 @@ pub enum Activation {
 pub static QUEUE: Mutex<Vec<Toast>> = Mutex::new(Vec::new());
 /// Toasts that left the notification centre (opened or cleared elsewhere, a call that ended).
 pub static GONE: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// Toasts for the notifications page only: ones already there when Brim started, ones held back
+/// while Windows is quiet, and ones from apps whose banners the user turned off.
+pub static HELD: Mutex<Vec<Toast>> = Mutex::new(Vec::new());
+/// Notifications already in the notification centre that the first poll reads for the page.
+const SEED: usize = 40;
 
 pub fn spawn() {
     let _ = std::thread::Builder::new().name("notifications".into()).spawn(|| {
@@ -172,19 +179,33 @@ fn poll(seen: &mut Option<HashSet<u32>>, asked: &mut bool, banners_off: &mut Opt
     }
     let mut now = HashSet::new();
     let mut fresh = Vec::new();
+    let mut held = Vec::new();
+    // What's already there at the start only goes on the page: the newest few.
+    let mut first = Vec::new();
     for i in 0..list.Size()? {
         let n = list.GetAt(i)?;
         let id = n.Id()?;
         now.insert(id);
-        if seen.as_ref().is_some_and(|s| !s.contains(&id)) {
-            match toast(&n) {
-                Ok(t) if t.app.to_ascii_lowercase().starts_with("brim") || banners::muted(&t.aumid) => {}
+        match seen {
+            None => first.push((created(&n), n)),
+            Some(s) if !s.contains(&id) => match toast(&n) {
+                Ok(t) if own(&t) => {}
+                Ok(t) if banners::muted(&t.aumid) => held.push(t),
                 Ok(t) => {
                     banners::shown(&t.aumid);
                     fresh.push(t);
                 }
                 Err(e) => log(format!("notifications: reading {id}: {e}")),
-            }
+            },
+            Some(_) => {}
+        }
+    }
+    first.sort_by_key(|(when, _)| std::cmp::Reverse(*when));
+    for (_, n) in first.iter().take(SEED) {
+        match toast(n) {
+            Ok(t) if own(&t) => {}
+            Ok(t) => held.push(t),
+            Err(e) => log(format!("notifications: reading {}: {e}", n.Id().unwrap_or_default())),
         }
     }
     let gone: Vec<u32> = seen.as_ref().map(|s| s.difference(&now).copied().collect()).unwrap_or_default();
@@ -193,7 +214,9 @@ fn poll(seen: &mut Option<HashSet<u32>>, asked: &mut bool, banners_off: &mut Opt
     // reminders and alarms still come through, as Do Not Disturb lets them by default.
     if !fresh.is_empty() && (quiet() || do_not_disturb()) {
         let before = fresh.len();
-        fresh.retain(|t| t.sticky);
+        let (keep, quiet): (Vec<_>, Vec<_>) = fresh.into_iter().partition(|t| t.sticky);
+        fresh = keep;
+        held.extend(quiet);
         log(format!("notifications: {} held back while Windows is quiet", before - fresh.len()));
     }
     if !gone.is_empty() {
@@ -202,10 +225,22 @@ fn poll(seen: &mut Option<HashSet<u32>>, asked: &mut bool, banners_off: &mut Opt
     if !fresh.is_empty() {
         QUEUE.lock().unwrap().extend(fresh);
     }
-    if !QUEUE.lock().unwrap().is_empty() || !GONE.lock().unwrap().is_empty() {
+    if !held.is_empty() {
+        HELD.lock().unwrap().extend(held);
+    }
+    if !QUEUE.lock().unwrap().is_empty() || !GONE.lock().unwrap().is_empty() || !HELD.lock().unwrap().is_empty() {
         post(WM_NOTIFICATION);
     }
     Ok(())
+}
+
+/// Brim's own notifications, which it never mirrors.
+fn own(t: &Toast) -> bool {
+    t.app.to_ascii_lowercase().starts_with("brim")
+}
+
+fn created(n: &UserNotification) -> i64 {
+    n.CreationTime().map(|d| d.UniversalTime).unwrap_or_default()
 }
 
 /// Windows is holding its banners for a presentation or something fullscreen.
@@ -280,6 +315,7 @@ fn toast(n: &UserNotification) -> Result<Toast> {
     let activator = activator(&aumid);
     Ok(Toast {
         id,
+        when: created(n),
         sticky: matches!(payload.scenario.as_str(), "alarm" | "reminder" | "incomingCall" | "urgent"),
         activator,
         app,
@@ -662,6 +698,7 @@ mod tests {
             inputs: p.inputs,
             reply: p.reply,
             id: 0,
+            when: 0,
             sticky: false,
         };
         let pairs = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();

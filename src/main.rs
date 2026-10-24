@@ -9,6 +9,7 @@ mod draw;
 mod feedback;
 mod fx;
 mod gfx;
+mod history;
 mod hooks;
 mod lyrics;
 mod mascot;
