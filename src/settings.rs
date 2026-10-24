@@ -1,6 +1,6 @@
 //! `key=value` settings in `%LOCALAPPDATA%\Brim\settings.txt`.
 
-use crate::util::data_dir;
+use crate::util::{data_dir, save_text};
 
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -50,6 +50,6 @@ impl Settings {
             "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\n",
             self.minimal as u8, self.mascot as u8, self.auto_download as u8, self.auto_install as u8, self.version, self.page
         );
-        let _ = std::fs::write(data_dir().join("settings.txt"), text);
+        save_text("settings.txt", &text);
     }
 }

@@ -95,6 +95,11 @@ impl Pomodoro {
     }
 
     pub fn select(&mut self, mode: Mode) {
+        // Skipping an earned long break still starts a fresh set of rounds; otherwise the count
+        // runs past ROUNDS and every later focus round ends in another long break.
+        if self.round >= ROUNDS && mode != Mode::Long {
+            self.round = 0;
+        }
         self.mode = mode;
         self.reset();
     }
@@ -179,6 +184,22 @@ mod tests {
         use Mode::*;
         assert_eq!(seen, [Short, Focus, Short, Focus, Short, Focus, Long, Focus]);
         assert_eq!(p.round, 0);
+    }
+
+    #[test]
+    fn skipping_the_long_break_starts_new_rounds() {
+        let mut p = Pomodoro::new();
+        for _ in 0..7 {
+            p.ends = Some(Instant::now() - Duration::from_secs(1));
+            p.poll();
+        }
+        assert_eq!((p.mode, p.round), (Mode::Long, ROUNDS));
+        p.select(Mode::Focus);
+        assert_eq!(p.round, 0);
+        p.toggle();
+        p.ends = Some(Instant::now() - Duration::from_secs(1));
+        p.poll();
+        assert_eq!(p.mode, Mode::Short);
     }
 
     #[test]

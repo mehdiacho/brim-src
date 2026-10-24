@@ -175,6 +175,9 @@ impl Water {
         if let Some(at) = self.snooze {
             if minute >= at {
                 self.snooze = None;
+                // The snoozed reminder stands in for any slots that passed meanwhile.
+                self.catch_up(minute);
+                self.save();
                 return true;
             }
             return false;
@@ -201,14 +204,23 @@ impl Water {
         self.save();
     }
 
+    /// Count every slot up to `minute` as fired, so none of them brings a catch-up reminder.
+    pub fn catch_up(&mut self, minute: u32) {
+        self.fired = self.fired.max(minute.saturating_sub(self.start) / SLOT);
+    }
+
     pub fn step_bottle(&mut self, up: bool) {
         self.bottle = if up { self.bottle + BOTTLE_STEP } else { self.bottle.saturating_sub(BOTTLE_STEP) }.clamp(250, 2000);
         self.save();
     }
 
-    pub fn step_start(&mut self, up: bool) {
+    /// Move the start of active hours. `fired` counts slots from `start`, so it is recounted from
+    /// `minute` against the new start: moving later doesn't silence the rest of the day, and moving
+    /// earlier doesn't fire a catch-up at once.
+    pub fn step_start(&mut self, up: bool, minute: u32) {
         let s = if up { self.start + HOUR_STEP } else { self.start.saturating_sub(HOUR_STEP) };
         self.start = s.min(self.end - 60);
+        self.fired = minute.saturating_sub(self.start) / SLOT;
         self.save();
     }
 
@@ -385,6 +397,37 @@ mod tests {
         // Goal met: no more reminders.
         w.taken = w.goal;
         assert!(!w.due(10 * 60));
+    }
+
+    #[test]
+    fn a_snooze_absorbs_the_slots_it_spans() {
+        let mut w = sample();
+        assert!(w.due(8 * 60 + 15));
+        w.snooze = Some(8 * 60 + 39);
+        assert!(!w.due(8 * 60 + 30));
+        assert!(w.due(8 * 60 + 39));
+        // The 08:30 slot was covered by the snoozed reminder; no second prompt a minute later.
+        assert!(!w.due(8 * 60 + 40));
+        assert!(w.due(8 * 60 + 45));
+    }
+
+    #[test]
+    fn moving_the_start_recounts_fired_slots() {
+        let mut w = sample();
+        assert!(w.due(13 * 60));
+        assert_eq!(w.fired, 20);
+        // Start moves from 08:00 to 12:00 at 13:00: reminders carry on through the afternoon.
+        for _ in 0..8 {
+            w.step_start(true, 13 * 60);
+        }
+        assert_eq!(w.start, 12 * 60);
+        assert!(!w.due(13 * 60 + 1));
+        assert!(w.due(13 * 60 + 15));
+        // Moving it back earlier doesn't fire a catch-up straight away.
+        for _ in 0..8 {
+            w.step_start(false, 13 * 60 + 16);
+        }
+        assert!(!w.due(13 * 60 + 17));
     }
 
     #[test]

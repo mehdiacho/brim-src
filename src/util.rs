@@ -119,6 +119,9 @@ pub fn local_now() -> (u32, u32) {
     (t.wYear as u32 * 10_000 + t.wMonth as u32 * 100 + t.wDay as u32, t.wHour as u32 * 60 + t.wMinute as u32)
 }
 
+/// The last minute of the day `local_now` can return (23:59).
+pub const LAST_MINUTE: u32 = 24 * 60 - 1;
+
 /// Write `text` to `name` in the data folder atomically: a temporary file, flushed, then renamed
 /// over the old one, so a crash mid-save never leaves half a file.
 pub fn save_text(name: &str, text: &str) {

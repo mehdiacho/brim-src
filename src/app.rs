@@ -19,6 +19,7 @@ use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
+use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -496,7 +497,14 @@ impl App {
     /// Stay expanded whatever the pointer does: typing into the form, a drag over the notch, or
     /// dragging the progress bar.
     fn keep_open(&self) -> bool {
-        (self.todo.form.is_some() && self.focused) || self.drag_over || self.seek.is_some()
+        // A seek only counts while it still holds the capture: one whose button-up never came
+        // (capture taken away mid-drag) mustn't pin the panel open.
+        (self.todo.form.is_some() && self.focused) || self.drag_over || (self.seek.is_some() && self.capturing())
+    }
+
+    fn capturing(&self) -> bool {
+        let held = unsafe { GetCapture() };
+        held == self.hwnd
     }
 
     fn retarget(&mut self) {
@@ -862,6 +870,7 @@ impl App {
                 self.hover = false;
                 self.hot = None;
                 self.press = None;
+                self.seek = None;
                 self.retarget();
             }
             T_MENU => {
@@ -1057,9 +1066,20 @@ impl App {
                 let _ = SetForegroundWindow(prev);
             }
         }
+        // The WM_ACTIVATE that would arm the collapse arrives while the app is borrowed and is
+        // lost, and the pointer may be far away by now (it left while the form was typed into).
+        self.collapse_check();
     }
 
-    fn mouse_move(&mut self, x: f32, y: f32) {
+    /// `left`: the left button is down (MK_LBUTTON).
+    fn mouse_move(&mut self, x: f32, y: f32, left: bool) {
+        if !left && (self.seek.is_some() || self.press.is_some()) {
+            // The button came up somewhere this window never heard about (capture taken away, a
+            // secure desktop): drop the gesture rather than seek or drag with no button held.
+            self.seek = None;
+            self.press = None;
+            self.dirty = true;
+        }
         unsafe {
             if !self.tracking {
                 let mut tme = TRACKMOUSEEVENT {
@@ -1116,6 +1136,8 @@ impl App {
     }
 
     fn button_down(&mut self, x: f32, y: f32) {
+        // A seek whose button-up was lost must not swallow this click.
+        self.seek = None;
         let Some(h) = self.hit_at(x, y) else {
             self.press = None;
             return;
@@ -1132,7 +1154,7 @@ impl App {
     }
 
     fn button_up(&mut self, x: f32, y: f32) {
-        let had_capture = unsafe { GetCapture() } == self.hwnd;
+        let had_capture = self.capturing();
         if had_capture {
             unsafe {
                 let _ = ReleaseCapture();
@@ -1154,11 +1176,29 @@ impl App {
             self.install_update();
             return;
         }
-        let Some((h, _, _)) = self.press.take() else { return };
+        let Some((h, _, _)) = self.press.take() else {
+            // The gesture was dropped under the button (a track change ended a seek), but the
+            // pointer may still have ended up outside.
+            if had_capture {
+                self.collapse_check();
+            }
+            return;
+        };
         if self.hit_at(x, y) == Some(h) {
             self.activate(h);
         }
         if had_capture {
+            self.collapse_check();
+        }
+    }
+
+    /// `WM_CAPTURECHANGED` to another window: a press or seek in progress will never see its
+    /// button-up.
+    fn capture_lost(&mut self) {
+        if self.seek.is_some() || self.press.is_some() {
+            self.seek = None;
+            self.press = None;
+            self.dirty = true;
             self.collapse_check();
         }
     }
@@ -1233,7 +1273,7 @@ impl App {
                 self.water.remind = !self.water.remind;
                 if self.water.remind {
                     // Count from now, so switching reminders on doesn't fire a catch-up at once.
-                    self.water.fired = self.water.fired.max(minute.saturating_sub(self.water.start) / 15);
+                    self.water.catch_up(minute);
                 }
                 self.water.save();
             }
@@ -1253,7 +1293,7 @@ impl App {
                     self.water.save();
                 }
             }
-            Hit::StartTime(up) => self.water.step_start(up),
+            Hit::StartTime(up) => self.water.step_start(up, minute),
             Hit::EndTime(up) => self.water.step_end(up),
             Hit::WaterReset => {
                 if self.water.confirm_reset {
@@ -1308,7 +1348,8 @@ impl App {
         let minute = self.now.1;
         match a {
             Action::Snooze => {
-                self.water.snooze = Some(minute + water::SNOOZE_MIN);
+                // Capped at 23:59: a later minute never comes before midnight clears the snooze.
+                self.water.snooze = Some((minute + water::SNOOZE_MIN).min(util::LAST_MINUTE));
                 self.water.save();
             }
             Action::Drank => self.drink(minute),
@@ -1492,6 +1533,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             Some(())
         }
+        WM_SYSCOMMAND if (wp.0 & 0xFFF0) as u32 == SC_CLOSE => {
+            // Alt+F4 while the to-do form has the keyboard: close the form, never the app (the
+            // tray's Exit is the way out). Swallowed even if the app is busy.
+            with_app(|a| {
+                if a.todo.form.is_some() {
+                    a.close_todo_form();
+                    a.dirty = true;
+                }
+            });
+            Some(())
+        }
         WM_SHELF_DRAG => {
             // `DoDragDrop` runs its own modal loop; keep frames coming from a timer meanwhile.
             if let Some(path) = with_app(|a| a.drag_out.take()).flatten() {
@@ -1514,7 +1566,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_MOUSEMOVE => {
                 let (x, y) = lparam_point(lp, a.gfx.scale);
-                a.mouse_move(x, y);
+                a.mouse_move(x, y, wp.0 & MK_LBUTTON.0 as usize != 0);
+                true
+            }
+            WM_CAPTURECHANGED => {
+                // Releases of our own arrive while the app is borrowed and never get here.
+                if HWND(lp.0 as _) != hwnd {
+                    a.capture_lost();
+                }
                 true
             }
             WM_MOUSELEAVE => {

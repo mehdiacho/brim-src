@@ -171,8 +171,16 @@ impl Shelf {
         let saved = parse(load_pairs("shelf.txt"));
         let mut s = Self::new();
         for p in &saved {
-            if let Ok(meta) = std::fs::metadata(p) {
-                s.push(p.clone(), meta.is_dir());
+            match std::fs::metadata(p) {
+                Ok(meta) => {
+                    s.push(p.clone(), meta.is_dir());
+                }
+                // A drive or share that isn't there yet (a NAS reconnecting after login, a USB
+                // stick unplugged) keeps its items; only files known to be deleted are dropped.
+                Err(_) if !gone(p) => {
+                    s.push(p.clone(), p.extension().is_none());
+                }
+                Err(_) => {}
             }
         }
         if s.items.len() != saved.len() {
@@ -240,11 +248,12 @@ impl Shelf {
     }
 
     /// Forget items whose file has gone (moved away or deleted elsewhere). True if any went.
+    /// Items on a drive or share that can't be reached right now are kept.
     fn prune(&mut self) -> bool {
         let before = self.items.len();
         let tiles = &mut self.tiles;
         self.items.retain(|p| {
-            let keep = p.exists();
+            let keep = !gone(p);
             if !keep {
                 tiles.remove(p);
             }
@@ -878,6 +887,19 @@ fn looks_like_url(text: &str) -> bool {
     t.len() > scheme && !t.contains(char::is_whitespace)
 }
 
+/// `path` is known to be deleted: it isn't there, but the drive or share it lives on is. A path
+/// that can't be checked (an offline share, a missing drive, no access) isn't gone.
+fn gone(path: &Path) -> bool {
+    match std::fs::metadata(path) {
+        Ok(_) => false,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // The root of the path: `C:\` or `\\server\share\`.
+            path.ancestors().last().is_some_and(|root| root != path && root.has_root() && root.metadata().is_ok())
+        }
+        Err(_) => false,
+    }
+}
+
 /// Windows paths compare without regard to case.
 fn same_path(a: &Path, b: &Path) -> bool {
     a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
@@ -1220,8 +1242,10 @@ impl App {
     fn open_item(&mut self, i: usize) {
         let Some(path) = self.shelf.items.get(i).cloned() else { return };
         if !path.exists() {
-            self.shelf.prune();
-            self.shelf.changed();
+            // Deleted: forget it. Unreachable (a drive or share that's offline): leave it be.
+            if self.shelf.prune() {
+                self.shelf.changed();
+            }
             return;
         }
         // On its own thread: a slow handler or an error box would otherwise run a modal loop while
@@ -1312,6 +1336,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_files_on_a_reachable_drive_are_gone() {
+        let dir = std::env::temp_dir();
+        assert!(!gone(&dir));
+        assert!(gone(&dir.join("brim-no-such-file-7f3a.txt")));
+        // A drive letter that isn't there (a USB stick unplugged, a share not yet mapped).
+        let missing = (b'B'..=b'Z').map(|c| PathBuf::from(format!("{}:\\", c as char))).find(|r| r.metadata().is_err());
+        if let Some(root) = missing {
+            assert!(!gone(&root.join("Photos").join("cat.jpg")));
+        }
+    }
 
     #[test]
     fn names_are_made_safe() {

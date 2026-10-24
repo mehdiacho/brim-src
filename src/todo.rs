@@ -17,7 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
 use crate::app::{App, Hit, PAGES, Page};
 use crate::chime::{self, Chime};
 use crate::draw::{Align, CL, CR, DIM, FAINT, GREEN, GREY, Icon, RED, Style, WHITE};
-use crate::util::{hhmm, load_pairs, rect, rgba, save_text, with_alpha};
+use crate::util::{LAST_MINUTE, hhmm, load_pairs, rect, rgba, save_text, with_alpha};
 
 const FILE: &str = "todo.txt";
 /// Longest title, in characters.
@@ -510,7 +510,8 @@ impl Todo {
     pub fn later(&mut self, id: u32, minute: u32) {
         let Some(t) = self.tasks.iter_mut().find(|t| t.id == id && !t.done) else { return };
         t.fired = true;
-        t.snooze = Some(minute + LATER_MIN);
+        // Capped at 23:59: a later minute never comes before midnight clears the snooze.
+        t.snooze = Some((minute + LATER_MIN).min(LAST_MINUTE));
         self.save();
     }
 
@@ -546,8 +547,15 @@ impl Todo {
     }
 
     /// Add the form's task, or update the one it's editing. Its id, or `None` if the form isn't
-    /// ready to save.
+    /// ready to save. A task that went while it was being edited (a new day drops finished ones)
+    /// is left gone rather than brought back as a new one; its id is still returned so the form
+    /// closes.
     pub fn commit(&mut self, form: &Form) -> Option<u32> {
+        if let Some(id) = form.editing
+            && !self.tasks.iter().any(|t| t.id == id)
+        {
+            return Some(id);
+        }
         let title = form.title.trim().to_string();
         let (start, end) = parse_time(&form.time)?;
         if title.is_empty() {
@@ -941,7 +949,7 @@ impl App {
         self.request_focus();
     }
 
-    fn close_todo_form(&mut self) {
+    pub fn close_todo_form(&mut self) {
         self.todo.form = None;
         self.release_focus();
     }
@@ -1269,6 +1277,15 @@ mod tests {
         f.time = "1600".into();
         f.title = String::new();
         assert_eq!(t.commit(&f), None);
+
+        // The task being edited went meanwhile (finished, then dropped at midnight): saving the
+        // form doesn't bring it back as a new open task.
+        t.toggle(2);
+        t.roll(t.day + 1);
+        f.title = "Late".into();
+        assert_eq!(t.commit(&f), Some(2));
+        assert!(t.tasks.iter().all(|x| x.id != 2));
+        assert_eq!(t.tasks.len(), 1);
         t.remove(2);
         t.remove(1);
         t.remove(3);
