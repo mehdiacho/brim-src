@@ -216,7 +216,7 @@ pub struct App {
     tracking: bool,
     pub hot: Option<Hit>,
     /// What the button went down on, and where.
-    press: Option<(Hit, f32, f32)>,
+    pub press: Option<(Hit, f32, f32)>,
     /// Fraction of the track while the progress bar is being dragged.
     pub seek: Option<f32>,
     /// Left edge and width of the progress bar as last drawn.
@@ -276,6 +276,11 @@ pub struct App {
     updated: bool,
     pub dirty: bool,
     hidden: bool,
+    /// A fullscreen app is in front.
+    fullscreen: bool,
+    /// Hidden with the shortcut or the tray menu.
+    pub user_hidden: bool,
+    pub reach: crate::reach::Reach,
     region: (i32, i32, i32, i32),
     taskbar_created: u32,
 }
@@ -313,6 +318,7 @@ fn placement() -> (i32, i32, i32, i32, f32) {
 pub fn run() -> Result<()> {
     let app = App::new()?;
     APP.with(|a| *a.borrow_mut() = Some(app));
+    with_app(|a| a.register_hotkey());
 
     let mut msg = MSG::default();
     'outer: loop {
@@ -355,7 +361,8 @@ impl App {
 
             let (x, y, pw, ph, scale) = placement();
             let hwnd = CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE,
+                // Layered so that WS_EX_TRANSPARENT can make the resting notch click-through.
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_LAYERED,
                 w!("BrimWindow"),
                 w!("Brim"),
                 WS_POPUP,
@@ -369,6 +376,7 @@ impl App {
                 None,
             )?;
             util::set_main_hwnd(hwnd);
+            SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
 
             let gfx = Gfx::new(hwnd, pw as u32, ph as u32, scale)?;
             let brush = gfx.dc.CreateSolidColorBrush(&rgba(0, 0, 0, 1.0), None)?;
@@ -462,6 +470,9 @@ impl App {
                 updated,
                 dirty: true,
                 hidden: false,
+                fullscreen: false,
+                user_hidden: false,
+                reach: Default::default(),
                 region: (0, 0, 0, 0),
                 taskbar_created,
             };
@@ -509,7 +520,7 @@ impl App {
         held == self.hwnd
     }
 
-    fn retarget(&mut self) {
+    pub fn retarget(&mut self) {
         let (w, h) = match self.osd {
             Some(Osd::Toast) => SIZE_TOAST,
             Some(Osd::Prompt) => SIZE_PROMPT,
@@ -550,6 +561,7 @@ impl App {
             log(format!("fps {:.1}", self.fps.0 as f32 / (now - self.fps.1).as_secs_f32()));
             self.fps = (0, now);
         }
+        self.reach_poll();
         self.aim_mascot();
         self.aim_ambient();
         let (n, step) = substeps(dt);
@@ -1010,14 +1022,35 @@ impl App {
     }
 
     fn check_fullscreen(&mut self) {
-        let full = unsafe { foreground_is_fullscreen(self.hwnd) };
-        if full != self.hidden {
-            self.hidden = full;
+        self.fullscreen = unsafe { foreground_is_fullscreen(self.hwnd) };
+        self.apply_visibility();
+    }
+
+    pub fn apply_visibility(&mut self) {
+        let hide = self.fullscreen || self.user_hidden;
+        if hide != self.hidden {
+            self.hidden = hide;
             unsafe {
-                let _ = ShowWindow(self.hwnd, if full { SW_HIDE } else { SW_SHOWNOACTIVATE });
+                let _ = ShowWindow(self.hwnd, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE });
             }
             self.dirty = true;
         }
+    }
+
+    /// The pointer has rested on the click-through notch long enough: open it.
+    pub fn open_from_rest(&mut self) {
+        unsafe {
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.hwnd,
+                dwHoverTime: 0,
+            };
+            self.tracking = TrackMouseEvent(&mut tme).is_ok();
+            let _ = KillTimer(Some(self.hwnd), T_COLLAPSE);
+        }
+        self.hover = true;
+        self.retarget();
     }
 
     /// Switch the expanded panel to page `i`, sliding it in from the side it came from.
@@ -1182,6 +1215,14 @@ impl App {
         if self.osd == Some(Osd::Update) {
             self.press = None;
             self.install_update();
+            return;
+        }
+        if self.osd == Some(Osd::Toast) {
+            // Notifications have no actions yet; a click puts one away.
+            self.press = None;
+            self.hover = false;
+            self.reach_block();
+            self.hide_osd();
             return;
         }
         let Some((h, _, _)) = self.press.take() else {
@@ -1402,6 +1443,7 @@ impl App {
                 self.settings.save();
                 self.retarget();
             }
+            tray::ID_HIDE => self.toggle_hidden(),
             tray::ID_MINIMAL => {
                 self.settings.minimal = !self.settings.minimal;
                 self.settings.save();
@@ -1509,6 +1551,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             unsafe { PostQuitMessage(0) };
             Some(())
         }
+        WM_HOTKEY if wp.0 as i32 == crate::reach::HOTKEY_ID => {
+            with_app(|a| a.toggle_hidden());
+            Some(())
+        }
         WM_TRAY => {
             let ev = (lp.0 & 0xFFFF) as u32;
             if ev == tray::NIN_BALLOONUSERCLICK {
@@ -1518,13 +1564,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 // shown without holding the app borrow.
                 let state = with_app(|a| {
                     unsafe { SetTimer(Some(hwnd), T_MENU, 16, None) };
-                    a.settings.clone()
+                    (a.settings.clone(), a.user_hidden)
                 });
-                if let Some(settings) = state {
+                if let Some((settings, hidden)) = state {
                     let apply = |c| {
                         with_app(|a| a.command(c));
                     };
-                    let cmd = tray::menu(hwnd, &settings, tray::autostart_enabled(), &update::status(), apply);
+                    let cmd = tray::menu(hwnd, &settings, hidden, tray::autostart_enabled(), &update::status(), apply);
                     unsafe {
                         let _ = KillTimer(Some(hwnd), T_MENU);
                     }

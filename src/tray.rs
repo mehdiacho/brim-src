@@ -28,6 +28,7 @@ pub const ID_DOWNLOAD: u32 = 8;
 pub const ID_AUTO_DOWNLOAD: u32 = 9;
 pub const ID_AUTO_INSTALL: u32 = 10;
 pub const ID_FEEDBACK: u32 = 11;
+pub const ID_HIDE: u32 = 12;
 
 /// Sent as the tray callback's lParam when a balloon is clicked.
 pub const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
@@ -77,7 +78,7 @@ pub fn remove(hwnd: HWND) {
 
 /// Show Brim's menu at the cursor. Switches call `apply` with their id as they're flipped; the
 /// return value is the command that closed the menu (0 if it was dismissed).
-pub fn menu(hwnd: HWND, settings: &Settings, autostart: bool, update: &Status, apply: impl FnMut(u32) + 'static) -> u32 {
+pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, autostart: bool, update: &Status, apply: impl FnMut(u32) + 'static) -> u32 {
     let action = |id, icon, label: &str| Item::Action { id, icon, label: label.to_string(), accent: false, enabled: true };
     let toggle = |id, icon, label: &str, on| Item::Toggle { id, icon, label: label.to_string(), on };
     let mut items = vec![Item::Header {
@@ -96,6 +97,7 @@ pub fn menu(hwnd: HWND, settings: &Settings, autostart: bool, update: &Status, a
     }
     items.extend([
         Item::Separator,
+        action(ID_HIDE, if hidden { "\u{E7B3}" } else { "\u{ED1A}" }, &format!("{} Brim ({})", if hidden { "Show" } else { "Hide" }, settings.hotkey)),
         toggle(ID_AUTOSTART, "\u{E7E8}", "Start with Windows", autostart),
         toggle(ID_MASCOT, "\u{E76E}", "Mascot", settings.mascot),
         toggle(ID_MINIMAL, "\u{E73F}", "Minimal notch", settings.minimal),
