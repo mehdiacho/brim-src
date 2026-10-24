@@ -319,27 +319,59 @@ impl App {
         self.settings.mascot && !self.settings.minimal
     }
 
-    /// Fill the body and clip everything drawn after it to the outline. Pair with `end_body`
-    /// when it returns true.
-    pub fn begin_body(&self, o: &Outline) -> bool {
-        let dc = &self.gfx.dc;
-        let Ok(path) = o.path(dc, true) else { return false };
+    /// Fill the body and clip everything drawn after it to the outline, all at `opacity`. Pair
+    /// with `end_body` when it returns true.
+    pub fn begin_body(&self, o: &Outline, opacity: f32) -> bool {
+        let Some(path) = self.push_body(o, opacity) else { return false };
         unsafe {
             self.brush.SetColor(&rgba(0, 0, 0, 1.0));
-            dc.FillGeometry(&path, &self.brush, None);
+            self.gfx.dc.FillGeometry(&path, &self.brush, None);
+        }
+        true
+    }
+
+    /// Clip to the outline at `opacity`; returns the outline's path. Pop with `end_body`.
+    fn push_body(&self, o: &Outline, opacity: f32) -> Option<ID2D1PathGeometry> {
+        let dc = &self.gfx.dc;
+        let path = o.path(dc, true).ok()?;
+        unsafe {
             let params = D2D1_LAYER_PARAMETERS1 {
                 contentBounds: rect(o.x - o.e, 0.0, o.w + 2.0 * o.e, o.h),
                 geometricMask: ManuallyDrop::new(path.cast().ok()),
                 maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                 maskTransform: Matrix3x2::identity(),
-                opacity: 1.0,
+                opacity: opacity.clamp(0.0, 1.0),
                 opacityBrush: ManuallyDrop::new(None),
                 layerOptions: D2D1_LAYER_OPTIONS1_NONE,
             };
             dc.PushLayer(&params, None);
             drop(ManuallyDrop::into_inner(params.geometricMask));
         }
-        true
+        Some(path)
+    }
+
+    /// While clicks pass through, the top edge stays solid with a coloured line under it: the
+    /// place to push the pointer to open the notch. `k` fades it in and out.
+    pub fn draw_edge_cue(&self, o: &Outline, k: f32) {
+        if k < 0.01 || self.push_body(o, k).is_none() {
+            return;
+        }
+        let dc = &self.gfx.dc;
+        let (left, width) = (o.x - o.e, o.w + 2.0 * o.e);
+        let pulse = 0.8 + 0.2 * (self.start.elapsed().as_secs_f32() * 3.0).sin();
+        unsafe {
+            self.brush.SetColor(&rgba(0, 0, 0, 1.0));
+            dc.FillRectangle(&rect(left, 0.0, width, EDGE_BAND), &self.brush);
+            // A soft glow under the line, then the line itself.
+            for i in 0..6 {
+                let f = 1.0 - i as f32 / 6.0;
+                self.brush.SetColor(&with_alpha(EDGE_COLOR, 0.22 * f * f * pulse));
+                dc.FillRectangle(&rect(left, EDGE_BAND + 1.5 + i as f32 * 1.5, width, 1.5), &self.brush);
+            }
+            self.brush.SetColor(&with_alpha(EDGE_COLOR, pulse));
+            dc.FillRectangle(&rect(left, EDGE_BAND, width, 1.5), &self.brush);
+        }
+        self.end_body();
     }
 
     pub fn end_body(&self) {
@@ -534,6 +566,12 @@ impl App {
         key
     }
 }
+
+/// While clicks pass through: how much of the body is left showing, the solid band along the top
+/// edge, and the colour of the line under it.
+pub const SEE_THROUGH: f32 = 0.4;
+const EDGE_BAND: f32 = 3.0;
+const EDGE_COLOR: D2D1_COLOR_F = rgba(110, 180, 255, 1.0);
 
 /// The half-sun's rim at size (w, h), moved `inset` inwards.
 fn sun_rim((w, h): (f32, f32), inset: f32) -> Curve {

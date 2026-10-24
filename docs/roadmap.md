@@ -22,6 +22,11 @@ dropped later.
     slow approach to that button never opens it.
   - Pushing the pointer against the top edge of the screen always opens it at once.
   - After a click goes through, only an edge push opens it until the pointer leaves.
+  - While clicks pass through, the notch turns see-through (40%) so what's beneath shows, and
+    its top edge stays solid black with a pulsing blue line: the place to push to.
+  - Each probe is timed. With `BRIM_LOG` set, the fps line in brim.log (every 5 s) adds the
+    count, how many were clear or unanswered, and the average and slowest time. First run:
+    about 0.5 ms average, 1.7 ms slowest.
   - A drag that arrives with the button held still opens the shelf.
 - **Ctrl+Alt+B hides and shows Brim.** It's also a switch in the tray menu. The shortcut is
   `hotkey` in settings.txt.

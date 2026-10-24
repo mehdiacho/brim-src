@@ -15,7 +15,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::app::{App, Hit, Osd, PAGES, Page, SIZE_EXPANDED, SIZE_LIVE, SIZE_OSD, SIZE_PROMPT, SIZE_TOAST, WIN_W};
 use crate::media::ART_PX;
-use crate::shape::{SUN_ART, SUN_ART_RADIUS, SUN_LIVE, Shape};
+use crate::shape::{SEE_THROUGH, SUN_ART, SUN_ART_RADIUS, SUN_LIVE, Shape};
 use crate::util::{contains, mmss, rect, rgba, utf16, with_alpha};
 
 pub const WHITE: D2D1_COLOR_F = rgba(255, 255, 255, 1.0);
@@ -331,7 +331,8 @@ impl App {
         self.canvas.hits.borrow_mut().clear();
         self.canvas.off_x.set(0.0);
         let o = self.body_outline();
-        if o.w >= 1.0 && o.h >= 1.0 && self.begin_body(&o) {
+        let see = self.see_through.x.clamp(0.0, 1.0);
+        if o.w >= 1.0 && o.h >= 1.0 && self.begin_body(&o, 1.0 - (1.0 - SEE_THROUGH) * see) {
             self.canvas.alpha.set(1.0);
             self.canvas.hits_on.set(false);
             self.canvas.shared_art.set(self.art_morphs());
@@ -363,6 +364,7 @@ impl App {
                 self.draw_shared_art();
             }
             self.end_body();
+            self.draw_edge_cue(&o, see);
         }
         self.gfx.end_frame(self.present_interval())
     }

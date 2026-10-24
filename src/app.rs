@@ -284,6 +284,8 @@ pub struct App {
     pub region: [i32; 7],
     /// Half-sun roundness: 1 for the semicircle at rest, 0 for the dome (panel, popups).
     pub round: Spring,
+    /// 1 while the pointer rests on the notch but clicks pass through it (see-through look).
+    pub see_through: Spring,
     taskbar_created: u32,
 }
 
@@ -477,6 +479,7 @@ impl App {
                 reach: Default::default(),
                 region: [0; 7],
                 round: Spring::new(1.0, preset::DEFAULT),
+                see_through: Spring::new(0.0, preset::FAST),
                 taskbar_created,
             };
             app.water.roll(day);
@@ -488,9 +491,10 @@ impl App {
         }
     }
 
-    fn springs(&mut self) -> [&mut Spring; 9] {
+    fn springs(&mut self) -> [&mut Spring; 10] {
         [
             &mut self.round,
+            &mut self.see_through,
             &mut self.w,
             &mut self.h,
             &mut self.intro,
@@ -564,7 +568,7 @@ impl App {
         self.last_frame = now;
         self.fps.0 += 1;
         if now - self.fps.1 >= std::time::Duration::from_secs(5) {
-            log(format!("fps {:.1}", self.fps.0 as f32 / (now - self.fps.1).as_secs_f32()));
+            log(format!("fps {:.1}{}", self.fps.0 as f32 / (now - self.fps.1).as_secs_f32(), self.reach.take_stats()));
             self.fps = (0, now);
         }
         self.reach_poll();

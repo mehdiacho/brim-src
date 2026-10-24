@@ -9,6 +9,9 @@
 //!   approach to that button never pops the notch open. Pushing the pointer against the top edge
 //!   of the screen opens it at once, the same as pushing into a hot corner.
 //!
+//! While the pointer rests on the notch and clicks pass through, the notch turns see-through, so
+//! what's beneath shows, and its top edge stays solid with a coloured line: the place to push to.
+//!
 //! A click that goes through counts as meant for the window beneath, so nothing but an edge push
 //! opens the notch until the pointer leaves. A drag that arrives with the button already held
 //! makes it solid at once, so files can still be dropped on the shelf.
@@ -41,6 +44,36 @@ pub struct Reach {
     was_over: bool,
     /// Last look at what's under the pointer: when, where (DIPs), and whether it was clear.
     probe: Option<(Instant, f32, f32, bool)>,
+    stats: ProbeStats,
+}
+
+/// What the probes cost since the last report: how many, how many found it clear, total and
+/// slowest time, and how many windows didn't answer in time.
+#[derive(Default)]
+struct ProbeStats {
+    count: u32,
+    clear: u32,
+    total: Duration,
+    slowest: Duration,
+    timeouts: u32,
+}
+
+impl Reach {
+    /// The probe costs since the last call, for the log (empty when there were none).
+    pub fn take_stats(&mut self) -> String {
+        let s = std::mem::take(&mut self.stats);
+        if s.count == 0 {
+            return String::new();
+        }
+        let avg = s.total.as_micros() / s.count as u128;
+        format!(
+            " · probes {} ({} clear, {} no answer) avg {avg} µs, slowest {} µs",
+            s.count,
+            s.clear,
+            s.timeouts,
+            s.slowest.as_micros()
+        )
+    }
 }
 
 impl App {
@@ -56,6 +89,9 @@ impl App {
         let Some((x, y, over)) = self.cursor() else { return self.set_through(true) };
         let button = left_button_down();
         let now = Instant::now();
+        // See-through only while the pointer rests on the notch and clicks still pass through;
+        // the branches that leave it that way say so.
+        self.see_through.set(0.0);
         let r = &mut self.reach;
         let entering = over && !r.was_over;
         r.was_over = over;
@@ -89,18 +125,28 @@ impl App {
             return self.open_by_reach();
         }
         if r.blocked {
+            self.see_through.set(1.0);
             return self.set_through(true);
         }
         let stale = r.probe.is_none_or(|(t, px, py, _)| {
             now.saturating_duration_since(t) >= PROBE_EVERY && ((x - px).powi(2) + (y - py).powi(2)).sqrt() > PROBE_MOVE
         });
         if stale {
-            let clear = self.clear_beneath();
-            self.reach.probe = Some((now, x, y, clear));
+            let t0 = Instant::now();
+            let answer = self.clear_beneath();
+            let took = t0.elapsed();
+            let s = &mut self.reach.stats;
+            s.count += 1;
+            s.clear += (answer == Some(true)) as u32;
+            s.timeouts += answer.is_none() as u32;
+            s.total += took;
+            s.slowest = s.slowest.max(took);
+            self.reach.probe = Some((now, x, y, answer == Some(true)));
         }
         if self.reach.probe.is_some_and(|p| p.3) {
             self.open_by_reach();
         } else {
+            self.see_through.set(1.0);
             self.set_through(true);
         }
     }
@@ -112,34 +158,38 @@ impl App {
     }
 
     /// Whether there's nothing to click under the pointer: the desktop, or a window that says the
-    /// point is empty or plain title bar. Buttons, content, and windows that don't answer in time
-    /// all count as something the click may be meant for.
-    fn clear_beneath(&self) -> bool {
+    /// point is empty or plain title bar. Buttons and content count as something the click may be
+    /// meant for. None when the window didn't answer in time, which counts the same.
+    ///
+    /// Cost: `WindowFromPoint`, `GetAncestor` and `GetClassNameW` are cheap lookups in the window
+    /// manager. `WM_NCHITTEST` is a message to the window's own thread, so it takes as long as that
+    /// app takes to answer (normally well under a millisecond), at most `PROBE_TIMEOUT_MS`.
+    fn clear_beneath(&self) -> Option<bool> {
         unsafe {
             let mut pt = POINT::default();
             if GetCursorPos(&mut pt).is_err() {
-                return false;
+                return Some(false);
             }
             let at = WindowFromPoint(pt);
             if at.is_invalid() {
-                return true;
+                return Some(true);
             }
             let root = GetAncestor(at, GA_ROOT);
             if root == self.hwnd {
-                return false;
+                return Some(false);
             }
             let mut class = [0u16; 16];
             let n = GetClassNameW(root, &mut class).max(0) as usize;
             if matches!(String::from_utf16_lossy(&class[..n]).as_str(), "Progman" | "WorkerW") {
-                return true;
+                return Some(true);
             }
             let lp = LPARAM((((pt.y as u16) as u32) << 16 | (pt.x as u16) as u32) as isize);
             let mut hit = 0usize;
             let sent = SendMessageTimeoutW(at, WM_NCHITTEST, WPARAM(0), lp, SMTO_ABORTIFHUNG | SMTO_NORMAL, PROBE_TIMEOUT_MS, Some(&mut hit));
             if sent.0 == 0 {
-                return false;
+                return None;
             }
-            matches!(hit as isize as i32 as u32, HTNOWHERE | HTCAPTION) || matches!(hit as isize as i32, -1 | -2)
+            Some(matches!(hit as isize as i32 as u32, HTNOWHERE | HTCAPTION) || matches!(hit as isize as i32, -1 | -2))
         }
     }
 
