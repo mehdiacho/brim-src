@@ -91,11 +91,15 @@ pub const SIZE_LIVE: (f32, f32) = (200.0, 26.0);
 pub const SIZE_EXPANDED: (f32, f32) = (500.0, 164.0);
 pub const SIZE_OSD: (f32, f32) = (260.0, 34.0);
 pub const SIZE_TOAST: (f32, f32) = (380.0, 64.0);
+/// A notification with buttons adds a row for them.
+pub const TOAST_BUTTONS_H: f32 = 36.0;
 pub const SIZE_PROMPT: (f32, f32) = (420.0, 64.0);
 
 const OSD_MS: u32 = 1500;
 const STATUS_MS: u32 = 2500;
-const TOAST_MS: u32 = 4000;
+const TOAST_MS: u32 = 5000;
+/// Notifications with buttons stay longer, to give time to pick one.
+const TOAST_BUTTONS_MS: u32 = 8000;
 /// Reminders with buttons wait this long for an answer; plain notices go sooner.
 const PROMPT_MS: u32 = 15_000;
 const NOTICE_MS: u32 = 6_000;
@@ -170,6 +174,10 @@ pub enum Hit {
     Todo(TodoHit),
     /// A prompt button, by index.
     Prompt(u8),
+    /// A notification's button, by index.
+    ToastButton(u8),
+    /// Put the notification away without opening it.
+    ToastClose,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -233,6 +241,10 @@ pub struct App {
     /// Right-aligned secondary text (a percentage, a link name).
     pub osd_detail: String,
     pub toast: Option<Toast>,
+    /// The shown notification's icon.
+    pub toast_icon: Option<ID2D1BitmapBrush1>,
+    /// Notifications waiting their turn.
+    toasts: VecDeque<Toast>,
     pub prompt: Option<Prompt>,
     /// Prompts waiting their turn, or pushed aside by a quick OSD.
     prompts: VecDeque<Prompt>,
@@ -443,6 +455,8 @@ impl App {
                 osd_text: String::new(),
                 osd_detail: String::new(),
                 toast: None,
+                toast_icon: None,
+                toasts: VecDeque::new(),
                 prompt: None,
                 prompts: VecDeque::new(),
                 battery: power::battery(),
@@ -532,7 +546,7 @@ impl App {
         let sun = self.sun_size(self.osd, self.hover, self.live());
         self.round.set(sun.is_some() as u8 as f32);
         let (w, h) = sun.unwrap_or_else(|| match self.osd {
-            Some(Osd::Toast) => SIZE_TOAST,
+            Some(Osd::Toast) => self.toast_size(),
             Some(Osd::Prompt) => SIZE_PROMPT,
             Some(_) => SIZE_OSD,
             // A drag swells the panel a little, so it reads as ready to take the file.
@@ -655,6 +669,7 @@ impl App {
         let ms = match kind {
             Osd::Prompt if self.prompt.as_ref().is_some_and(|p| !p.actions.is_empty()) => PROMPT_MS,
             Osd::Prompt => NOTICE_MS,
+            Osd::Toast if self.toast.as_ref().is_some_and(|t| !t.buttons.is_empty()) => TOAST_BUTTONS_MS,
             Osd::Toast | Osd::Update => TOAST_MS,
             Osd::Battery | Osd::Network | Osd::Bluetooth => STATUS_MS,
             _ => OSD_MS,
@@ -681,7 +696,11 @@ impl App {
         }
         self.osd = None;
         self.toast = None;
+        self.toast_icon = None;
         self.prompt = None;
+        if !self.toasts.is_empty() {
+            return self.next_toast();
+        }
         match self.prompts.pop_front() {
             Some(p) => self.show_prompt(p),
             None => self.retarget(),
@@ -737,11 +756,32 @@ impl App {
     }
 
     fn on_notification(&mut self) {
-        let Some(t) = notifications::QUEUE.lock().unwrap().pop() else { return };
-        notifications::QUEUE.lock().unwrap().clear();
+        self.toasts.extend(notifications::QUEUE.lock().unwrap().drain(..));
+        if self.osd != Some(Osd::Toast) {
+            self.next_toast();
+        }
+    }
+
+    /// Show the oldest waiting notification; each gets its turn.
+    fn next_toast(&mut self) {
+        let Some(t) = self.toasts.pop_front() else { return };
+        self.toast_icon = t.icon.as_ref().and_then(|px| {
+            let bmp = self.gfx.bitmap(px, notifications::ICON_PX, notifications::ICON_PX).ok()?;
+            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+            };
+            unsafe { self.gfx.dc.CreateBitmapBrush(&bmp, Some(&props), None).ok() }
+        });
         let app = t.app.clone();
         self.toast = Some(t);
         self.show_osd(Osd::Toast, "\u{EA8F}", app, "");
+    }
+
+    pub fn toast_size(&self) -> (f32, f32) {
+        let buttons = self.toast.as_ref().is_some_and(|t| !t.buttons.is_empty());
+        (SIZE_TOAST.0, SIZE_TOAST.1 + if buttons { TOAST_BUTTONS_H } else { 0.0 })
     }
 
     fn on_update(&mut self, code: usize) {
@@ -851,8 +891,8 @@ impl App {
                 self.show_osd(Osd::Layout, "\u{E774}", keyboard_layout_name(), "");
             }
             T_OSD_HIDE => {
-                // A reminder waits while the pointer is on it.
-                if self.osd == Some(Osd::Prompt) && self.cursor().is_some_and(|c| c.2) {
+                // A reminder or notification waits while the pointer is on it.
+                if matches!(self.osd, Some(Osd::Prompt | Osd::Toast)) && self.cursor().is_some_and(|c| c.2) {
                     unsafe { SetTimer(hwnd, T_OSD_HIDE, 2000, None) };
                     return;
                 }
@@ -1212,10 +1252,21 @@ impl App {
             return;
         }
         if self.osd == Some(Osd::Toast) {
-            // Notifications have no actions yet; a click puts one away.
+            // A click opens it the way Windows would, a button does what it says, and the close
+            // button only puts it away. Each also moves on to the next.
             self.press = None;
             self.hover = false;
             self.reach_block();
+            if let Some(t) = self.toast.take() {
+                let act = match self.hit_at(x, y) {
+                    Some(Hit::ToastButton(i)) => t.buttons.get(i as usize).map(|b| b.1.clone()),
+                    Some(Hit::ToastClose) => None,
+                    _ => Some(t.launch.clone()),
+                };
+                if let Some(act) = act {
+                    notifications::activate(&t, act);
+                }
+            }
             self.hide_osd();
             return;
         }
@@ -1355,6 +1406,8 @@ impl App {
                     self.act(a);
                 }
             }
+            // Handled on button-up with the rest of the notification.
+            Hit::ToastButton(_) | Hit::ToastClose => {}
         }
         if !matches!(h, Hit::WaterReset) {
             self.water.confirm_reset = false;

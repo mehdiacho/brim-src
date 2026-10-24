@@ -79,15 +79,28 @@ dropped later.
     switch it on itself (`FocusSessionManager`, Windows 11) or has to ask you to.
 - **The other route** is to turn banners off per app in Windows Settings, by hand for each app.
 
-**Actions:**
-- Windows' notification database holds each toast's click argument, buttons and reply boxes, and
-  Brim can read it.
-- WhatsApp registers a toast activator (`ToastActivatorCLSID` in its manifest). Brim can call it
-  exactly as Windows does:
-  - Clicking opens the right chat.
-  - The buttons work.
-  - A reply typed in the notch is sent.
-- Apps without an activator fall back to opening the app.
+**Actions** (first part done 2026-10-24):
+- Done:
+  - Brim reads each toast's XML from Windows' notification database (`wpndatabase.db`,
+    read-only through the system's `winsqlite3.dll`, so nothing is added to the exe).
+  - A click on the toast does what Windows would: a protocol link opens; anything else goes to
+    the app's toast activator (`ToastActivatorCLSID` in its package manifest, or
+    `CustomActivator` under its AUMID in the registry), the same COM call Windows makes. An app
+    without one is started.
+  - Up to three buttons show under the text and work the same way. System buttons (Dismiss)
+    only put the toast away.
+  - A close button puts it away without opening it.
+  - The app's icon shows: the toast's own logo, else the packaged app's logo, else the
+    `IconUri` an unpackaged app registered.
+  - Notifications queue and each gets its turn; before, all but the newest of a burst were
+    dropped. They wait while the pointer is on them, and stay 8 s when they have buttons.
+- Checked on this PC: WhatsApp, Teams, Outlook, Spotify and Edge register activators, so
+  clicking their notifications in the notch opens the right place.
+- Still to do:
+  - A reply typed in the notch is sent. Buttons tied to a reply box are hidden until then.
+  - Win32 apps that keep their activator on a Start menu shortcut
+    (`System.AppUserModel.ToastActivatorCLSID`) rather than in the registry are only started.
+  - Icons for unpackaged apps that registered no `IconUri` (from the shortcut or exe).
 
 **History:** a slim, faded list on hover, scrollable; click one to act on it.
 

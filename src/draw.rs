@@ -709,12 +709,47 @@ impl App {
         let (w, h) = SIZE_TOAST;
         let left = CX - w / 2.0;
         let fonts = &self.gfx.fonts;
-        self.fill(rect(left + 14.0, (h - 32.0) / 2.0, 32.0, 32.0), 9.0, DIM);
-        self.text_at(self.osd_icon, &fonts.icon, rect(left + 14.0, (h - 32.0) / 2.0, 32.0, 32.0), WHITE, Align::Centre);
-        let (tx, tw) = (left + 58.0, w - 58.0 - 18.0);
+        let tile = rect(left + 14.0, (h - 32.0) / 2.0, 32.0, 32.0);
+        match &self.toast_icon {
+            Some(brush) => self.bitmap_tile(brush, tile, 8.0, crate::notifications::ICON_PX),
+            None => {
+                self.fill(tile, 9.0, DIM);
+                self.text_at(self.osd_icon, &fonts.icon, tile, WHITE, Align::Centre);
+            }
+        }
+        let (tx, tw) = (left + 58.0, w - 58.0 - 36.0);
         self.text(&t.app, &fonts.small, rect(tx, 8.0, tw, 14.0), GREY);
         self.text(&t.title, &fonts.osd, rect(tx, 22.0, tw, 18.0), WHITE);
         self.text(&t.body, &fonts.small, rect(tx, 40.0, tw, 16.0), GREY);
+        // Close: faint until the pointer is on it.
+        let close = rect(left + w - 34.0, 8.0, 22.0, 22.0);
+        if self.hot(Hit::ToastClose) {
+            self.fill(close, 11.0, rgba(255, 255, 255, 0.14));
+        }
+        let fg = if self.hot(Hit::ToastClose) { WHITE } else { rgba(255, 255, 255, 0.35) };
+        self.icon(Icon::Glyph("\u{E711}"), left + w - 23.0, 19.0, 6.0, fg);
+        self.hit(Hit::ToastClose, close);
+        if t.buttons.is_empty() {
+            return;
+        }
+        let n = t.buttons.len() as f32;
+        let (bx, bw) = (tx, left + w - 18.0 - tx);
+        let each = (bw - 6.0 * (n - 1.0)) / n;
+        for (i, (label, _)) in t.buttons.iter().enumerate() {
+            let r = rect(bx + i as f32 * (each + 6.0), h + 2.0, each, 26.0);
+            self.pill_button(Hit::ToastButton(i as u8), r, None, label, Style::Plain);
+        }
+    }
+
+    /// A square premultiplied bitmap (`px` wide) drawn into `r` with rounded corners.
+    fn bitmap_tile(&self, brush: &ID2D1BitmapBrush1, r: D2D_RECT_F, radius: f32, px: u32) {
+        let k = (r.right - r.left) / px as f32;
+        unsafe {
+            brush.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: r.left, M32: r.top });
+            brush.SetOpacity(self.canvas.alpha.get());
+            let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
+            self.gfx.dc.FillRoundedRectangle(&rr, brush);
+        }
     }
 
     /// A reminder with up to two buttons (water, tasks, focus rounds).

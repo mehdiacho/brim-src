@@ -12,7 +12,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use windows::Media::Control::*;
-use windows::Storage::Streams::DataReader;
+use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
@@ -206,7 +206,12 @@ fn read(
 }
 
 fn thumbnail(props: &GlobalSystemMediaTransportControlsSessionMediaProperties) -> Result<Vec<u8>> {
-    let stream = props.Thumbnail()?.OpenReadAsync()?.join()?;
+    read_all(&props.Thumbnail()?)
+}
+
+/// Every byte behind a stream reference (album art, an app's logo).
+pub fn read_all(r: &IRandomAccessStreamReference) -> Result<Vec<u8>> {
+    let stream = r.OpenReadAsync()?.join()?;
     let size = stream.Size()? as u32;
     let reader = DataReader::CreateDataReader(&stream)?;
     reader.LoadAsync(size)?.join()?;
@@ -215,8 +220,14 @@ fn thumbnail(props: &GlobalSystemMediaTransportControlsSessionMediaProperties) -
     Ok(buf)
 }
 
-/// Decode, centre-crop to square, scale to `ART_PX` and convert to premultiplied BGRA.
 fn decode(bytes: &[u8], key: u64) -> Result<Art> {
+    let pixels = square_pixels(bytes, ART_PX)?;
+    let accent = accent(&pixels);
+    Ok(Art { key, pixels, accent })
+}
+
+/// Decode, centre-crop to square, scale to `px` and convert to premultiplied BGRA.
+pub fn square_pixels(bytes: &[u8], px: u32) -> Result<Vec<u8>> {
     unsafe {
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let stream = wic.CreateStream()?;
@@ -230,13 +241,12 @@ fn decode(bytes: &[u8], key: u64) -> Result<Art> {
         let crop = WICRect { X: ((w - side) / 2) as i32, Y: ((h - side) / 2) as i32, Width: side as i32, Height: side as i32 };
         clip.Initialize(&frame, &crop)?;
         let scaler = wic.CreateBitmapScaler()?;
-        scaler.Initialize(&clip, ART_PX, ART_PX, WICBitmapInterpolationModeFant)?;
+        scaler.Initialize(&clip, px, px, WICBitmapInterpolationModeFant)?;
         let conv = wic.CreateFormatConverter()?;
         conv.Initialize(&scaler, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut)?;
-        let mut pixels = vec![0u8; (ART_PX * ART_PX * 4) as usize];
-        conv.CopyPixels(std::ptr::null(), ART_PX * 4, &mut pixels)?;
-        let accent = accent(&pixels);
-        Ok(Art { key, pixels, accent })
+        let mut pixels = vec![0u8; (px * px * 4) as usize];
+        conv.CopyPixels(std::ptr::null(), px * 4, &mut pixels)?;
+        Ok(pixels)
     }
 }
 
