@@ -95,6 +95,8 @@ pub const WIN_H: f32 = 190.0;
 
 pub const SIZE_IDLE: (f32, f32) = (112.0, 14.0);
 pub const SIZE_LIVE: (f32, f32) = (200.0, 26.0);
+/// How much wider the bar gets to fit the date beside the time.
+pub const BAR_DATE_W: f32 = 64.0;
 /// The live notch while it shows the sung line (the lyrics view is on).
 pub const SIZE_LYRIC: (f32, f32) = (360.0, 26.0);
 pub const SIZE_EXPANDED: (f32, f32) = (500.0, 164.0);
@@ -615,11 +617,12 @@ impl App {
             None if hover && self.drag_over => (self.expanded_w() * 1.018, SIZE_EXPANDED.1 * 1.035),
             None if hover => (self.expanded_w(), SIZE_EXPANDED.1),
             None if self.live() && self.lyric_pill() => SIZE_LYRIC,
-            None if self.live() => SIZE_LIVE,
+            None if self.live() && self.pomodoro.running() => SIZE_LIVE,
+            None if self.live() => self.bar_size(true).unwrap_or(SIZE_IDLE),
             None if self.mascot_shown() => mascot::SIZE,
-            // The resting bar (time and battery) is as big as the live notch; minimal mode keeps
-            // the small pill.
-            None if !self.settings.minimal => SIZE_LIVE,
+            // The resting bar is as big as the live notch; minimal mode, or a bar with nothing
+            // turned on, keeps the small pill.
+            None if !self.settings.minimal => self.bar_size(false).unwrap_or(SIZE_IDLE),
             None => SIZE_IDLE,
         });
         self.w.set(w);
@@ -629,6 +632,17 @@ impl App {
         self.a_exp.set((!osd && hover) as u8 as f32);
         self.a_live.set((!osd && !hover && self.live()) as u8 as f32);
         self.aim_bubble();
+    }
+
+    /// The bar's size for what it is set to show (wider with the date), or `None` when it shows
+    /// nothing. `music` is whether the record can be on it.
+    pub fn bar_size(&self, music: bool) -> Option<(f32, f32)> {
+        let s = &self.settings;
+        let battery = s.bar_battery && self.battery.is_some();
+        if !(battery || s.bar_time || s.bar_date || (music && s.bar_record)) {
+            return None;
+        }
+        Some((SIZE_LIVE.0 + if s.bar_date { BAR_DATE_W } else { 0.0 }, SIZE_LIVE.1))
     }
 
     /// The open panel's width: wider while the Media page is split for the lyrics.
@@ -1775,6 +1789,16 @@ impl App {
                     tray::ID_SHAPE => s.shape = s.shape.next(),
                     tray::ID_EARS => s.ears = !s.ears,
                     _ => s.roundness = s.roundness.next(),
+                }
+                s.save();
+                self.retarget();
+            }
+            tray::ID_BAR_BATTERY | tray::ID_BAR_CLOCK | tray::ID_BAR_RECORD => {
+                let s = &mut self.settings;
+                match cmd {
+                    tray::ID_BAR_BATTERY => s.next_bar_battery(),
+                    tray::ID_BAR_CLOCK => s.next_bar_clock(),
+                    _ => s.bar_record = !s.bar_record,
                 }
                 s.save();
                 self.retarget();

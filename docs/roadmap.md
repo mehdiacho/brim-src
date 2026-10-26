@@ -221,7 +221,11 @@ uses (section 4).
     controls are back on their own. The progress bar is a thin album-coloured line with a knob,
     with the times on either side of it. The album wash stays low and rises only when the panel
     is split. The battery is a small capsule now, with a bolt beside it while charging.
-  - Still to do: let people choose what the resting bar shows, and pick a font.
+  - The tray menu's "Notch bar" section chooses what the bar shows: the battery (off, icon, or
+    icon and percentage), the clock (off, time, or date and time; the bar widens by 64 for the
+    date) and the record with music. With nothing on, the notch falls back to the small pill;
+    with the record off, the art fades in with the panel instead of growing from the label.
+  - Still to do: pick a font.
 
 ## 4. More than one thing at once
 

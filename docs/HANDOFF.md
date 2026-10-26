@@ -70,7 +70,8 @@ $env:BRIM_LOG='1'; Start-Process target\release\brim.exe; Remove-Item Env:BRIM_L
 Get-Content $env:LOCALAPPDATA\Brim\brim.log -Tail 30
 ```
 
-- The one expected compiler warning is `variant Left is never constructed` (draw.rs).
+- It builds without warnings (the old `variant Left is never constructed` one is gone: the bar's
+  battery percentage uses it).
 - `BRIM_LOG` logs thread ids, an fps line every 5 s (with the click-through probe's timings), and
   notification batches (`notifications: N new, M gone`).
 - The window is a fixed 640 x 190 DIP at the top centre (wider by 190 DIP to the right with the
@@ -93,6 +94,7 @@ ignores `*.png` and the output folders there). Run them with Windows PowerShell 
 | `latency-test.ps1` | ms from toast sent to Brim seeing it (Brim must already run with `BRIM_LOG`) |
 | `dnd-watch.ps1`, `dnd_dump.ps1`, `quiet-check.ps1` | Do Not Disturb state (read-only) |
 | `reach-test.ps1`, `reachtest.ps1`, `see-test.ps1`, `button-under.ps1` | click-through resting notch, edge push, see-through |
+| `bar-test.ps1 [-Tag x]` | the collapsed bar under six "Notch bar" combinations, as `bar-sheet.png`; run with and without music |
 | `looks.ps1`, `shapes.ps1`, `sheet.ps1` | each shape/ears/corners combination, as a contact sheet |
 | `osd-test.ps1`, `seektest.ps1`, `dragtest.ps1`, `menu-test.ps1`, `hotkeytest.ps1`, `updtest.ps1` | OSDs, seek glide, shelf drag, tray menu, hide hotkey, updater |
 | `burst.ps1`, `peek.ps1`, `zoom.ps1`, `frames.py` | screenshot helpers; `frames.py` picks the changed frames of a burst into a grid (needs Pillow) |
@@ -230,6 +232,9 @@ From `docs/roadmap.md`, roughly in order:
 - 2026-10-26 (`f63c3138`): the split lyrics view is on phase3 and was tested live. It is not
   pushed or released yet. `WIN_W` is 700 now (was 640), so window DIP coordinates moved by
   +30; both live tests use the new ones.
+- 2026-10-26 (`7ff9e8db`): the "Notch bar" settings (battery / clock / record) are on branch
+  `feat/bar-items` off phase3, tested live with music playing (`bar-test.ps1`). Not merged into
+  phase3, pushed or released yet.
 - Live tests that click: a real notification can arrive mid-test and cover the panel. Keep
   `toast_style=bell` while testing and check the panel is showing before each click, as
   `nudge-test.ps1` does. A posted button-down isn't backed by the real button, so a real mouse

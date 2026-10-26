@@ -50,10 +50,9 @@ const LABEL_R: f32 = 7.0;
 /// Room for the times either side of the progress line.
 const TIME_W: f32 = 40.0;
 
-/// Middle of the record in the live notch.
-fn record_centre() -> (f32, f32) {
-    let (w, h) = SIZE_LIVE;
-    (CX + w / 2.0 - 7.0 - DISC_R, h / 2.0)
+/// Middle of the record at the right end of a bar `w` wide.
+fn record_centre(w: f32) -> (f32, f32) {
+    (CX + w / 2.0 - 7.0 - DISC_R, SIZE_LIVE.1 / 2.0)
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -421,6 +420,7 @@ impl App {
             && PAGES[self.page] == Page::Media
             && self.page_t.x > 0.99
             && !self.lyric_pill()
+            && (self.shape() == Shape::Sun || self.settings.bar_record)
     }
 
     /// Album art on the live notch: (rect, corner radius).
@@ -428,7 +428,8 @@ impl App {
         if self.shape() == Shape::Sun {
             return (SUN_ART, SUN_ART_RADIUS);
         }
-        let (cx, cy) = record_centre();
+        let w = self.bar_size(true).map_or(SIZE_LIVE.0, |s| s.0);
+        let (cx, cy) = record_centre(w);
         (rect(cx - LABEL_R, cy - LABEL_R, 2.0 * LABEL_R, 2.0 * LABEL_R), LABEL_R)
     }
 
@@ -479,17 +480,32 @@ impl App {
         self.draw_bar(self.media.is_some());
     }
 
-    /// The resting bar, and the live notch while music plays: the battery on the left, the time
-    /// in the middle and, with music, a record turning at the right end with the art as its label.
-    fn draw_bar(&self, record: bool) {
-        let (w, h) = SIZE_LIVE;
+    /// The resting bar, and the live notch while music plays: the battery (and its percentage)
+    /// on the left, the time (with the date before it) in the middle and, with music, a record
+    /// turning at the right end with the art as its label. Each part can be turned off.
+    fn draw_bar(&self, music: bool) {
+        let Some((w, h)) = self.bar_size(music) else { return };
+        let s = &self.settings;
+        let left = CX - w / 2.0;
         let fonts = &self.gfx.fonts;
-        self.text_at(&self.clock.0, &fonts.osd, rect(CX - 40.0, 0.0, 80.0, h), WHITE, Align::Centre);
-        self.draw_battery(CX - w / 2.0 + 17.0, h / 2.0, 17.0);
-        if !record {
+        let time = if s.bar_time { self.clock.0.as_str() } else { "" };
+        let date = if s.bar_date { self.clock.1.as_str() } else { "" };
+        let tw = if time.is_empty() { 0.0 } else { self.width(time, &fonts.osd) };
+        let dw = if date.is_empty() { 0.0 } else { self.width(date, &fonts.body) };
+        let gap = if tw > 0.0 && dw > 0.0 { 6.0 } else { 0.0 };
+        let x = CX - (dw + gap + tw) / 2.0;
+        self.text(date, &fonts.body, rect(x, 0.0, dw + 2.0, h), GREY);
+        self.text(time, &fonts.osd, rect(x + dw + gap, 0.0, tw + 2.0, h), WHITE);
+        if s.bar_battery {
+            self.draw_battery(left + 17.0, h / 2.0, 17.0);
+            if let Some(b) = self.battery.filter(|_| s.bar_percent) {
+                self.text_at(&format!("{}%", b.percent), &fonts.body, rect(left + 39.0, 0.0, 40.0, h), GREY, Align::Left);
+            }
+        }
+        if !(music && s.bar_record) {
             return;
         }
-        let (cx, cy) = record_centre();
+        let (cx, cy) = record_centre(w);
         self.circle(cx, cy, DISC_R, rgba(24, 24, 27, 1.0));
         self.ring(cx, cy, DISC_R - 0.5, 0.8, rgba(255, 255, 255, 0.16));
         self.ring(cx, cy, DISC_R - 2.2, 0.6, rgba(255, 255, 255, 0.07));

@@ -28,11 +28,18 @@ pub struct Settings {
     pub toast_style: ToastStyle,
     /// The Media page shows the song's lyrics in a column beside the player.
     pub lyrics_view: bool,
+    /// What the collapsed bar shows: the battery (and its percentage), the time (and the date),
+    /// and the turning record while music plays.
+    pub bar_battery: bool,
+    pub bar_percent: bool,
+    pub bar_time: bool,
+    pub bar_date: bool,
+    pub bar_record: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round, banners: false, toast_style: ToastStyle::Notch, lyrics_view: false }
+        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round, banners: false, toast_style: ToastStyle::Notch, lyrics_view: false, bar_battery: true, bar_percent: false, bar_time: true, bar_date: false, bar_record: true }
     }
 }
 
@@ -64,6 +71,11 @@ impl Settings {
                 "banners" => s.banners = on,
                 "toast_style" => s.toast_style = ToastStyle::parse(v),
                 "lyrics_view" => s.lyrics_view = on,
+                "bar_battery" => s.bar_battery = on,
+                "bar_percent" => s.bar_percent = on,
+                "bar_time" => s.bar_time = on,
+                "bar_date" => s.bar_date = on,
+                "bar_record" => s.bar_record = on,
                 _ => {}
             }
         }
@@ -72,7 +84,7 @@ impl Settings {
 
     pub fn save(&self) {
         let text = format!(
-            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\ntoast_style={}\nlyrics_view={}\n",
+            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\ntoast_style={}\nlyrics_view={}\nbar_battery={}\nbar_percent={}\nbar_time={}\nbar_date={}\nbar_record={}\n",
             self.minimal as u8,
             self.mascot as u8,
             self.auto_download as u8,
@@ -85,8 +97,60 @@ impl Settings {
             self.roundness.key(),
             self.banners as u8,
             self.toast_style.key(),
-            self.lyrics_view as u8
+            self.lyrics_view as u8,
+            self.bar_battery as u8,
+            self.bar_percent as u8,
+            self.bar_time as u8,
+            self.bar_date as u8,
+            self.bar_record as u8
         );
         save_text("settings.txt", &text);
+    }
+
+    pub fn bar_battery_index(&self) -> usize {
+        if !self.bar_battery { 0 } else if self.bar_percent { 2 } else { 1 }
+    }
+
+    pub fn next_bar_battery(&mut self) {
+        let i = (self.bar_battery_index() + 1) % BAR_BATTERY_LABELS.len();
+        (self.bar_battery, self.bar_percent) = (i > 0, i == 2);
+    }
+
+    pub fn bar_clock_index(&self) -> usize {
+        match (self.bar_time, self.bar_date) {
+            (false, false) => 0,
+            (true, false) => 1,
+            _ => 2,
+        }
+    }
+
+    pub fn next_bar_clock(&mut self) {
+        let i = (self.bar_clock_index() + 1) % BAR_CLOCK_LABELS.len();
+        (self.bar_time, self.bar_date) = (i > 0, i == 2);
+    }
+}
+
+/// The bar's battery and clock, each one menu choice over its two switches.
+pub const BAR_BATTERY_LABELS: &[&str] = &["Off", "Icon", "Icon and %"];
+pub const BAR_CLOCK_LABELS: &[&str] = &["Off", "Time", "Date and time"];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_choices_cycle_through_every_option() {
+        let mut s = Settings::default();
+        assert_eq!((s.bar_battery_index(), s.bar_clock_index()), (1, 1));
+        let battery: Vec<_> = (0..3).map(|_| {
+            s.next_bar_battery();
+            (s.bar_battery, s.bar_percent)
+        }).collect();
+        assert_eq!(battery, [(true, true), (false, false), (true, false)]);
+        let clock: Vec<_> = (0..3).map(|_| {
+            s.next_bar_clock();
+            (s.bar_time, s.bar_date)
+        }).collect();
+        assert_eq!(clock, [(true, true), (false, false), (true, false)]);
     }
 }

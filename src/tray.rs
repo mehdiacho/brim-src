@@ -13,7 +13,7 @@ use crate::menu::Item;
 
 use crate::app::WM_TRAY;
 use crate::bubble::ToastStyle;
-use crate::settings::Settings;
+use crate::settings::{BAR_BATTERY_LABELS, BAR_CLOCK_LABELS, Settings};
 use crate::shape::{Roundness, Shape};
 use crate::update::Status;
 use crate::util::{self, wide};
@@ -36,6 +36,9 @@ pub const ID_EARS: u32 = 14;
 pub const ID_ROUNDNESS: u32 = 15;
 pub const ID_BANNERS: u32 = 16;
 pub const ID_TOAST_STYLE: u32 = 17;
+pub const ID_BAR_BATTERY: u32 = 18;
+pub const ID_BAR_CLOCK: u32 = 19;
+pub const ID_BAR_RECORD: u32 = 20;
 
 /// Sent as the tray callback's lParam when a balloon is clicked.
 pub const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
@@ -116,6 +119,11 @@ pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, autostart: bool, upda
         Item::Choice { id: ID_SHAPE, icon: "\u{F158}", label: "Shape".into(), options: Shape::LABELS, index: settings.shape.index() },
         Item::Choice { id: ID_ROUNDNESS, icon: "\u{E7F4}", label: "Corners".into(), options: Roundness::LABELS, index: settings.roundness.index() },
         toggle(ID_EARS, "\u{E7C3}", "Flared ears", settings.ears),
+        Item::Separator,
+        Item::Label("Notch bar"),
+        Item::Choice { id: ID_BAR_BATTERY, icon: "\u{E83F}", label: "Battery".into(), options: BAR_BATTERY_LABELS, index: settings.bar_battery_index() },
+        Item::Choice { id: ID_BAR_CLOCK, icon: "\u{E823}", label: "Clock".into(), options: BAR_CLOCK_LABELS, index: settings.bar_clock_index() },
+        toggle(ID_BAR_RECORD, "\u{E8D6}", "Record with music", settings.bar_record),
         Item::Separator,
         Item::Label("Updates"),
         Item::Action { id: ID_CHECK, icon: "\u{E895}", label: "Check for updates".into(), accent: false, enabled: true, stay: true },
