@@ -191,16 +191,18 @@ impl App {
     pub fn reach_poll(&mut self) {
         let look = self.reach_step();
         self.see_through.set(look.see as u8 as f32);
+        // In move mode the notch is lit, with the coloured line along its top edge.
+        let moving = self.mover.on;
         let r = &mut self.reach;
-        r.lit.set(look.lit as u8 as f32);
+        r.lit.set((look.lit || moving) as u8 as f32);
         r.aside.set(look.aside as u8 as f32);
-        r.cue.set((look.see && !look.aside && !look.peek) as u8 as f32);
+        r.cue.set((moving || (look.see && !look.aside && !look.peek)) as u8 as f32);
     }
 
     fn reach_step(&mut self) -> Look {
         // A gesture holding the button: never see through it.
-        let gesture = self.drag_over || self.seek.is_some() || self.press.is_some();
-        let solid = self.hover || gesture || self.focused || matches!(self.osd, Some(Osd::Toast | Osd::Prompt | Osd::Update));
+        let gesture = self.drag_over || self.seek.is_some() || self.press.is_some() || self.mover.busy();
+        let solid = self.hover || gesture || self.mover.on || self.focused || matches!(self.osd, Some(Osd::Toast | Osd::Prompt | Osd::Update));
         let Some((x, y, over)) = self.cursor() else {
             self.set_through(true);
             return Look::default();
@@ -210,7 +212,7 @@ impl App {
         let button = left_button_down();
         let now = Instant::now();
         // A click while seeing through goes through too; a press that came first is a gesture.
-        let peek = self.peek_held(now) && over && !gesture && (!button || self.reach.peeking);
+        let peek = self.peek_held(now) && over && !gesture && !self.mover.on && (!button || self.reach.peeking);
         self.reach.peeking = peek;
         let click = self.settings.open_on == OpenOn::Click;
         let fp = self.footprint();

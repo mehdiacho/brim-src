@@ -7,6 +7,7 @@ mod bluetooth;
 mod bubble;
 mod chime;
 mod draw;
+mod edge;
 mod feedback;
 mod fx;
 mod gfx;

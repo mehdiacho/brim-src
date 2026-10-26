@@ -286,10 +286,26 @@ The styles:
 2. Drag the notch along any edge. It turns to face the edge it's on.
 3. In a corner it becomes a floating island, like a punch-hole camera.
 
+**Stage 1, the top edge, built on branch `feat/edge-move` (2026-10-26, not merged yet).** It all
+lives in `edge.rs`.
+- **Move mode:** triple-click an empty spot of the open panel and hold the third press for 2 s,
+  or pick "Move the notch" in the tray menu. The panel closes, and the notch shows the lit rim and
+  the coloured top line. A drag moves it left or right; letting go ends move mode. So does a click
+  without a drag, or 8 s untouched.
+- Near the middle (14 DIPs) it snaps to the middle. It never goes so far that the open panel
+  (with the lyrics column, and a Split bubble's room on the right) would leave the screen.
+- Saved as `notch_x` in settings.txt: the centre's distance from the middle as a fraction of the
+  screen's width, so it keeps its place across resolution and scale changes.
+- Live test: `bench\live\move-test.ps1`.
+
+Still to do: the bottom and side edges, with the outline turned to face its edge (stage 2), and
+the floating island in a corner (stage 3). Both need the drawing and the hit-testing to follow the
+turned outline, not just the window to move.
+
 ## 6. More ways to keep out of the way
 
-Built on branch `feat/keep-out-of-way` (2026-10-26, not merged yet). All of it lives in
-`reach.rs`.
+Built on branch `feat/keep-out-of-way` and merged into phase3 (2026-10-26). All of it lives
+in `reach.rs`.
 - **Open on click** (tray → "Open on": Hover / Click, `open_on` in settings.txt). With Click, the
   notch lights up with a faint white rim where it would have opened, and takes clicks there; only
   a click opens it. Where there's something to click beneath, it stays click-through and

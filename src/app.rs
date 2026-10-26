@@ -21,7 +21,6 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::SystemServices::MK_LBUTTON;
 use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
-use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
@@ -83,6 +82,8 @@ const T_IDLE: usize = 0x12;
 const T_NETWORK: usize = 0x14;
 /// Redraws while a text field has the keyboard, so its caret blinks.
 const T_BLINK: usize = 0x15;
+/// Checks the triple-click hold and how long move mode has been left untouched.
+pub const T_MOVE: usize = 0x16;
 
 /// Nusa's "still moving" predicate effectively never goes false, so it renders every vsync even
 /// when nothing changes (≈4% of a core at idle). The baseline reproduces that; turning this off is
@@ -263,6 +264,8 @@ pub struct App {
 
     pub hover: bool,
     tracking: bool,
+    /// Moving the notch along the edge.
+    pub mover: crate::edge::Mover,
     pub hot: Option<Hit>,
     /// What the button went down on, and where.
     pub press: Option<(Hit, f32, f32)>,
@@ -367,24 +370,14 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|a| a.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
 }
 
-fn primary_monitor() -> (RECT, f32) {
-    unsafe {
-        let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
-        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(mon, &mut mi);
-        let (mut dx, mut dy) = (96u32, 96u32);
-        let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
-        (mi.rcMonitor, dx as f32 / 96.0)
-    }
-}
-
-/// Window rectangle in pixels: fixed DIP size, top-centre of the primary monitor, reaching
-/// `extra` DIPs further right (room for the Split bubble) with the notch still centred.
-fn placement(extra: f32) -> (i32, i32, i32, i32, f32) {
-    let (mon, scale) = primary_monitor();
+/// Window rectangle in pixels: fixed DIP size, at the top of the primary monitor with the notch
+/// `notch_x` of the screen's width from its middle, reaching `extra` DIPs further right (room for
+/// the Split bubble).
+fn placement(extra: f32, notch_x: f32) -> (i32, i32, i32, i32, f32) {
+    let (mon, scale) = crate::edge::primary_monitor();
     let w = (WIN_W * scale).round() as i32;
     let h = (WIN_H * scale).round() as i32;
-    let x = mon.left + (mon.right - mon.left - w) / 2;
+    let x = crate::edge::centre(&mon, scale, extra, notch_x) - (crate::draw::CX * scale).round() as i32;
     (x, mon.top, w + (extra * scale).round() as i32, h, scale)
 }
 
@@ -434,7 +427,7 @@ impl App {
 
             let mut settings = Settings::load();
             crate::draw::set_widen(settings.bar_width);
-            let (x, y, pw, ph, scale) = placement(settings.extra_width());
+            let (x, y, pw, ph, scale) = placement(settings.extra_width(), settings.notch_x);
             let hwnd = CreateWindowExW(
                 // Layered so that WS_EX_TRANSPARENT can make the resting notch click-through.
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_LAYERED,
@@ -503,6 +496,7 @@ impl App {
                 tab_open: std::array::from_fn(|i| Spring::new(if i == page { 1.0 } else { 0.0 }, preset::DEFAULT)),
                 hover: false,
                 tracking: false,
+                mover: Default::default(),
                 hot: None,
                 press: None,
                 seek: None,
@@ -786,7 +780,7 @@ impl App {
     }
 
     fn place(&mut self) {
-        let (x, y, w, h, scale) = placement(self.settings.extra_width());
+        let (x, y, w, h, scale) = placement(self.settings.extra_width(), self.settings.notch_x);
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
         }
@@ -1127,6 +1121,7 @@ impl App {
         let hwnd = Some(self.hwnd);
         match id {
             T_TICK => self.tick(),
+            T_MOVE => self.move_tick(),
             T_IDLE => {
                 let mut lii = LASTINPUTINFO { cbSize: size_of::<LASTINPUTINFO>() as u32, dwTime: 0 };
                 let idle = unsafe {
@@ -1480,8 +1475,12 @@ impl App {
             }
             let _ = KillTimer(Some(self.hwnd), T_COLLAPSE);
         }
+        if left && self.move_drag(x, y) {
+            return;
+        }
         // On the bubble the notch stays as it is, and with open on click only a click opens it.
-        let hover = !self.on_bubble(x, y) && (self.hover || self.settings.open_on == crate::settings::OpenOn::Hover);
+        // In move mode it stays closed.
+        let hover = !self.mover.on && !self.on_bubble(x, y) && (self.hover || self.settings.open_on == crate::settings::OpenOn::Hover);
         if hover != self.hover {
             self.hover = hover;
             self.retarget();
@@ -1528,11 +1527,22 @@ impl App {
     fn button_down(&mut self, x: f32, y: f32) {
         // A seek whose button-up was lost must not swallow this click.
         self.seek = None;
+        if self.mover.on {
+            self.press = None;
+            self.move_press(x, y, true);
+            return;
+        }
         if !self.hover && self.reach.armed() {
             self.press = None;
             return self.open_from_rest();
         }
-        let Some(h) = self.hit_at(x, y) else {
+        let hit = self.hit_at(x, y);
+        // A triple click on an empty spot of the open panel, held, starts move mode.
+        if self.move_press(x, y, hit.is_none() && self.hover) {
+            self.press = None;
+            return;
+        }
+        let Some(h) = hit else {
             self.press = None;
             return;
         };
@@ -1563,6 +1573,9 @@ impl App {
             unsafe {
                 let _ = ReleaseCapture();
             }
+        }
+        if self.move_release() {
+            return;
         }
         if let Some(f) = self.seek.take() {
             if let Some(d) = self.media.as_ref().map(|m| m.duration) {
@@ -1644,6 +1657,7 @@ impl App {
     /// `WM_CAPTURECHANGED` to another window: a press or seek in progress will never see its
     /// button-up.
     fn capture_lost(&mut self) {
+        self.move_lost();
         if self.seek.is_some() || self.press.is_some() {
             self.seek = None;
             self.press = None;
@@ -1653,7 +1667,7 @@ impl App {
     }
 
     /// After a captured gesture the pointer may have ended up outside without a leave event.
-    fn collapse_check(&mut self) {
+    pub fn collapse_check(&mut self) {
         self.tracking = false;
         unsafe {
             SetTimer(Some(self.hwnd), T_COLLAPSE, 250, None);
@@ -1885,6 +1899,7 @@ impl App {
                 self.settings.open_on = self.settings.open_on.next();
                 self.settings.save();
             }
+            tray::ID_MOVE => self.start_moving(),
             tray::ID_PEEK => {
                 self.settings.peek = !self.settings.peek;
                 self.settings.save();
