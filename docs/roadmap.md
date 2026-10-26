@@ -286,7 +286,9 @@ The styles:
 2. Drag the notch along any edge. It turns to face the edge it's on.
 3. In a corner it becomes a floating island, like a punch-hole camera.
 
-**Stage 1, the top edge, built on branch `feat/edge-move` (2026-10-26, not merged yet).** It all
+All three stages were built on branch `feat/edge-move` and merged into phase3 (2026-10-27).
+
+**Stage 1, the top edge, built on branch `feat/edge-move` (2026-10-26).** It all
 lives in `edge.rs`.
 - **Move mode:** triple-click an empty spot of the open panel and hold the third press for 2 s,
   or pick "Move the notch" in the tray menu. The panel closes, and the notch shows the lit rim and
@@ -298,7 +300,7 @@ lives in `edge.rs`.
   screen's width, so it keeps its place across resolution and scale changes.
 - Live test: `bench\live\move-test.ps1`.
 
-**Stage 2, the bottom and side edges, built on the same branch (2026-10-26, not merged yet).**
+**Stage 2, the bottom and side edges, built on the same branch (2026-10-26).**
 - In move mode, dragging the notch near another edge moves it there once the pointer is 24 DIPs
   nearer to that edge than to the current one. The edge is saved as `notch_edge`, and `notch_x`
   becomes the fraction along that edge.
@@ -315,8 +317,7 @@ lives in `edge.rs`.
 - `move-test.ps1` now also drags it to the left, right and bottom, opens it on each, restarts on
   the bottom, and drags it back to the top.
 
-**Stage 3, the floating island in a corner, built on the same branch (2026-10-26, not merged
-yet).**
+**Stage 3, the floating island in a corner, built on the same branch (2026-10-26).**
 - Dragged within 96 DIPs of both sides of a corner of the work area, the notch comes off the
   edges and floats there, 10 DIPs in from both sides. It leaves the corner once the pointer is
   24 DIPs further out, onto the nearest edge. Saved as `notch_edge` = `top_left`, `top_right`,
