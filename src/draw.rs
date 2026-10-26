@@ -33,8 +33,6 @@ const MARQUEE_SPEED: f32 = 28.0;
 const MEDIA_ART: f32 = 88.0;
 /// Its side once the page is split for the lyrics.
 const SPLIT_ART: f32 = 56.0;
-/// The lyrics button: a microphone, as in Spotify.
-const LYRICS_GLYPH: &str = "\u{E720}";
 pub const CX: f32 = WIN_W / 2.0;
 /// Expanded panel edges, and the content column between the page arrows.
 pub const EL: f32 = CX - SIZE_EXPANDED.0 / 2.0;
@@ -723,6 +721,17 @@ impl App {
         }
     }
 
+    /// The lyrics button's microphone, `s` across, in outline.
+    fn draw_mic(&self, cx: f32, cy: f32, s: f32, colour: D2D1_COLOR_F) {
+        let Ok((g, head, r)) = mic_geometry(&self.gfx.dc, cx, cy, s) else { return };
+        let width = s * 0.075;
+        self.ring(head.X, head.Y, r, width, colour);
+        unsafe {
+            self.brush.SetColor(&self.a(colour));
+            self.gfx.dc.DrawGeometry(&g, &self.brush, width, self.gfx.round_caps.as_ref());
+        }
+    }
+
     /// The album art's place on the open media page; smaller once it's split for the lyrics.
     fn media_art(&self) -> D2D_RECT_F {
         let side = MEDIA_ART + (SPLIT_ART - MEDIA_ART) * self.sheet.t.x;
@@ -821,7 +830,7 @@ impl App {
             self.circle(c.0, c.1, 14.0, rgba(255, 255, 255, 0.14));
         }
         let on = self.settings.lyrics_view;
-        self.text_at(LYRICS_GLYPH, &self.gfx.fonts.icon, rect(c.0 - 14.0, c.1 - 12.0, 28.0, 24.0), if on { self.accent } else { GREY }, Align::Centre);
+        self.draw_mic(c.0, c.1 - 1.0, 23.0, if on { self.accent } else { GREY });
         if on {
             self.circle(c.0, c.1 + 12.0, 1.5, self.accent);
         }
@@ -1009,6 +1018,38 @@ fn bolt_geometry(dc: &ID2D1DeviceContext, x: f32, y: f32, w: f32, h: f32) -> Res
         sink.EndFigure(D2D1_FIGURE_END_CLOSED);
         sink.Close()?;
         Ok(geometry)
+    }
+}
+
+/// A hand-held microphone's handle, `s` across, leaning with its head up and right: a tapered
+/// stem with a rounded end, closed by the band under the head. Also gives the head's centre and
+/// radius.
+fn mic_geometry(dc: &ID2D1DeviceContext, cx: f32, cy: f32, s: f32) -> Result<(ID2D1PathGeometry, Vector2, f32)> {
+    // Laid out along an axis pointing down from the head, then turned 45° so the handle points
+    // down and left, centred on (cx, cy).
+    let (c, k) = (std::f32::consts::FRAC_1_SQRT_2, s);
+    let p = |u: f32, v: f32| {
+        let (u, v) = (u * k, (v - 0.2) * k);
+        Vector2 { X: cx + u * c - v * c, Y: cy + u * c + v * c }
+    };
+    let (head_r, band, end, end_r): (f32, f32, f32, f32) = (0.17, 0.06, 0.52, 0.07);
+    let top = (head_r * head_r - band * band).sqrt();
+    unsafe {
+        let geometry = dc.GetFactory()?.CreatePathGeometry()?;
+        let sink = geometry.Open()?;
+        sink.BeginFigure(p(-top, band), D2D1_FIGURE_BEGIN_HOLLOW);
+        sink.AddLine(p(-end_r, end));
+        sink.AddArc(&D2D1_ARC_SEGMENT {
+            point: p(end_r, end),
+            size: D2D_SIZE_F { width: end_r * k, height: end_r * k },
+            rotationAngle: 0.0,
+            sweepDirection: D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+            arcSize: D2D1_ARC_SIZE_SMALL,
+        });
+        sink.AddLine(p(top, band));
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink.Close()?;
+        Ok((geometry, p(0.0, 0.0), head_r * k))
     }
 }
 

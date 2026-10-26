@@ -218,6 +218,7 @@ impl Gfx {
             let caps = D2D1_STROKE_STYLE_PROPERTIES1 {
                 startCap: D2D1_CAP_STYLE_ROUND,
                 endCap: D2D1_CAP_STYLE_ROUND,
+                lineJoin: D2D1_LINE_JOIN_ROUND,
                 ..Default::default()
             };
             let round_caps = d2d.CreateStrokeStyle(&caps, None).ok().and_then(|s| s.cast::<ID2D1StrokeStyle>().ok());
