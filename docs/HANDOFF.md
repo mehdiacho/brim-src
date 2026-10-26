@@ -102,6 +102,7 @@ without the lock. A test that crashes lets go of it by itself. New live scripts 
 | `latency-test.ps1` | ms from toast sent to Brim seeing it (Brim must already run with `BRIM_LOG`) |
 | `dnd-watch.ps1`, `dnd_dump.ps1`, `quiet-check.ps1` | Do Not Disturb state (read-only) |
 | `reach-test.ps1`, `reachtest.ps1`, `see-test.ps1`, `button-under.ps1` | click-through resting notch, edge push, see-through |
+| `font-test.ps1 [-Exe path] [-Fonts a,b] [-Pages n,...]` | the Font choice: resting bar, each page and the lyrics column in each font, one `font\<font>-sheet.png` per font |
 | `tabs-test.ps1 [-Exe path] [-Baseline [-Pages n,...]]` | the page tabs: hover, one click to Notifications and Shelf, wheel paging, back to Media; `-Baseline` just shoots each page |
 | `width-test.ps1 [-Exe path] [-Widths n,...] [-Pages n,...]` | the width setting: for each width, the resting bar, each page, and Water's settings; shots in `bench\live\width\` |
 | `together-test.ps1 [-Exe path] [-Styles s,...] [-Shots n]` | timer with music (play music first): for each style, starts the focus timer and shoots the live notch every 2 s; shots in `bench\live\together\` |
@@ -172,7 +173,7 @@ OSD) fade between each other with alpha springs. The window's shape and its clic
 | `mascot.rs`, `fx.rs` | the eyes in the resting notch; ambient light and album-colour effects |
 | `audio.rs`, `power.rs`, `network.rs`, `bluetooth.rs`, `hooks.rs` | sources for the OSD pop-ups |
 | `tray.rs`, `menu.rs`, `ui.rs`, `feedback.rs`, `update.rs` | tray icon and Brim's own dark menu, feedback box, self-update |
-| `settings.rs`, `util.rs`, `textline.rs`, `spring.rs`, `gfx.rs` | settings (`key=value`), logging/data dir/post helpers, text field, springs, D3D/D2D setup |
+| `settings.rs`, `util.rs`, `textline.rs`, `spring.rs`, `gfx.rs` | settings (`key=value`), logging/data dir/post helpers, text field, springs, D3D/D2D setup and the text formats (`gfx::Font`; research in `docs/fonts.md`) |
 
 ## Work in flight (2026-10-24)
 
@@ -259,6 +260,12 @@ From `docs/roadmap.md`, roughly in order:
   out. Brim keeps one instance, so two sessions running live tests at once kill each other's Brim.
 - 2026-10-26 (`f63c3138`): 0.4.0 released (`v0.4.0` at `a5fe01c`): everything above marked "not
   pushed or released" is now in it, and master and phase3 are pushed.
+- 2026-10-26 (`fc968448`): the Font choice (Look → Font: Segoe Variable, Segoe UI, Bahnschrift,
+  Cascadia) is on branch `feat/font` off phase3. It was tested live with `font-test.ps1`: every
+  page and the lyrics view fit in each font. Not merged, pushed or released. Bundling Inter or
+  Geist needs Mehdi's OK first (`docs/fonts.md`). Run the bench scripts without
+  `-ExecutionPolicy Bypass`; the auto-mode classifier blocks that flag, and RemoteSigned lets them
+  run anyway.
 - Only one session runs Brim live tests at a time: they share `BrimWindow` and `settings.txt`, and
   overlapping backup/restore pairs save each other's test values as the real settings (it
   happened on 2026-10-26; Mehdi's real `toast_style` is `below`). `run.ps1` enforces this now.

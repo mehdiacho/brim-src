@@ -2,6 +2,7 @@
 
 use crate::bubble::ToastStyle;
 use crate::together::Together;
+use crate::gfx::Font;
 use crate::shape::{Roundness, Shape};
 use crate::util::{data_dir, save_text};
 
@@ -45,11 +46,13 @@ pub struct Settings {
     pub bar_width: i32,
     /// How the focus timer shows while music plays: stacked under it, split off, or taking turns.
     pub together: Together,
+    /// Typeface for the notch, the open panel and the lyrics.
+    pub font: Font,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round, banners: false, toast_style: ToastStyle::Notch, lyrics_view: false, bar_battery: true, bar_percent: false, bar_time: true, bar_date: false, bar_record: true, bar_rim: false, bar_width: 0, together: Together::Stacked }
+        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round, banners: false, toast_style: ToastStyle::Notch, lyrics_view: false, bar_battery: true, bar_percent: false, bar_time: true, bar_date: false, bar_record: true, bar_rim: false, bar_width: 0, together: Together::Stacked, font: Font::SegoeVariable }
     }
 }
 
@@ -89,6 +92,7 @@ impl Settings {
                 "bar_rim" => s.bar_rim = on,
                 "bar_width" => s.bar_width = tidy_width(v.parse().unwrap_or(0)),
                 "together" => s.together = Together::parse(v),
+                "font" => s.font = Font::parse(v),
                 _ => {}
             }
         }
@@ -102,7 +106,7 @@ impl Settings {
 
     pub fn save(&self) {
         let text = format!(
-            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\ntoast_style={}\nlyrics_view={}\nbar_battery={}\nbar_percent={}\nbar_time={}\nbar_date={}\nbar_record={}\nbar_rim={}\nbar_width={}\ntogether={}\n",
+            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\ntoast_style={}\nlyrics_view={}\nbar_battery={}\nbar_percent={}\nbar_time={}\nbar_date={}\nbar_record={}\nbar_rim={}\nbar_width={}\ntogether={}\nfont={}\n",
             self.minimal as u8,
             self.mascot as u8,
             self.auto_download as u8,
@@ -123,7 +127,8 @@ impl Settings {
             self.bar_record as u8,
             self.bar_rim as u8,
             self.bar_width,
-            self.together.key()
+            self.together.key(),
+            self.font.key()
         );
         save_text("settings.txt", &text);
     }
@@ -184,6 +189,17 @@ mod tests {
             (s.bar_time, s.bar_date)
         }).collect();
         assert_eq!(clock, [(true, true), (false, false), (true, false)]);
+    }
+
+    #[test]
+    fn fonts_round_trip_and_cycle() {
+        let mut f = Font::default();
+        for _ in 0..Font::LABELS.len() {
+            assert_eq!(Font::parse(f.key()), f);
+            f = f.next();
+        }
+        assert_eq!(f, Font::default());
+        assert_eq!(Font::parse("nonsense"), Font::SegoeVariable);
     }
 
     #[test]
