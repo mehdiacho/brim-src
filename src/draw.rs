@@ -33,8 +33,8 @@ const MARQUEE_SPEED: f32 = 28.0;
 const MEDIA_ART: f32 = 88.0;
 /// Its side once the page is split for the lyrics.
 const SPLIT_ART: f32 = 56.0;
-/// The lyrics button: a speech bubble.
-const LYRICS_GLYPH: &str = "\u{E8BD}";
+/// The lyrics button: a microphone, as in Spotify.
+const LYRICS_GLYPH: &str = "\u{E720}";
 pub const CX: f32 = WIN_W / 2.0;
 /// Expanded panel edges, and the content column between the page arrows.
 pub const EL: f32 = CX - SIZE_EXPANDED.0 / 2.0;
@@ -579,17 +579,19 @@ impl App {
     /// or the song's title in the gaps.
     fn draw_lyric_pill(&self) {
         let (w, h) = SIZE_LYRIC;
-        let left = CX - w / 2.0;
         self.draw_lyric_glow();
         let Some(m) = &self.media else { return };
         let fonts = &self.gfx.fonts;
         let line = self.lyrics.as_ref().and_then(|l| l.line_at(m.position_now() + 0.25).map(|i| l.lines[i].1.as_str()));
-        self.text_at("\u{266A}", &fonts.osd, rect(left + 12.0, 0.0, 16.0, h), WHITE, Align::Centre);
-        let r = rect(left + 34.0, 0.0, w - 34.0 - 18.0, h);
-        match line {
-            Some("") | None => self.text(&m.title, &fonts.body, r, GREY),
-            Some(line) => self.text(line, &fonts.osd, r, WHITE),
-        }
+        let (s, font, colour) = match line {
+            Some("") | None => (m.title.as_str(), &fonts.body, GREY),
+            Some(line) => (line, &fonts.osd, WHITE),
+        };
+        // The note and the line, centred together; a long line ends in an ellipsis.
+        let tw = self.width(s, font).min(w - 2.0 * 18.0 - 22.0);
+        let x = CX - (22.0 + tw) / 2.0;
+        self.text_at("\u{266A}", &fonts.osd, rect(x, 0.0, 16.0, h), WHITE, Align::Centre);
+        self.text(s, font, rect(x + 22.0, 0.0, tw + 1.0, h), colour);
     }
 
     fn draw_expanded(&mut self) {
@@ -813,13 +815,19 @@ impl App {
             self.hit(hit, rect(c.0 - 18.0, c.1 - 15.0, 36.0, 30.0));
         }
 
-        self.draw_sheet(f);
+        // The lyrics view's switch, a microphone after Next: in the accent with a dot while on.
+        let c = (mid + 2.0 * gap, cy);
+        if self.hot(Hit::LyricsView) {
+            self.circle(c.0, c.1, 14.0, rgba(255, 255, 255, 0.14));
+        }
+        let on = self.settings.lyrics_view;
+        self.text_at(LYRICS_GLYPH, &self.gfx.fonts.icon, rect(c.0 - 14.0, c.1 - 12.0, 28.0, 24.0), if on { self.accent } else { GREY }, Align::Centre);
+        if on {
+            self.circle(c.0, c.1 + 12.0, 1.5, self.accent);
+        }
+        self.hit(Hit::LyricsView, rect(c.0 - 16.0, c.1 - 15.0, 32.0, 30.0));
 
-        // The lyrics view's switch, in the panel's bottom-right corner, last so it's on top of
-        // the lyrics.
-        let fill = if self.settings.lyrics_view { with_alpha(self.accent, 0.5) } else { CHIP };
-        let corner = ER + 2.0 * self.spread() - 19.0;
-        self.round_button(Hit::LyricsView, corner, SIZE_EXPANDED.1 - 19.0, 11.0, LYRICS_GLYPH, fill);
+        self.draw_sheet(f);
     }
 
     fn draw_track_title(&mut self, title: &str, x: f32, y: f32, avail: f32) {

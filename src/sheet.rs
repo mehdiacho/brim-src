@@ -216,6 +216,7 @@ impl App {
             .into_iter()
             .filter_map(|(_, text)| {
                 let layout = unsafe { self.gfx.dwrite.CreateTextLayout(&utf16(text), fmt, COLUMN_W, 1000.0) }.ok()?;
+                unsafe { layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER).ok()? };
                 let mut m = DWRITE_TEXT_METRICS::default();
                 unsafe { layout.GetMetrics(&mut m).ok()? };
                 Some(Line { layout, h: m.height })
@@ -283,12 +284,14 @@ impl App {
             let s = SMALL + (1.0 - SMALL) * e;
             let mut alpha = (REST + (1.0 - REST) * e) * fade((y - mid).abs() / (mid - TOP));
             let top = y - line.h * s / 2.0;
+            // Lines are centred in the column, and shrink about its middle.
+            let left = x + COLUMN_W * (1.0 - s) / 2.0;
             // Out of the way of the chips while they're up.
             if top < CHIPS_BAND {
                 alpha *= 1.0 - 0.85 * self.nudge.shown();
             }
             unsafe {
-                dc.SetTransform(&Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: off + x, M32: top });
+                dc.SetTransform(&Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: off + left, M32: top });
                 self.brush.SetColor(&with_alpha(WHITE, base * a * alpha));
                 dc.DrawTextLayout(Vector2 { X: 0.0, Y: 0.0 }, &line.layout, &self.brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
             }

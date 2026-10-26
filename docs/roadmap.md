@@ -230,6 +230,9 @@ uses (section 4).
     charge (green while charging, red when low) with a solid white bolt inside it. A ring around
     the record fills as the song plays. The progress line along the notch edge is off by
     default now; "Progress along the edge" in the tray menu brings it back.
+  - The lyric in the notch pill is centred, with its ♪ just before it, and so are the lines in
+    the split view's column. The lyrics button is a microphone in the transport row, after
+    Next, in the accent with a dot under it while on.
   - Still to do: pick a font.
 
 ## 4. More than one thing at once
