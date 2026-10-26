@@ -298,9 +298,24 @@ lives in `edge.rs`.
   screen's width, so it keeps its place across resolution and scale changes.
 - Live test: `bench\live\move-test.ps1`.
 
-Still to do: the bottom and side edges, with the outline turned to face its edge (stage 2), and
-the floating island in a corner (stage 3). Both need the drawing and the hit-testing to follow the
-turned outline, not just the window to move.
+**Stage 2, the bottom and side edges, built on the same branch (2026-10-26, not merged yet).**
+- In move mode, dragging the notch near another edge moves it there once the pointer is 24 DIPs
+  nearer to that edge than to the current one. The edge is saved as `notch_edge`, and `notch_x`
+  becomes the fraction along that edge.
+- The notch turns to face its edge. On the sides the whole notch turns a quarter, panel included,
+  so its text reads sideways. On the bottom only the outline flips; what it shows stays upright,
+  with the tabs nearest the edge.
+- Two frames, both in `edge.rs`: the edge frame (the outline, the window region, the hover area,
+  the edge push) and the content frame (drawing and clicks). `Edge::matrix` and `content_matrix`
+  turn them into the window.
+- The top edge spans the whole screen as before. The other edges use the work area, so the notch
+  sits beside the taskbar rather than over it.
+- Bubbles (the Split style, and toasts beside the notch) only go with the top edge. Elsewhere
+  toasts show in the notch and Split falls back to Under.
+- `move-test.ps1` now also drags it to the left, right and bottom, opens it on each, restarts on
+  the bottom, and drags it back to the top.
+
+Still to do: the floating island in a corner (stage 3).
 
 ## 6. More ways to keep out of the way
 

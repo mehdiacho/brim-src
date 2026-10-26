@@ -4,11 +4,9 @@
 
 use std::time::Instant;
 
-use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
 
 use crate::app::{App, Hit, PAGES, Page};
 use crate::chime::{self, Chime};
@@ -741,14 +739,9 @@ impl App {
         PAGES.get(self.page) == Some(&Page::Todo)
     }
 
-    /// Pointer x in window DIPs.
+    /// Pointer x in the content frame, DIPs.
     fn pointer_x(&self) -> Option<f32> {
-        let (mut pt, mut wr) = (POINT::default(), RECT::default());
-        unsafe {
-            GetCursorPos(&mut pt).ok()?;
-            GetWindowRect(self.hwnd, &mut wr).ok()?;
-        }
-        Some((pt.x - wr.left) as f32 / self.gfx.scale)
+        self.cursor().map(|c| c.0)
     }
 
     /// The caret position in the title nearest window x `x`, as last drawn.

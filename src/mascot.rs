@@ -5,12 +5,10 @@
 
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
-use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
 use windows::core::Result;
 use windows_numerics::Vector2;
 
@@ -123,18 +121,12 @@ impl App {
     pub fn aim_mascot(&mut self) {
         let cy = SIZE.1 / 2.0;
         let (mut dx, mut dy) = (0.0, 0.0);
-        let mut pt = POINT::default();
-        let mut wr = RECT::default();
-        unsafe {
-            if GetCursorPos(&mut pt).is_ok() && GetWindowRect(self.hwnd, &mut wr).is_ok() {
-                let s = self.gfx.scale;
-                let px = (pt.x - wr.left) as f32 / s - CX;
-                let py = (pt.y - wr.top) as f32 / s - cy;
-                let len = (px * px + py * py).sqrt().max(1.0);
-                let pull = (len / 240.0).min(1.0);
-                dx = px / len * LOOK_X * pull;
-                dy = py / len * LOOK_Y * pull;
-            }
+        if let Some((x, y, _)) = self.cursor() {
+            let (px, py) = (x - CX, y - cy);
+            let len = (px * px + py * py).sqrt().max(1.0);
+            let pull = (len / 240.0).min(1.0);
+            dx = px / len * LOOK_X * pull;
+            dy = py / len * LOOK_Y * pull;
         }
         let t = self.start.elapsed().as_secs_f32();
         self.mascot.aim((dx, dy), t);

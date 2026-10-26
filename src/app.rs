@@ -370,15 +370,9 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|a| a.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
 }
 
-/// Window rectangle in pixels: fixed DIP size, at the top of the primary monitor with the notch
-/// `notch_x` of the screen's width from its middle, reaching `extra` DIPs further right (room for
-/// the Split bubble).
-fn placement(extra: f32, notch_x: f32) -> (i32, i32, i32, i32, f32) {
-    let (mon, scale) = crate::edge::primary_monitor();
-    let w = (WIN_W * scale).round() as i32;
-    let h = (WIN_H * scale).round() as i32;
-    let x = crate::edge::centre(&mon, scale, extra, notch_x) - (crate::draw::CX * scale).round() as i32;
-    (x, mon.top, w + (extra * scale).round() as i32, h, scale)
+/// Window rectangle in pixels and the scale, where the settings put the notch.
+fn placement(s: &Settings) -> (i32, i32, i32, i32, f32) {
+    crate::edge::placement(s.notch_edge, s.notch_x, s.extra_width())
 }
 
 pub fn run() -> Result<()> {
@@ -427,7 +421,7 @@ impl App {
 
             let mut settings = Settings::load();
             crate::draw::set_widen(settings.bar_width);
-            let (x, y, pw, ph, scale) = placement(settings.extra_width(), settings.notch_x);
+            let (x, y, pw, ph, scale) = placement(&settings);
             let hwnd = CreateWindowExW(
                 // Layered so that WS_EX_TRANSPARENT can make the resting notch click-through.
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_LAYERED,
@@ -779,8 +773,8 @@ impl App {
         self.region = self.shape_region(self.hwnd, &o, self.gfx.scale, bubble);
     }
 
-    fn place(&mut self) {
-        let (x, y, w, h, scale) = placement(self.settings.extra_width(), self.settings.notch_x);
+    pub fn place(&mut self) {
+        let (x, y, w, h, scale) = placement(&self.settings);
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
         }
@@ -794,7 +788,16 @@ impl App {
     }
 
     /// Pointer position in window DIPs, and whether it's over the pill or the bubble.
+    /// In the content frame (see `edge.rs`).
     pub fn cursor(&self) -> Option<(f32, f32, bool)> {
+        let (wx, wy) = self.cursor_window()?;
+        let (ex, ey) = self.edge().to_frame(wx, wy);
+        let (x, y) = self.to_content(wx, wy);
+        Some((x, y, self.body_outline().contains(ex, ey) || self.on_bubble(x, y)))
+    }
+
+    /// Pointer position in window DIPs.
+    pub fn cursor_window(&self) -> Option<(f32, f32)> {
         let mut pt = POINT::default();
         let mut wr = RECT::default();
         unsafe {
@@ -802,8 +805,7 @@ impl App {
             GetWindowRect(self.hwnd, &mut wr).ok()?;
         }
         let s = self.gfx.scale;
-        let (x, y) = ((pt.x - wr.left) as f32 / s, (pt.y - wr.top) as f32 / s);
-        Some((x, y, self.body_outline().contains(x, y) || self.on_bubble(x, y)))
+        Some(((pt.x - wr.left) as f32 / s, (pt.y - wr.top) as f32 / s))
     }
 
     fn show_osd(&mut self, kind: Osd, icon: &'static str, text: impl Into<String>, detail: impl Into<String>) {
@@ -1455,7 +1457,9 @@ impl App {
     }
 
     /// `left`: the left button is down (MK_LBUTTON).
-    fn mouse_move(&mut self, x: f32, y: f32, left: bool) {
+    /// The pointer moved to (wx, wy), window DIPs.
+    fn mouse_move(&mut self, wx: f32, wy: f32, left: bool) {
+        let (x, y) = self.to_content(wx, wy);
         if !left && (self.seek.is_some() || self.press.is_some()) {
             // The button came up somewhere this window never heard about (capture taken away, a
             // secure desktop): drop the gesture rather than seek or drag with no button held.
@@ -1475,7 +1479,7 @@ impl App {
             }
             let _ = KillTimer(Some(self.hwnd), T_COLLAPSE);
         }
-        if left && self.move_drag(x, y) {
+        if left && self.move_drag(wx, wy) {
             return;
         }
         // On the bubble the notch stays as it is, and with open on click only a click opens it.
@@ -1524,12 +1528,13 @@ impl App {
         if width <= 0.0 { 0.0 } else { ((x - left) / width).clamp(0.0, 1.0) }
     }
 
-    fn button_down(&mut self, x: f32, y: f32) {
+    fn button_down(&mut self, wx: f32, wy: f32) {
+        let (x, y) = self.to_content(wx, wy);
         // A seek whose button-up was lost must not swallow this click.
         self.seek = None;
         if self.mover.on {
             self.press = None;
-            self.move_press(x, y, true);
+            self.move_press(wx, wy, true);
             return;
         }
         if !self.hover && self.reach.armed() {
@@ -1538,7 +1543,7 @@ impl App {
         }
         let hit = self.hit_at(x, y);
         // A triple click on an empty spot of the open panel, held, starts move mode.
-        if self.move_press(x, y, hit.is_none() && self.hover) {
+        if self.move_press(wx, wy, hit.is_none() && self.hover) {
             self.press = None;
             return;
         }
@@ -1567,7 +1572,8 @@ impl App {
         self.dirty = true;
     }
 
-    fn button_up(&mut self, x: f32, y: f32) {
+    fn button_up(&mut self, wx: f32, wy: f32) {
+        let (x, y) = self.to_content(wx, wy);
         let had_capture = self.capturing();
         if had_capture {
             unsafe {
@@ -1674,7 +1680,8 @@ impl App {
         }
     }
 
-    fn wheel(&mut self, delta: i32, x: f32, y: f32) {
+    fn wheel(&mut self, delta: i32, wx: f32, wy: f32) {
+        let (x, y) = self.to_content(wx, wy);
         if !self.hover || self.osd.is_some() {
             return;
         }

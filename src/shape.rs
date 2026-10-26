@@ -572,16 +572,24 @@ impl App {
             return key;
         }
         let [l, t, r, b, dx, dy, e] = body;
+        // Laid out along the top edge, then turned onto the notch's edge.
+        let edge = self.edge();
+        let at = |rc| edge.rect_px(rc, s);
+        let (dx, dy) = if edge.side() { (dy, dx) } else { (dx, dy) };
         unsafe {
+            let (l, t, r, b) = at((l, t, r, b));
             let hrgn = CreateRoundRectRgn(l, t, r, b, dx.max(1), dy.max(1));
+            let [l, _, r, ..] = body;
             if e > 0 {
                 // Each ear: the square beside the body at the top minus the circle that carves
                 // it. On the half-sun the body has already curved in where the ear meets it.
                 let inner = ((o.left_at(o.attach()) - o.x) * s).round() as i32;
                 for sx in [l + inner - e, r - 1 - inner] {
                     let cx = if sx < l + inner { sx } else { sx + e };
-                    let sq = CreateRectRgn(sx, 0, sx + e, e);
-                    let circle = CreateEllipticRgn(cx - e, 0, cx + e, 2 * e);
+                    let (ql, qt, qr, qb) = at((sx, 0, sx + e, e));
+                    let sq = CreateRectRgn(ql, qt, qr, qb);
+                    let (cl, ct, cr, cb) = at((cx - e, 0, cx + e, 2 * e));
+                    let circle = CreateEllipticRgn(cl, ct, cr, cb);
                     CombineRgn(Some(sq), Some(sq), Some(circle), RGN_DIFF);
                     CombineRgn(Some(hrgn), Some(hrgn), Some(sq), RGN_OR);
                     let _ = DeleteObject(sq.into());

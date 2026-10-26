@@ -299,7 +299,7 @@ impl App {
                 alpha *= 1.0 - 0.85 * self.nudge.shown();
             }
             unsafe {
-                dc.SetTransform(&Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: off + left, M32: top });
+                dc.SetTransform(&(Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: off + left, M32: top } * self.canvas.base.get()));
                 self.brush.SetColor(&with_alpha(WHITE, base * a * alpha));
                 dc.DrawTextLayout(Vector2 { X: 0.0, Y: 0.0 }, &line.layout, &self.brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
             }
@@ -308,7 +308,7 @@ impl App {
             self.hit(Hit::Lyrics(NudgeHit::Seek(i as u16)), r);
         }
         unsafe {
-            dc.SetTransform(&Matrix3x2::translation(off, 0.0));
+            dc.SetTransform(&(Matrix3x2::translation(off, 0.0) * self.canvas.base.get()));
             dc.PopAxisAlignedClip();
         }
         // Chips over the top lines, which have faded out there anyway.

@@ -92,7 +92,7 @@ impl App {
         }
         match self.settings.together {
             Together::Stacked => Place::Under,
-            Together::Split if self.bubble_taken() => Place::Under,
+            Together::Split if self.bubble_taken() || self.edge() != crate::edge::Edge::Top => Place::Under,
             Together::Split => Place::Bubble,
             Together::Rotate if self.timer_turn() => Place::Pill,
             Together::Rotate => Place::Gone,
