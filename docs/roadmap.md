@@ -269,16 +269,39 @@ Pick the style in settings:
 
 ## 6. More ways to keep out of the way
 
-The resting notch is already click-through (see "Done since 0.2.0"). Ideas if that isn't enough:
-- **Open on click instead of hover**, as a setting. NotchNook offers both.
-- **Step aside for window buttons:** when the close, maximise or minimise button of the window
-  under the notch is right there, the notch shrinks to a thin line. Brim can ask that window what
-  is at that point (`WM_NCHITTEST`), the same way Windows 11 finds the maximise button for snap
-  layouts.
-- **Hold a key to see through:** while you hold, say, Ctrl, even the open panel turns
-  see-through and click-through.
-- **Keep the hover area tight** to the visible notch, never wider. Notchy shipped exactly this
-  fix after users said icons beside the notch were unclickable.
+Built on branch `feat/keep-out-of-way` (2026-10-26, not merged yet). All of it lives in
+`reach.rs`.
+- **Open on click** (tray → "Open on": Hover / Click, `open_on` in settings.txt). With Click, the
+  notch lights up with a faint white rim where it would have opened, and takes clicks there; only
+  a click opens it. Where there's something to click beneath, it stays click-through and
+  see-through as with Hover. It closes as before. NotchNook offers both.
+- **Step aside for window buttons** (always on). Brim asks the window under the notch what is
+  there (`WM_NCHITTEST`, the way Windows 11 finds the maximise button for snap layouts). If it's
+  a close, maximise, minimise or help button (`HTCLOSE`, `HTMAXBUTTON`, `HTMINBUTTON`, `HTHELP`),
+  the resting notch springs down to a 3 DIP line and its contents fade. The window region shrinks
+  with it, so the whole button is visible and clickable. This starts 14 DIPs below the notch,
+  asking about the point straight above the pointer, so it has stepped aside by the time the
+  pointer reaches the button. An edge push there doesn't open the notch, since the button may be
+  at the very top. It springs back once the pointer is off the button or away. Apps that draw
+  their own buttons and answer `HTCLIENT` for them aren't caught; they get the usual
+  click-through.
+- **Hold Ctrl to see through** (tray → "Hold Ctrl to see through", `peek`, on by default). Hold
+  Ctrl by itself for 150 ms with the pointer on the notch, and anything it shows, the open panel
+  included, turns see-through and lets clicks through until Ctrl is let go. A click while you
+  hold goes through too. Only Ctrl on its own counts: the keyboard hook clears it as soon as
+  another key is pressed, so Ctrl+C or Ctrl+scrolling never flickers it. It's a switch rather
+  than a choice of key, because Alt on its own opens menu bars and Shift is used for
+  shift-clicking, so Ctrl is the only key that is safe, and the switch is there for anyone who
+  holds Ctrl for something of their own over the notch.
+- **The hover area is tight to the visible notch.** It is the outline itself
+  (`Outline::contains`, ears excluded), and the window region is the same outline, so nothing
+  beside the notch is ever covered. `bench\liveside-test.ps1` checks that 3 px beside each side
+  neither opens it nor belongs to Brim. The 14 DIP zone below only asks questions; it never takes
+  input. One change: after a click goes through, the pointer now has to leave that zone, not just
+  the notch, before hovering can open it again.
+- Tested live with `bench\liveside-test.ps1`, which uses a fake title bar of its own
+  (`caption-under.ps1`): 14 checks, all passing. Hold Ctrl wasn't driven live, because pressing
+  Ctrl means sending keyboard input to whatever window is in front.
 
 ## 7. Add-ons
 

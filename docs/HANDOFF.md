@@ -102,6 +102,7 @@ without the lock. A test that crashes lets go of it by itself. New live scripts 
 | `latency-test.ps1` | ms from toast sent to Brim seeing it (Brim must already run with `BRIM_LOG`) |
 | `dnd-watch.ps1`, `dnd_dump.ps1`, `quiet-check.ps1` | Do Not Disturb state (read-only) |
 | `reach-test.ps1`, `reachtest.ps1`, `see-test.ps1`, `button-under.ps1` | click-through resting notch, edge push, see-through |
+| `aside-test.ps1 [-Exe path]` (opens `caption-under.ps1`, a fake title bar with an `HTCLOSE` square) | step aside for window buttons, the hover area beside the notch, open on click; shots in `bench\live\aside\` |
 | `tabs-test.ps1 [-Exe path] [-Baseline [-Pages n,...]]` | the page tabs: hover, one click to Notifications and Shelf, wheel paging, back to Media; `-Baseline` just shoots each page |
 | `width-test.ps1 [-Exe path] [-Widths n,...] [-Pages n,...]` | the width setting: for each width, the resting bar, each page, and Water's settings; shots in `bench\live\width\` |
 
@@ -162,7 +163,7 @@ OSD) fade between each other with alpha springs. The window's shape and its clic
 | `draw.rs` | scene drawing: live pill, open panel and its pages, OSDs, toasts; `Canvas` with hit regions |
 | `shape.rs` | the notch outline (pill / half-sun, flared ears, corners) and the window region |
 | `bubble.rs` | the bubble that splits off for new notifications (Bell / Split / Below), and the droplet `bridge()` |
-| `reach.rs` | click-through resting notch (`WM_NCHITTEST` probe), see-through, edge push, hide hotkey |
+| `reach.rs` | click-through resting notch (`WM_NCHITTEST` probe), see-through, edge push, open on click, step aside for window buttons, hold Ctrl to see through, hide hotkey |
 | `notifications.rs` | listener thread (change event when packaged, 3 s poll otherwise), toast XML from `wpndatabase.db`, activation, replies, DND hold |
 | `banners.rs` | turns Windows' own banners off per app while Brim shows them, and restores them |
 | `history.rs` | the Notifications page |
@@ -182,7 +183,7 @@ git worktree off `478261b` (Version 0.3.0):
 | Branch | Worktree | What |
 |---|---|---|
 | ~~`feat/lyrics`~~ | merged 2026-10-26, worktree removed | §3: closest-duration LRCLIB match, per-song timing nudge |
-| `feat/out-of-way` | `X:\Projects\brim-wt\out-of-way` | §6: open on click, step aside for window buttons, hold Ctrl to see through, tight hover area |
+| `feat/out-of-way` | `X:\Projects\brim-wt\out-of-way` | §6, never started (no commits). Superseded by `feat/keep-out-of-way` (worktree `X:\Projects\brim\.claude\worktrees\elastic-borg-f30b5b`, 2026-10-26): open on click, step aside, hold Ctrl, tight hover area, tested live |
 | `feat/notif-extras` | `X:\Projects\brim-wt\notif-extras` | §2 leftovers: remove from Windows' centre when acted on; priority apps under DND |
 | `feat/multi-activity` | `X:\Projects\brim-wt\multi-activity` | §4: music + timer as Split / Stacked / Rotate |
 | `feat/idle-render` | `X:\Projects\brim-wt\idle-render` | stop rendering every vsync (`CONTINUOUS`), event-driven frames |

@@ -2,11 +2,12 @@
 //!
 //! * A `WH_KEYBOARD_LL` hook on its own thread (with its own message loop, so the main thread's
 //!   rendering can never stall system input). It only observes: every event is passed on with
-//!   `CallNextHookEx`. Volume keys, Caps Lock and layout-switch chords are posted to the window.
+//!   `CallNextHookEx`. Volume keys, Caps Lock and layout-switch chords are posted to the window,
+//!   and it notes whether Ctrl is being held by itself (for seeing through the notch).
 //! * Out-of-context WinEvent hooks for foreground changes and move/size ends, which trigger the
 //!   fullscreen check. These are delivered on the main thread through its message loop.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -19,6 +20,13 @@ use crate::util::{log, post};
 
 /// The non-repeating key currently held, so auto-repeat doesn't re-fire chords.
 static HELD: AtomicU32 = AtomicU32::new(0);
+/// Ctrl is down and nothing else has been pressed since: not a shortcut like Ctrl+C.
+static CTRL_ALONE: AtomicBool = AtomicBool::new(false);
+
+/// Whether Ctrl is being held by itself.
+pub fn ctrl_alone() -> bool {
+    CTRL_ALONE.load(Ordering::Relaxed)
+}
 
 pub fn spawn_keyboard() {
     let _ = std::thread::Builder::new().name("kbd-hook".into()).spawn(|| unsafe {
@@ -52,6 +60,18 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         let msg = wparam.0 as u32;
         let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
         let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
+        let ctrl = [VK_CONTROL, VK_LCONTROL, VK_RCONTROL];
+
+        if is(vk, &ctrl) {
+            // Only the first press counts, not its auto-repeat, and only with no other modifier.
+            if is_down && HELD.load(Ordering::Relaxed) != vk {
+                CTRL_ALONE.store(!down(VK_SHIFT) && !down(VK_MENU) && !down(VK_LWIN) && !down(VK_RWIN), Ordering::Relaxed);
+            } else if is_up {
+                CTRL_ALONE.store(false, Ordering::Relaxed);
+            }
+        } else if is_down {
+            CTRL_ALONE.store(false, Ordering::Relaxed);
+        }
 
         if is_down && (VK_VOLUME_MUTE.0 as u32..=VK_VOLUME_UP.0 as u32).contains(&vk) {
             post(WM_VOLUME_KEY);
@@ -63,7 +83,6 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         } else if is_down && HELD.swap(vk, Ordering::Relaxed) != vk {
             let shift = [VK_SHIFT, VK_LSHIFT, VK_RSHIFT];
             let alt = [VK_MENU, VK_LMENU, VK_RMENU];
-            let ctrl = [VK_CONTROL, VK_LCONTROL, VK_RCONTROL];
             let chord = (vk == VK_SPACE.0 as u32 && (down(VK_LWIN) || down(VK_RWIN)))
                 || (is(vk, &shift) && (down(VK_MENU) || down(VK_CONTROL)))
                 || ((is(vk, &alt) || is(vk, &ctrl)) && down(VK_SHIFT));

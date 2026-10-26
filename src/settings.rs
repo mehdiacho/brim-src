@@ -42,11 +42,15 @@ pub struct Settings {
     /// this much, and the bar spreads its parts apart by it (it never gets narrower than what it
     /// holds). Kept between `BAR_WIDTH_MIN` and `BAR_WIDTH_MAX`.
     pub bar_width: i32,
+    /// What opens the resting notch: the pointer arriving on it, or only a click.
+    pub open_on: OpenOn,
+    /// Holding Ctrl by itself turns even the open panel see-through and click-through.
+    pub peek: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round, banners: false, toast_style: ToastStyle::Notch, lyrics_view: false, bar_battery: true, bar_percent: false, bar_time: true, bar_date: false, bar_record: true, bar_rim: false, bar_width: 0 }
+        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round, banners: false, toast_style: ToastStyle::Notch, lyrics_view: false, bar_battery: true, bar_percent: false, bar_time: true, bar_date: false, bar_record: true, bar_rim: false, bar_width: 0, open_on: OpenOn::Hover, peek: true }
     }
 }
 
@@ -85,6 +89,8 @@ impl Settings {
                 "bar_record" => s.bar_record = on,
                 "bar_rim" => s.bar_rim = on,
                 "bar_width" => s.bar_width = tidy_width(v.parse().unwrap_or(0)),
+                "open_on" => s.open_on = OpenOn::parse(v),
+                "peek" => s.peek = on,
                 _ => {}
             }
         }
@@ -93,7 +99,7 @@ impl Settings {
 
     pub fn save(&self) {
         let text = format!(
-            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\ntoast_style={}\nlyrics_view={}\nbar_battery={}\nbar_percent={}\nbar_time={}\nbar_date={}\nbar_record={}\nbar_rim={}\nbar_width={}\n",
+            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\ntoast_style={}\nlyrics_view={}\nbar_battery={}\nbar_percent={}\nbar_time={}\nbar_date={}\nbar_record={}\nbar_rim={}\nbar_width={}\nopen_on={}\npeek={}\n",
             self.minimal as u8,
             self.mascot as u8,
             self.auto_download as u8,
@@ -113,7 +119,9 @@ impl Settings {
             self.bar_date as u8,
             self.bar_record as u8,
             self.bar_rim as u8,
-            self.bar_width
+            self.bar_width,
+            self.open_on.key(),
+            self.peek as u8
         );
         save_text("settings.txt", &text);
     }
@@ -138,6 +146,41 @@ impl Settings {
     pub fn next_bar_clock(&mut self) {
         let i = (self.bar_clock_index() + 1) % BAR_CLOCK_LABELS.len();
         (self.bar_time, self.bar_date) = (i > 0, i == 2);
+    }
+}
+
+/// What opens the resting notch.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OpenOn {
+    /// The pointer arriving on it (when there's nothing to click beneath), or a push on the top edge.
+    Hover,
+    /// Only a click on it; the pointer arriving lights it up a little.
+    Click,
+}
+
+impl OpenOn {
+    pub fn parse(s: &str) -> Self {
+        if s == "click" { OpenOn::Click } else { OpenOn::Hover }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            OpenOn::Hover => "hover",
+            OpenOn::Click => "click",
+        }
+    }
+
+    pub const LABELS: &'static [&'static str] = &["Hover", "Click"];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            OpenOn::Hover => OpenOn::Click,
+            OpenOn::Click => OpenOn::Hover,
+        }
     }
 }
 
@@ -174,6 +217,18 @@ mod tests {
             (s.bar_time, s.bar_date)
         }).collect();
         assert_eq!(clock, [(true, true), (false, false), (true, false)]);
+    }
+
+    #[test]
+    fn open_on_round_trips() {
+        for o in [OpenOn::Hover, OpenOn::Click] {
+            assert_eq!(OpenOn::parse(o.key()), o);
+            assert_eq!(o.next().next(), o);
+        }
+        assert_eq!(OpenOn::LABELS[OpenOn::Click.index()], "Click");
+        // Anything unknown, including no line at all, keeps the old behaviour.
+        assert_eq!(OpenOn::parse(""), OpenOn::Hover);
+        assert!(Settings::default().peek);
     }
 
     #[test]
