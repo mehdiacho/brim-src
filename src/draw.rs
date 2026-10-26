@@ -434,8 +434,10 @@ impl App {
             // The resting layer gives way to the sum of the others, so it can't peek through
             // while one fades out and the next fades in.
             let rest = 1.0 - (self.a_live.x + self.a_exp.x + self.a_osd.x).clamp(0.0, 1.0);
-            if rest > 0.01 {
-                self.layer(rest, false);
+            // Stepped aside for a window button, the notch is only a line: what it shows fades.
+            let calm = 1.0 - self.reach.aside();
+            if rest * calm > 0.01 {
+                self.layer(rest * calm, false);
                 self.draw_idle_glow(self.mascot.glow.x);
                 if self.mascot_shown() {
                     self.draw_mascot();
@@ -446,7 +448,7 @@ impl App {
             if self.a_live.x > 0.01 {
                 // On the way out it clears quickly, so its text isn't left over the growing panel.
                 let fading = if self.a_live.target > 0.0 { self.a_live.x } else { self.a_live.x.powi(3) };
-                self.layer(fading, self.a_live.target > 0.0);
+                self.layer(fading * calm, self.a_live.target > 0.0);
                 self.draw_live();
             }
             if self.a_exp.x > 0.01 {
@@ -461,7 +463,8 @@ impl App {
                 self.draw_shared_art();
             }
             self.end_body();
-            self.draw_edge_cue(&o, see);
+            self.draw_lit_rim(&o, self.reach.lit.x.clamp(0.0, 1.0));
+            self.draw_edge_cue(&o, self.reach.cue.x.clamp(0.0, 1.0));
         }
         self.draw_bubble();
         self.gfx.end_frame(self.present_interval())

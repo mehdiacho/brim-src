@@ -15,7 +15,7 @@ use crate::app::WM_TRAY;
 use crate::bubble::ToastStyle;
 use crate::together::Together;
 use crate::gfx::Font;
-use crate::settings::{BAR_BATTERY_LABELS, BAR_CLOCK_LABELS, BAR_WIDTH_MAX, BAR_WIDTH_MIN, BAR_WIDTH_STEP, Settings};
+use crate::settings::{BAR_BATTERY_LABELS, BAR_CLOCK_LABELS, BAR_WIDTH_MAX, BAR_WIDTH_MIN, BAR_WIDTH_STEP, OpenOn, Settings};
 
 use crate::shape::{Roundness, Shape};
 use crate::update::Status;
@@ -46,6 +46,8 @@ pub const ID_BAR_RIM: u32 = 21;
 pub const ID_BAR_WIDTH: u32 = 22;
 pub const ID_TOGETHER: u32 = 23;
 pub const ID_FONT: u32 = 24;
+pub const ID_OPEN_ON: u32 = 25;
+pub const ID_PEEK: u32 = 26;
 
 /// Sent as the tray callback's lParam when a balloon is clicked.
 pub const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
@@ -119,6 +121,8 @@ pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, autostart: bool, upda
         toggle(ID_AUTOSTART, "\u{E7E8}", "Start with Windows", autostart),
         toggle(ID_MASCOT, "\u{E76E}", "Mascot", settings.mascot),
         toggle(ID_MINIMAL, "\u{E73F}", "Minimal notch", settings.minimal),
+        Item::Choice { id: ID_OPEN_ON, icon: "\u{E7C9}", label: "Open on".into(), options: OpenOn::LABELS, index: settings.open_on.index() },
+        toggle(ID_PEEK, "\u{E890}", "Hold Ctrl to see through", settings.peek),
         toggle(ID_BANNERS, "\u{EA8F}", "Hide Windows banners", settings.banners),
         Item::Choice { id: ID_TOAST_STYLE, icon: "\u{E8BD}", label: "New notifications".into(), options: ToastStyle::LABELS, index: settings.toast_style.index() },
         Item::Separator,

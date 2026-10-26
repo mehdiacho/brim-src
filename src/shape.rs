@@ -284,9 +284,20 @@ impl App {
 
     /// This frame's outline, from the size springs.
     pub fn body_outline(&self) -> Outline {
+        self.outline_aside(self.reach.aside())
+    }
+
+    /// Where the notch is, ignoring how far it has stepped aside for a window button.
+    pub fn footprint(&self) -> Outline {
+        self.outline_aside(0.0)
+    }
+
+    /// The outline with its height `aside` of the way down to a thin line along the top.
+    fn outline_aside(&self, aside: f32) -> Outline {
         let s = self.intro.x.max(0.0);
         let w = (self.w.x * s).max(0.0);
         let h = (self.h.x * s).max(0.0);
+        let h = h - (h - ASIDE_H).max(0.0) * aside;
         let r = self.settings.roundness.radius(w, h);
         let (rx, ry) = match self.shape() {
             Shape::Pill => (r, r),
@@ -372,6 +383,18 @@ impl App {
             dc.FillRectangle(&rect(left, EDGE_BAND, width, 1.5), &self.brush);
         }
         self.end_body();
+    }
+
+    /// A faint light rim: the resting notch saying a click here opens it.
+    pub fn draw_lit_rim(&self, o: &Outline, k: f32) {
+        if k < 0.01 {
+            return;
+        }
+        let Ok(path) = o.inset(0.75).path(&self.gfx.dc, false) else { return };
+        unsafe {
+            self.brush.SetColor(&with_alpha(WHITE, 0.3 * k));
+            self.gfx.dc.DrawGeometry(&path, &self.brush, 1.5, None);
+        }
     }
 
     pub fn end_body(&self) {
@@ -575,6 +598,8 @@ impl App {
 /// While clicks pass through: how much of the body is left showing, the solid band along the top
 /// edge, and the colour of the line under it.
 pub const SEE_THROUGH: f32 = 0.4;
+/// How tall the notch is while it steps aside for a window button.
+pub const ASIDE_H: f32 = 3.0;
 const EDGE_BAND: f32 = 3.0;
 const EDGE_COLOR: D2D1_COLOR_F = rgba(110, 180, 255, 1.0);
 

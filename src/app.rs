@@ -573,8 +573,9 @@ impl App {
         }
     }
 
-    fn springs(&mut self) -> [&mut Spring; 22] {
+    fn springs(&mut self) -> [&mut Spring; 25] {
         let [bl, bt, bw, bh, ba] = self.bubble.springs();
+        let [lit, aside, cue] = self.reach.springs();
         let [o0, o1, o2, o3, o4, o5] = &mut self.tab_open;
         [
             &mut self.round,
@@ -599,6 +600,9 @@ impl App {
             bw,
             bh,
             ba,
+            lit,
+            aside,
+            cue,
         ]
     }
 
@@ -1375,7 +1379,7 @@ impl App {
         }
     }
 
-    /// The pointer has rested on the click-through notch long enough: open it.
+    /// The pointer has come to the resting notch (or clicked it, with open on click): open it.
     pub fn open_from_rest(&mut self) {
         unsafe {
             let mut tme = TRACKMOUSEEVENT {
@@ -1476,8 +1480,8 @@ impl App {
             }
             let _ = KillTimer(Some(self.hwnd), T_COLLAPSE);
         }
-        // On the bubble the notch stays as it is.
-        let hover = !self.on_bubble(x, y);
+        // On the bubble the notch stays as it is, and with open on click only a click opens it.
+        let hover = !self.on_bubble(x, y) && (self.hover || self.settings.open_on == crate::settings::OpenOn::Hover);
         if hover != self.hover {
             self.hover = hover;
             self.retarget();
@@ -1524,6 +1528,10 @@ impl App {
     fn button_down(&mut self, x: f32, y: f32) {
         // A seek whose button-up was lost must not swallow this click.
         self.seek = None;
+        if !self.hover && self.reach.armed() {
+            self.press = None;
+            return self.open_from_rest();
+        }
         let Some(h) = self.hit_at(x, y) else {
             self.press = None;
             return;
@@ -1872,6 +1880,14 @@ impl App {
                 }
                 s.save();
                 self.retarget();
+            }
+            tray::ID_OPEN_ON => {
+                self.settings.open_on = self.settings.open_on.next();
+                self.settings.save();
+            }
+            tray::ID_PEEK => {
+                self.settings.peek = !self.settings.peek;
+                self.settings.save();
             }
             tray::ID_MINIMAL => {
                 self.settings.minimal = !self.settings.minimal;

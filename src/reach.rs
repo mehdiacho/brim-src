@@ -1,4 +1,4 @@
-//! Letting clicks reach what's under the notch, and the shortcut that hides Brim.
+//! Keeping the notch out of the way of what's under it, and the shortcut that hides Brim.
 //!
 //! The resting notch (idle or live) is click-through: a click on it lands on the window beneath,
 //! such as the close button of a window snapped to the left half. Instead of a hover delay, it
@@ -8,9 +8,18 @@
 //! - **Something clickable** (a button, a window's content): it stays click-through, so a slow
 //!   approach to that button never pops the notch open. Pushing the pointer against the top edge
 //!   of the screen opens it at once, the same as pushing into a hot corner.
+//! - **A window's close, maximise, minimise or help button**: the notch steps aside, shrinking to
+//!   a thin line along the top so the button can be seen and clicked. It springs back once the
+//!   pointer is off the button or away from the notch. This starts a little below the notch, so
+//!   it has already stepped aside by the time the pointer reaches the button.
+//!
+//! With "Open on: Click" the cases are the same, but where the notch would open it lights up and
+//! takes clicks instead, and only a click opens it.
 //!
 //! While the pointer rests on the notch and clicks pass through, the notch turns see-through, so
 //! what's beneath shows, and its top edge stays solid with a coloured line: the place to push to.
+//! Holding Ctrl by itself does the same to the notch in any state, the open panel included: it
+//! turns see-through and lets clicks through until Ctrl is let go.
 //!
 //! A click that goes through counts as meant for the window beneath, so nothing but an edge push
 //! opens the notch until the pointer leaves. A drag that arrives with the button already held
@@ -18,11 +27,14 @@
 
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::app::{App, Osd};
+use crate::settings::OpenOn;
+use crate::shape::Outline;
+use crate::spring::{Spring, preset};
 use crate::util::log;
 
 pub const HOTKEY_ID: i32 = 1;
@@ -31,8 +43,12 @@ const PROBE_EVERY: Duration = Duration::from_millis(50);
 const PROBE_MOVE: f32 = 3.0;
 /// How long a window gets to say what's under the pointer before it counts as something there.
 const PROBE_TIMEOUT_MS: u32 = 40;
+/// How far below the notch the pointer starts asking about window buttons under it, DIPs.
+const NEAR: f32 = 14.0;
+/// How long Ctrl has to be held by itself before the notch turns see-through, so a quick tap or
+/// the start of a shortcut doesn't flicker it.
+const PEEK_AFTER: Duration = Duration::from_millis(150);
 
-#[derive(Default)]
 pub struct Reach {
     /// Clicks currently pass through the window.
     through: bool,
@@ -42,9 +58,76 @@ pub struct Reach {
     /// The pointer came in with the button held (a drag).
     drag_in: bool,
     was_over: bool,
-    /// Last look at what's under the pointer: when, where (DIPs), and whether it was clear.
-    probe: Option<(Instant, f32, f32, bool)>,
+    /// Open on click: the pointer is on the resting notch where a click opens it, so the window
+    /// takes clicks.
+    armed: bool,
+    /// Last look at what's under the notch: when, where (DIPs), and what was there.
+    probe: Option<(Instant, f32, f32, Beneath)>,
+    /// When Ctrl went down by itself, and whether the notch was seen through last frame.
+    ctrl: Option<Instant>,
+    peeking: bool,
+    /// 1 while the resting notch is lit up for a click, 1 while it has stepped aside for a window
+    /// button, and 1 while its top edge shows the place to push to.
+    pub lit: Spring,
+    aside: Spring,
+    pub cue: Spring,
     stats: ProbeStats,
+}
+
+impl Default for Reach {
+    fn default() -> Self {
+        Self {
+            through: false,
+            blocked: false,
+            drag_in: false,
+            was_over: false,
+            armed: false,
+            probe: None,
+            ctrl: None,
+            peeking: false,
+            lit: Spring::new(0.0, preset::FAST),
+            aside: Spring::new(0.0, preset::FAST),
+            cue: Spring::new(0.0, preset::FAST),
+            stats: ProbeStats::default(),
+        }
+    }
+}
+
+/// What a window says is under a point.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Beneath {
+    /// Nothing to click: the desktop, an empty title bar, a point the window says is empty.
+    Clear,
+    /// A window's close, maximise, minimise or help button.
+    Button,
+    /// Anything else that may take the click: other buttons, a window's content.
+    Something,
+    /// The window didn't answer in time, which counts as something there.
+    Silent,
+}
+
+impl Beneath {
+    /// What a `WM_NCHITTEST` answer means.
+    pub fn from_hit(hit: i32) -> Self {
+        let is = |codes: &[u32]| codes.iter().any(|&c| c as i32 == hit);
+        if hit == -1 || hit == -2 || is(&[HTNOWHERE, HTCAPTION]) {
+            // HTTRANSPARENT and HTERROR count as nothing there too.
+            Beneath::Clear
+        } else if is(&[HTMINBUTTON, HTMAXBUTTON, HTCLOSE, HTHELP]) {
+            Beneath::Button
+        } else {
+            Beneath::Something
+        }
+    }
+}
+
+/// How the notch should look this frame.
+#[derive(Default)]
+struct Look {
+    see: bool,
+    lit: bool,
+    aside: bool,
+    peek: bool,
 }
 
 /// What the probes cost since the last report: how many, how many found it clear, total and
@@ -74,124 +157,212 @@ impl Reach {
             s.slowest.as_micros()
         )
     }
+
+    /// How far the notch has stepped aside, 0 to 1.
+    pub fn aside(&self) -> f32 {
+        self.aside.x.clamp(0.0, 1.0)
+    }
+
+    pub fn springs(&mut self) -> [&mut Spring; 3] {
+        [&mut self.lit, &mut self.aside, &mut self.cue]
+    }
+
+    /// The resting notch is lit and waiting for a click to open it.
+    pub fn armed(&self) -> bool {
+        self.armed
+    }
+}
+
+/// Whether (x, y) is on the notch at `o` or just below it, where a window button under the notch
+/// is about to be reached.
+pub fn near(o: &Outline, x: f32, y: f32) -> bool {
+    o.contains(x, y) || (x >= o.x && x <= o.x + o.w && y >= 0.0 && y <= o.h + NEAR)
+}
+
+/// The point to ask about for a pointer at (x, y): the pointer itself on the notch, or the point
+/// straight above it inside the notch when it's just below.
+pub fn probe_point(o: &Outline, x: f32, y: f32) -> (f32, f32) {
+    (x.clamp(o.x + 1.0, (o.x + o.w - 1.0).max(o.x + 1.0)), y.clamp(1.0, (o.h - 2.0).max(1.0)))
 }
 
 impl App {
-    /// Called once a frame: decide whether the window takes clicks, and whether the pointer has
-    /// come to open the notch.
+    /// Called once a frame: decide whether the window takes clicks, how the notch looks, and
+    /// whether the pointer has come to open it.
     pub fn reach_poll(&mut self) {
-        let solid = self.hover
-            || self.drag_over
-            || self.focused
-            || self.seek.is_some()
-            || self.press.is_some()
-            || matches!(self.osd, Some(Osd::Toast | Osd::Prompt | Osd::Update));
-        let Some((x, y, over)) = self.cursor() else { return self.set_through(true) };
+        let look = self.reach_step();
+        self.see_through.set(look.see as u8 as f32);
+        let r = &mut self.reach;
+        r.lit.set(look.lit as u8 as f32);
+        r.aside.set(look.aside as u8 as f32);
+        r.cue.set((look.see && !look.aside && !look.peek) as u8 as f32);
+    }
+
+    fn reach_step(&mut self) -> Look {
+        // A gesture holding the button: never see through it.
+        let gesture = self.drag_over || self.seek.is_some() || self.press.is_some();
+        let solid = self.hover || gesture || self.focused || matches!(self.osd, Some(Osd::Toast | Osd::Prompt | Osd::Update));
+        let Some((x, y, over)) = self.cursor() else {
+            self.set_through(true);
+            return Look::default();
+        };
         // The bell waits to be clicked.
         let solid = solid || (self.bubble.kind == Some(crate::bubble::Kind::Bell) && self.on_bubble(x, y));
         let button = left_button_down();
         let now = Instant::now();
-        // See-through only while the pointer rests on the notch and clicks still pass through;
-        // the branches that leave it that way say so.
-        self.see_through.set(0.0);
+        // A click while seeing through goes through too; a press that came first is a gesture.
+        let peek = self.peek_held(now) && over && !gesture && (!button || self.reach.peeking);
+        self.reach.peeking = peek;
+        let click = self.settings.open_on == OpenOn::Click;
+        let fp = self.footprint();
         let r = &mut self.reach;
         let entering = over && !r.was_over;
         r.was_over = over;
+        let armed = std::mem::take(&mut r.armed);
 
+        if peek {
+            // Whatever the notch shows, look and click through it until Ctrl is let go. The
+            // pointer resting on it afterwards mustn't open it by itself.
+            (r.blocked, r.probe) = (true, None);
+            self.set_through(true);
+            return Look { see: true, peek: true, ..Look::default() };
+        }
         if solid {
             // Whatever ends this (the panel closing, a toast going) leaves the pointer resting
             // on the notch, which mustn't open it again by itself.
             (r.blocked, r.drag_in, r.probe) = (true, false, None);
-            return self.set_through(false);
+            self.set_through(false);
+            return Look::default();
         }
-        if !over {
+        if !near(&fp, x, y) {
             (r.blocked, r.drag_in, r.probe) = (false, false, None);
-            return self.set_through(true);
+            self.set_through(true);
+            return Look::default();
         }
         if entering && button {
             r.drag_in = true;
         }
+        if !over {
+            r.drag_in = false;
+        }
         if r.drag_in {
             if button {
                 // Solid while the button is held, so an OLE drag can find the shelf.
-                return self.set_through(false);
+                self.set_through(false);
+                return Look::default();
             }
             (r.drag_in, r.blocked) = (false, true);
+        }
+        if armed && over && button {
+            // The click is on its way to Brim, which opens the notch.
+            r.armed = true;
+            self.set_through(false);
+            return Look { lit: true, ..Look::default() };
         }
         if button {
             r.blocked = true;
         }
-        // The pointer can't go past the top edge, so being there means it was pushed there.
-        let edge = y < 0.5;
-        if edge && !button {
-            return self.open_by_reach();
-        }
-        if r.blocked {
-            self.see_through.set(1.0);
-            return self.set_through(true);
-        }
-        let stale = r.probe.is_none_or(|(t, px, py, _)| {
-            now.saturating_duration_since(t) >= PROBE_EVERY && ((x - px).powi(2) + (y - py).powi(2)).sqrt() > PROBE_MOVE
+        let (px, py) = probe_point(&fp, x, y);
+        let stale = r.probe.is_none_or(|(t, qx, qy, _)| {
+            now.saturating_duration_since(t) >= PROBE_EVERY && ((px - qx).powi(2) + (py - qy).powi(2)).sqrt() > PROBE_MOVE
         });
         if stale {
             let t0 = Instant::now();
-            let answer = self.clear_beneath();
+            let answer = self.beneath(px, py);
             let took = t0.elapsed();
             let s = &mut self.reach.stats;
             s.count += 1;
-            s.clear += (answer == Some(true)) as u32;
-            s.timeouts += answer.is_none() as u32;
+            s.clear += (answer == Beneath::Clear) as u32;
+            s.timeouts += (answer == Beneath::Silent) as u32;
             s.total += took;
             s.slowest = s.slowest.max(took);
-            self.reach.probe = Some((now, x, y, answer == Some(true)));
+            self.reach.probe = Some((now, px, py, answer));
         }
-        if self.reach.probe.is_some_and(|p| p.3) {
-            self.open_by_reach();
-        } else {
-            self.see_through.set(1.0);
+        let beneath = self.reach.probe.map_or(Beneath::Silent, |p| p.3);
+        if beneath == Beneath::Button {
+            // Out of the way of the window's button, edge push included: the button may well be
+            // at the very top of the screen.
             self.set_through(true);
+            return Look { aside: true, see: over, ..Look::default() };
         }
+        if !over {
+            self.set_through(true);
+            return Look::default();
+        }
+        // The pointer can't go past the top edge, so being there means it was pushed there.
+        let edge = y < 0.5;
+        if (edge && !button) || (!self.reach.blocked && beneath == Beneath::Clear) {
+            return self.reached(click);
+        }
+        self.set_through(true);
+        Look { see: true, ..Look::default() }
     }
 
-    fn open_by_reach(&mut self) {
-        self.reach.probe = None;
+    /// The pointer has come to open the notch: it opens, or with open on click, it lights up and
+    /// waits for the click.
+    fn reached(&mut self, click: bool) -> Look {
         self.set_through(false);
+        if click {
+            self.reach.armed = true;
+            return Look { lit: true, ..Look::default() };
+        }
+        self.reach.probe = None;
         self.open_from_rest();
+        Look::default()
     }
 
-    /// Whether there's nothing to click under the pointer: the desktop, or a window that says the
-    /// point is empty or plain title bar. Buttons and content count as something the click may be
-    /// meant for. None when the window didn't answer in time, which counts the same.
+    /// Ctrl has been held by itself for a moment, with seeing through turned on.
+    fn peek_held(&mut self, now: Instant) -> bool {
+        // The key-up can be lost (a secure desktop took the keyboard), so ask the key itself too.
+        let held = self.settings.peek && crate::hooks::ctrl_alone() && unsafe { GetAsyncKeyState(VK_CONTROL.0 as i32) } < 0;
+        if !held {
+            self.reach.ctrl = None;
+            return false;
+        }
+        now.saturating_duration_since(*self.reach.ctrl.get_or_insert(now)) >= PEEK_AFTER
+    }
+
+    /// What's under the window-relative point (x, y), DIPs.
     ///
     /// Cost: `WindowFromPoint`, `GetAncestor` and `GetClassNameW` are cheap lookups in the window
     /// manager. `WM_NCHITTEST` is a message to the window's own thread, so it takes as long as that
     /// app takes to answer (normally well under a millisecond), at most `PROBE_TIMEOUT_MS`.
-    fn clear_beneath(&self) -> Option<bool> {
+    fn beneath(&self, x: f32, y: f32) -> Beneath {
         unsafe {
-            let mut pt = POINT::default();
-            if GetCursorPos(&mut pt).is_err() {
-                return Some(false);
+            let mut wr = RECT::default();
+            if GetWindowRect(self.hwnd, &mut wr).is_err() {
+                return Beneath::Something;
+            }
+            let s = self.gfx.scale;
+            let pt = POINT { x: wr.left + (x * s).round() as i32, y: wr.top + (y * s).round() as i32 };
+            // Lit for a click, Brim takes clicks and would find itself: look past it for the
+            // moment it takes to ask.
+            let solid = !self.reach.through;
+            if solid {
+                style_through(self.hwnd, true);
             }
             let at = WindowFromPoint(pt);
+            if solid {
+                style_through(self.hwnd, false);
+            }
             if at.is_invalid() {
-                return Some(true);
+                return Beneath::Clear;
             }
             let root = GetAncestor(at, GA_ROOT);
             if root == self.hwnd {
-                return Some(false);
+                return Beneath::Something;
             }
             let mut class = [0u16; 16];
             let n = GetClassNameW(root, &mut class).max(0) as usize;
             if matches!(String::from_utf16_lossy(&class[..n]).as_str(), "Progman" | "WorkerW") {
-                return Some(true);
+                return Beneath::Clear;
             }
             let lp = LPARAM((((pt.y as u16) as u32) << 16 | (pt.x as u16) as u32) as isize);
             let mut hit = 0usize;
             let sent = SendMessageTimeoutW(at, WM_NCHITTEST, WPARAM(0), lp, SMTO_ABORTIFHUNG | SMTO_NORMAL, PROBE_TIMEOUT_MS, Some(&mut hit));
             if sent.0 == 0 {
-                return None;
+                return Beneath::Silent;
             }
-            Some(matches!(hit as isize as i32 as u32, HTNOWHERE | HTCAPTION) || matches!(hit as isize as i32, -1 | -2))
+            Beneath::from_hit(hit as isize as i32)
         }
     }
 
@@ -200,11 +371,7 @@ impl App {
             return;
         }
         self.reach.through = on;
-        unsafe {
-            let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
-            let t = WS_EX_TRANSPARENT.0 as isize;
-            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, if on { ex | t } else { ex & !t });
-        }
+        style_through(self.hwnd, on);
     }
 
     /// A dismissed toast or prompt shouldn't open the panel under the pointer that dismissed it.
@@ -240,6 +407,15 @@ fn left_button_down() -> bool {
     let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0;
     let vk = if swapped { VK_RBUTTON } else { VK_LBUTTON };
     unsafe { GetAsyncKeyState(vk.0 as i32) < 0 }
+}
+
+/// Make the window let clicks through, or take them again.
+fn style_through(hwnd: HWND, on: bool) {
+    unsafe {
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let t = WS_EX_TRANSPARENT.0 as isize;
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, if on { ex | t } else { ex & !t });
+    }
 }
 
 /// "Ctrl+Alt+B", "Win+Shift+F9" and the like: at least one modifier and one key.
@@ -279,5 +455,25 @@ mod tests {
         assert_eq!(parse_hotkey("Ctrl+F25"), None);
         assert_eq!(parse_hotkey("Ctrl+Alt"), None);
         assert_eq!(parse_hotkey("Hyper+B"), None);
+    }
+
+    #[test]
+    fn hit_tests_sort_into_what_is_beneath() {
+        let b = |h: u32| Beneath::from_hit(h as i32);
+        assert_eq!([b(HTNOWHERE), b(HTCAPTION), Beneath::from_hit(-1), Beneath::from_hit(-2)], [Beneath::Clear; 4]);
+        assert_eq!([b(HTCLOSE), b(HTMAXBUTTON), b(HTMINBUTTON), b(HTHELP)], [Beneath::Button; 4]);
+        assert_eq!([b(HTCLIENT), b(HTSYSMENU), b(HTTOP), b(HTVSCROLL)], [Beneath::Something; 4]);
+    }
+
+    #[test]
+    fn window_buttons_are_asked_about_from_just_below() {
+        let o = Outline { x: 220.0, w: 200.0, h: 26.0, rx: 13.0, ry: 13.0, e: 0.0 };
+        // On it, and a little below it, but not beside it nor far below.
+        assert!(near(&o, 320.0, 10.0) && near(&o, 230.0, 26.0 + NEAR));
+        assert!(!near(&o, 219.0, 10.0) && !near(&o, 421.0, 10.0) && !near(&o, 320.0, 27.0 + NEAR));
+        // Below it, the point asked about is straight above, inside the notch.
+        assert_eq!(probe_point(&o, 300.0, 35.0), (300.0, 24.0));
+        assert_eq!(probe_point(&o, 300.0, 10.0), (300.0, 10.0));
+        assert_eq!(probe_point(&o, 300.0, 0.0), (300.0, 1.0));
     }
 }
