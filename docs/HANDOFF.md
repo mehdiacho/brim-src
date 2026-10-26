@@ -246,6 +246,8 @@ From `docs/roadmap.md`, roughly in order:
   (not pushed or released). The tab row is centred and the current tab is
   wider (its name shows), so tab positions depend on the current page; `tabs-test.ps1` works them
   out. Brim keeps one instance, so two sessions running live tests at once kill each other's Brim.
+- 2026-10-26 (`f63c3138`): 0.4.0 released (`v0.4.0` at `a5fe01c`): everything above marked "not
+  pushed or released" is now in it, and master and phase3 are pushed.
 - Only one session runs Brim live tests at a time: they share `BrimWindow` and `settings.txt`, and
   overlapping backup/restore pairs save each other's test values as the real settings (it
   happened on 2026-10-26; Mehdi's real `toast_style` is `below`).
