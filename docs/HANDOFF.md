@@ -240,6 +240,9 @@ From `docs/roadmap.md`, roughly in order:
   the edge progress line behind `bar_rim` (off by default). Checked in `bar-sheet.png`.
   Then the lyrics are centred (pill and split column) and the lyrics button is a microphone in
   the transport row; `lyrics-view-test.ps1` clicks it at 494,129 unsplit and 281,129 split.
+- Only one session runs Brim live tests at a time: they share `BrimWindow` and `settings.txt`, and
+  overlapping backup/restore pairs save each other's test values as the real settings (it
+  happened on 2026-10-26; Mehdi's real `toast_style` is `below`).
 - Live tests that click: a real notification can arrive mid-test and cover the panel. Keep
   `toast_style=bell` while testing and check the panel is showing before each click, as
   `nudge-test.ps1` does. A posted button-down isn't backed by the real button, so a real mouse
