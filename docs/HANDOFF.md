@@ -94,6 +94,7 @@ ignores `*.png` and the output folders there). Run them with Windows PowerShell 
 | `latency-test.ps1` | ms from toast sent to Brim seeing it (Brim must already run with `BRIM_LOG`) |
 | `dnd-watch.ps1`, `dnd_dump.ps1`, `quiet-check.ps1` | Do Not Disturb state (read-only) |
 | `reach-test.ps1`, `reachtest.ps1`, `see-test.ps1`, `button-under.ps1` | click-through resting notch, edge push, see-through |
+| `tabs-test.ps1 [-Exe path] [-Baseline [-Pages n,...]]` | the page tabs: hover, one click to Notifications and Shelf, wheel paging, back to Media; `-Baseline` just shoots each page |
 | `bar-test.ps1 [-Tag x]` | the collapsed bar under six "Notch bar" combinations, as `bar-sheet.png`; run with and without music |
 | `looks.ps1`, `shapes.ps1`, `sheet.ps1` | each shape/ears/corners combination, as a contact sheet |
 | `osd-test.ps1`, `seektest.ps1`, `dragtest.ps1`, `menu-test.ps1`, `hotkeytest.ps1`, `updtest.ps1` | OSDs, seek glide, shelf drag, tray menu, hide hotkey, updater |
@@ -240,6 +241,10 @@ From `docs/roadmap.md`, roughly in order:
   the edge progress line behind `bar_rim` (off by default). Checked in `bar-sheet.png`.
   Then the lyrics are centred (pill and split column) and the lyrics button is a microphone in
   the transport row; `lyrics-view-test.ps1` clicks it at 494,129 unsplit and 281,129 split.
+- 2026-10-26 (`c6f2b9eb`): page tabs replace the arrows and dots, merged into phase3
+  (not pushed or released). The tab row is centred and the current tab is
+  wider (its name shows), so tab positions depend on the current page; `tabs-test.ps1` works them
+  out. Brim keeps one instance, so two sessions running live tests at once kill each other's Brim.
 - Only one session runs Brim live tests at a time: they share `BrimWindow` and `settings.txt`, and
   overlapping backup/restore pairs save each other's test values as the real settings (it
   happened on 2026-10-26; Mehdi's real `toast_style` is `below`).

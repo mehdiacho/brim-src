@@ -42,12 +42,12 @@ function point($x, $y) {
   # and Brim closes the panel after 10 s without any.
   [H]::mouse_event(1, 0, 0, 0, [IntPtr]::Zero)   # MOUSEEVENTF_MOVE
 }
-# The panel is up when the Media page's dot (white, the first) is there: a notification over it,
+# The panel is up when the Media tab's name (white, left of the tab row's middle) is there: a notification over it,
 # or a closed panel, must never take a click.
 function panel-up {
-  $p = screen 317 150; $b = New-Object Drawing.Bitmap 18, 8; $g = [Drawing.Graphics]::FromImage($b)
+  $p = screen 268 147; $b = New-Object Drawing.Bitmap 45, 12; $g = [Drawing.Graphics]::FromImage($b)
   $g.CopyFromScreen($p[0], $p[1], 0, 0, $b.Size); $g.Dispose()
-  $lit = 0; for ($x = 0; $x -lt 18; $x++) { for ($y = 0; $y -lt 8; $y++) { $c = $b.GetPixel($x, $y); if ($c.R -gt 200 -and $c.G -gt 200 -and $c.B -gt 200) { $lit++ } } }
+  $lit = 0; for ($x = 0; $x -lt 45; $x++) { for ($y = 0; $y -lt 12; $y++) { $c = $b.GetPixel($x, $y); if ($c.R -gt 200 -and $c.G -gt 200 -and $c.B -gt 200) { $lit++ } } }
   $b.Dispose(); $lit -ge 6
 }
 # Down and up back to back: the button isn't really held, so a real mouse move between them would

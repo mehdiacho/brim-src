@@ -27,9 +27,9 @@ const DIVIDER_X: f32 = 263.0;
 const COLUMN_X: f32 = 276.0;
 /// Width of the lyrics column once the panel has widened.
 pub const COLUMN_W: f32 = SIZE_EXPANDED.0 + EXTRA - 2.0 * PAD - COLUMN_X;
-/// Top and bottom of the lyrics column.
+/// Top and bottom of the lyrics column, which ends above the page tabs.
 const TOP: f32 = 38.0;
-const BOTTOM: f32 = 148.0;
+const BOTTOM: f32 = 140.0;
 /// The band at the column's top that the timing chips sit in.
 const CHIPS_BAND: f32 = TOP + 20.0;
 /// The other lines are drawn this much smaller than the sung one, this bright.
