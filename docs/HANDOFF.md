@@ -65,7 +65,7 @@ made along the way.
 cd X:\Projects\brim
 Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force   # the exe is locked while it runs
 cargo build --release
-cargo test --release            # 59 tests at 0.3.0
+cargo test --release            # 72 tests at 0.4.0
 $env:BRIM_LOG='1'; Start-Process target\release\brim.exe; Remove-Item Env:BRIM_LOG
 Get-Content $env:LOCALAPPDATA\Brim\brim.log -Tail 30
 ```
@@ -135,7 +135,8 @@ environment just for the launch and remove it straight after:
 6. Restart Brim, and write the work-log entry.
 
 Releases so far: 0.1.0 and 0.1.1 (2026-10-23), 0.2.0 (parity, 2026-10-24) and 0.3.0
-(notifications, shapes and click-through, 2026-10-24).
+(notifications, shapes and click-through, 2026-10-24) and 0.4.0 (lyrics view, the resting bar
+and its settings, page tabs, 2026-10-26).
 
 ## How the code is laid out
 
