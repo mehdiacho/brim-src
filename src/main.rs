@@ -18,6 +18,7 @@ mod media;
 mod menu;
 mod network;
 mod notifications;
+mod nudge;
 mod pomodoro;
 mod reach;
 mod shape;

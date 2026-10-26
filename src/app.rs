@@ -196,6 +196,8 @@ pub enum Hit {
     ToastSend,
     /// The bell beside the notch: show the notifications waiting under it.
     Bell,
+    /// The lyric line and its timing chips.
+    Lyrics(crate::nudge::NudgeHit),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -285,6 +287,8 @@ pub struct App {
     pub accent: D2D1_COLOR_F,
     pub lyrics: Option<Lyrics>,
     lyric_idx: Option<usize>,
+    /// The per-song lyric timing chips.
+    pub nudge: crate::nudge::Nudge,
     pub title_layout: Option<(String, IDWriteTextLayout, f32)>,
     pub marquee: bool,
     pub clock: (String, String),
@@ -500,6 +504,7 @@ impl App {
                 accent: rgba(255, 255, 255, 1.0),
                 lyrics: None,
                 lyric_idx: None,
+                nudge: Default::default(),
                 title_layout: None,
                 marquee: false,
                 clock: clock_strings(),
@@ -611,7 +616,7 @@ impl App {
         if self.hidden {
             return false;
         }
-        if CONTINUOUS || self.dirty || self.history.animating() || self.bubble.ringing() || self.springs().iter().any(|s| !s.settled()) {
+        if CONTINUOUS || self.dirty || self.history.animating() || self.bubble.ringing() || self.nudge.animating() || self.springs().iter().any(|s| !s.settled()) {
             return true;
         }
         let shows_media = self.a_live.target > 0.0 || self.a_exp.target > 0.0;
@@ -630,6 +635,7 @@ impl App {
         self.reach_poll();
         self.aim_mascot();
         self.aim_ambient();
+        self.aim_nudge();
         let (n, step) = substeps(dt);
         for _ in 0..n {
             for s in self.springs() {
@@ -637,6 +643,7 @@ impl App {
             }
             self.mascot.step(step);
             self.ambient.step(step);
+            self.nudge.step(step);
         }
         self.bubble.settle();
         self.update_region();
@@ -1624,6 +1631,7 @@ impl App {
                 self.reach_block();
                 self.next_toast();
             }
+            Hit::Lyrics(n) => self.nudge_click(n),
         }
         if !matches!(h, Hit::WaterReset) {
             self.water.confirm_reset = false;

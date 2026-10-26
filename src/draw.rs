@@ -610,17 +610,12 @@ impl App {
         let fonts = &self.gfx.fonts;
         self.text(&media.artist, &fonts.body, rect(tx, 61.0, tw, 18.0), GREY);
 
-        // Current lyric line, or the album when there are no synced lyrics.
+        // Current lyric line (with its timing chips), or the album when there are no synced lyrics.
         let pos = match self.seek {
             Some(f) => f * media.duration,
             None => media.position_now(),
         };
-        let line = self.lyrics.as_ref().and_then(|l| l.line_at(pos + 0.25).map(|i| l.lines[i].1.clone()));
-        match line {
-            Some(l) if l.is_empty() => self.text("\u{266A}", &fonts.body, rect(tx, 80.0, tw, 18.0), accent),
-            Some(l) => self.text(&l, &fonts.body, rect(tx, 80.0, tw, 18.0), accent),
-            None => self.text(&media.album, &fonts.small, rect(tx, 80.0, tw, 18.0), with_alpha(GREY, 0.7)),
-        }
+        self.draw_lyric_line(&media.album, pos, tx, 80.0, tw);
 
         // Progress, draggable to seek. The bar glides to a clicked point; the track jumps.
         let frac = self.ambient.progress.x.clamp(0.0, 1.0);
