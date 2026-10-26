@@ -42,6 +42,7 @@ pub fn fetch(key: u64, title: String, artist: String, album: String, duration: f
             }
         };
         let offset = crate::nudge::offset(&artist, &title);
+        log(format!("lyrics: {} synced lines for \"{title}\" ({duration:.0} s), shifted {offset:+.2} s", lines.len()));
         let mut shared = SHARED.lock().unwrap();
         if shared.media.as_ref().is_some_and(|m| m.key == key) {
             shared.lyrics = Some(Lyrics { key, lines, offset });
