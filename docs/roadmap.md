@@ -53,6 +53,15 @@ dropped later.
   from the side their tab is on. The wheel still pages, and still wraps from Notifications to
   Media. Mehdi picked the name-in-the-capsule version over a name tip on hover. Tested live with
   `bench\live\tabs-test.ps1`.
+- **Width slider (2026-10-26, branch `feat/bar-width`):** a Width slider under Notch bar in the
+  tray menu, −20 to +60 DIPs in steps of 10, dragged or stepped with the arrow keys, applied as it
+  moves. The open panel grows or shrinks by that much, and every page lays out against its edges
+  (`draw::cl()`/`cr()`, which replaced the `CL`/`CR` constants). The lyrics split adds its 120 on
+  top, so the widest panel is 680 in the 700 window. The resting bar and the live notch only get
+  wider: the extra room is shared out between their parts, since they're already as narrow as
+  what they hold. The Water settings card keeps its width and takes the room from the gap.
+  Tested live with `bench\live\width-test.ps1` at −20, 0 and +60.
+
 
 ## 1. Shapes
 

@@ -50,7 +50,7 @@ use windows::core::{HSTRING, Interface, PCWSTR, Ref, Result, w};
 use windows_numerics::Matrix3x2;
 
 use crate::app::{App, Hit, WM_DRAG, WM_SHELF};
-use crate::draw::{Align, CHIP, CL, CR, CX, DIM, FAINT, GREY, Icon, RED, Style, WHITE};
+use crate::draw::{Align, CHIP, cl, cr, CX, DIM, FAINT, GREY, Icon, RED, Style, WHITE};
 use crate::gfx::Gfx;
 use crate::util::{self, contains, data_dir, from_wide, load_pairs, local_now, log, rect, rgba, save_text, utf16, with_alpha};
 
@@ -71,11 +71,19 @@ const TILE_W: f32 = 64.0;
 const THUMB: f32 = 44.0;
 /// Tiles that fit across the content column; more scroll sideways.
 const VISIBLE: usize = 6;
-const PITCH: f32 = TILE_W + (CR - CL - VISIBLE as f32 * TILE_W) / (VISIBLE as f32 - 1.0);
 const TILE_Y: f32 = 58.0;
 const THUMB_Y: f32 = 63.0;
+
+/// From one tile's left edge to the next, so `VISIBLE` tiles span the content column.
+fn pitch() -> f32 {
+    TILE_W + (cr() - cl() - VISIBLE as f32 * TILE_W) / (VISIBLE as f32 - 1.0)
+}
+
 /// The tile strip, clipped while it scrolls.
-const STRIP: D2D_RECT_F = D2D_RECT_F { left: CL, top: 52.0, right: CR, bottom: 142.0 };
+fn strip() -> D2D_RECT_F {
+    D2D_RECT_F { left: cl(), top: 52.0, right: cr(), bottom: 142.0 }
+}
+
 /// Seconds the strip takes to glide to a new scroll position.
 const GLIDE: f32 = 0.22;
 /// Seconds a first click on Clear waits for the second.
@@ -1030,10 +1038,10 @@ fn upload(gfx: &Gfx, img: &Image) -> Result<ID2D1BitmapBrush1> {
 /// The part of `r` inside the tile strip, if any of it is.
 fn in_strip(r: D2D_RECT_F) -> Option<D2D_RECT_F> {
     let c = D2D_RECT_F {
-        left: r.left.max(STRIP.left),
-        top: r.top.max(STRIP.top),
-        right: r.right.min(STRIP.right),
-        bottom: r.bottom.min(STRIP.bottom),
+        left: r.left.max(strip().left),
+        top: r.top.max(strip().top),
+        right: r.right.min(strip().right),
+        bottom: r.bottom.min(strip().bottom),
     };
     (c.right - c.left >= 1.0 && c.bottom > c.top).then_some(c)
 }
@@ -1048,24 +1056,24 @@ impl App {
         let n = s.items.len();
 
         if self.drag_over {
-            self.text("Let go to add it to the shelf", &fonts.label, rect(CL, 36.0, 300.0, 18.0), ACCENT);
+            self.text("Let go to add it to the shelf", &fonts.label, rect(cl(), 36.0, 300.0, 18.0), ACCENT);
         } else {
             let count = if n == 1 { "1 item".to_string() } else { format!("{n} items") };
             let cw = self.width(&count, &fonts.label);
-            self.text(&count, &fonts.label, rect(CL, 36.0, cw + 2.0, 18.0), WHITE);
-            self.text("Click to open, drag out to use", &fonts.small, rect(CL + cw + 8.0, 36.0, 220.0, 18.0), GREY);
+            self.text(&count, &fonts.label, rect(cl(), 36.0, cw + 2.0, 18.0), WHITE);
+            self.text("Click to open, drag out to use", &fonts.small, rect(cl() + cw + 8.0, 36.0, 220.0, 18.0), GREY);
             let (label, style) = if s.confirming() { ("Sure?", Style::Tint(RED)) } else { ("Clear", Style::Plain) };
             // Ends above the last tile's remove badge (top at y 54.5).
-            let chip = rect(CR - 66.0, 36.0, 66.0, 18.0);
+            let chip = rect(cr() - 66.0, 36.0, 66.0, 18.0);
             self.pill_button(Hit::Shelf(ShelfHit::Clear), chip, Some(Icon::Glyph("\u{E74D}")), label, style);
         }
 
         let pos = s.strip_pos();
-        unsafe { self.gfx.dc.PushAxisAlignedClip(&STRIP, D2D1_ANTIALIAS_MODE_ALIASED) };
+        unsafe { self.gfx.dc.PushAxisAlignedClip(&strip(), D2D1_ANTIALIAS_MODE_ALIASED) };
         let mut i = pos.floor().max(0.0) as usize;
         while i < n {
-            let x = CL + (i as f32 - pos) * PITCH;
-            if x >= STRIP.right {
+            let x = cl() + (i as f32 - pos) * pitch();
+            if x >= strip().right {
                 break;
             }
             self.draw_tile(i, x);
@@ -1081,7 +1089,7 @@ impl App {
             self.fill(rect(CX - tw / 2.0 + at, ty, thumb, 2.0), 1.0, GREY);
         }
         if self.drag_over {
-            self.outline(rect(CL - 5.0, TILE_Y - 3.0, CR - CL + 10.0, 88.0), 12.0, ACCENT, 1.5);
+            self.outline(rect(cl() - 5.0, TILE_Y - 3.0, cr() - cl() + 10.0, 88.0), 12.0, ACCENT, 1.5);
         }
     }
 
@@ -1114,7 +1122,7 @@ impl App {
         }
         // The badge only exists while it's shown, so a click on an unmarked corner never removes.
         let (bx, by) = (thumb.right - 1.0, thumb.top + 1.0);
-        if hot && bx - 9.5 >= STRIP.left && bx + 9.5 <= STRIP.right {
+        if hot && bx - 9.5 >= strip().left && bx + 9.5 <= strip().right {
             self.circle(bx, by, 9.5, rgba(0, 0, 0, 1.0));
             let fill = if self.hot(remove) { RED } else { rgba(78, 78, 84, 1.0) };
             self.round_button(remove, bx, by, 8.0, "\u{E711}", fill);
@@ -1176,19 +1184,19 @@ impl App {
 
     fn draw_shelf_empty(&self) {
         let fonts = &self.gfx.fonts;
-        let zone = rect(CL, 40.0, CR - CL, 100.0);
+        let zone = rect(cl(), 40.0, cr() - cl(), 100.0);
         let (edge, wash, ink) =
             if self.drag_over { (ACCENT, with_alpha(ACCENT, 0.1), ACCENT) } else { (DIM, rgba(255, 255, 255, 0.03), GREY) };
         self.fill(zone, 14.0, wash);
         self.dashed(zone, 14.0, edge, 1.5);
-        self.text_at("\u{E896}", &fonts.icon_huge, rect(CL, 50.0, CR - CL, 34.0), ink, Align::Centre);
+        self.text_at("\u{E896}", &fonts.icon_huge, rect(cl(), 50.0, cr() - cl(), 34.0), ink, Align::Centre);
         let (title, hint) = if self.drag_over {
             ("Let go to keep it here", "It stays on the shelf until you drag it out")
         } else {
             ("Drop files here to keep them close", "Links and snippets of text work too")
         };
-        self.text_at(title, &fonts.body, rect(CL, 88.0, CR - CL, 18.0), WHITE, Align::Centre);
-        self.text_at(hint, &fonts.small, rect(CL, 107.0, CR - CL, 16.0), GREY, Align::Centre);
+        self.text_at(title, &fonts.body, rect(cl(), 88.0, cr() - cl(), 18.0), WHITE, Align::Centre);
+        self.text_at(hint, &fonts.small, rect(cl(), 107.0, cr() - cl(), 16.0), GREY, Align::Centre);
     }
 
     fn dashed(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F, width: f32) {
@@ -1316,7 +1324,7 @@ impl App {
     /// Mouse wheel at (x, y): one tile per notch, while the tiles overflow and the pointer is on them.
     pub fn shelf_scroll(&mut self, delta: i32, x: f32, y: f32) -> bool {
         let s = &mut self.shelf;
-        if s.items.len() <= VISIBLE || !contains(&STRIP, x, y) {
+        if s.items.len() <= VISIBLE || !contains(&strip(), x, y) {
             s.wheel = 0;
             return false;
         }

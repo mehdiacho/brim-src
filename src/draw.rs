@@ -6,6 +6,7 @@
 //! so hit-testing always matches what's on screen.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -34,12 +35,34 @@ const MEDIA_ART: f32 = 88.0;
 /// Its side once the page is split for the lyrics.
 const SPLIT_ART: f32 = 56.0;
 pub const CX: f32 = WIN_W / 2.0;
-/// Expanded panel edges, and the content column between the page arrows.
-pub const EL: f32 = CX - SIZE_EXPANDED.0 / 2.0;
-pub const ER: f32 = CX + SIZE_EXPANDED.0 / 2.0;
 pub const PAD: f32 = 36.0;
-pub const CL: f32 = EL + PAD;
-pub const CR: f32 = ER - PAD;
+/// The width setting (`Settings::bar_width`), DIPs, kept here so every page can lay itself out
+/// against the panel's edges without the settings to hand.
+static WIDEN: AtomicI32 = AtomicI32::new(0);
+
+pub fn set_widen(w: i32) {
+    WIDEN.store(w, Ordering::Relaxed);
+}
+
+/// How much wider than usual the notch is set to be (below zero, narrower).
+pub fn widen() -> f32 {
+    WIDEN.load(Ordering::Relaxed) as f32
+}
+
+/// The open panel's width, before the lyrics column widens it.
+pub fn panel_w() -> f32 {
+    SIZE_EXPANDED.0 + widen()
+}
+
+/// Left and right edges of the content column, inside the open panel's padding.
+pub fn cl() -> f32 {
+    CX - panel_w() / 2.0 + PAD
+}
+
+pub fn cr() -> f32 {
+    CX + panel_w() / 2.0 - PAD
+}
+
 /// Vertical centre of the page arrows.
 pub const MID_Y: f32 = 90.0;
 /// The record at the bar's right end, the art on it, and the ring round it that fills up as the
@@ -522,13 +545,16 @@ impl App {
 
     /// The resting bar, and the live notch while music plays: the battery (and its percentage)
     /// on the left, the time (with the date before it) in the middle and, with music, a record
-    /// turning at the right end with the art as its label. Each part can be turned off.
+    /// turning at the right end with the art as its label. Each part can be turned off. A bar set
+    /// wider shares the extra room out between the parts, or either side of a lone one.
     fn draw_bar(&self, music: bool) {
         let Some((w, h)) = self.bar_size(music) else { return };
         let parts = self.bar_parts(music);
         let fonts = &self.gfx.fonts;
         let first = parts[0].0;
-        let mut x = CX - w / 2.0 + if first == BarPart::Record { RECORD_PAD } else { BAR_PAD };
+        let spare = widen().max(0.0);
+        let (lead, gap) = if parts.len() > 1 { (0.0, BAR_GAP + spare / (parts.len() - 1) as f32) } else { (spare / 2.0, BAR_GAP) };
+        let mut x = CX - w / 2.0 + lead + if first == BarPart::Record { RECORD_PAD } else { BAR_PAD };
         for (part, pw) in parts {
             match part {
                 BarPart::Battery => {
@@ -546,7 +572,8 @@ impl App {
                 }
                 BarPart::Record => self.draw_record(w),
             }
-            x += pw + BAR_GAP;
+            x += pw + gap;
+
         }
     }
 
@@ -717,9 +744,9 @@ impl App {
     /// Page title at the top left, optionally with a coloured second word or a back button.
     pub fn draw_title(&self, first: &str, second: Option<(&str, D2D1_COLOR_F)>, back: Option<Hit>) {
         let fonts = &self.gfx.fonts;
-        let mut x = CL;
+        let mut x = cl();
         if let Some(b) = back {
-            self.round_button(b, CL + 10.0, 20.0, 10.0, "\u{E76B}", CHIP);
+            self.round_button(b, cl() + 10.0, 20.0, 10.0, "\u{E76B}", CHIP);
             x += 26.0;
         }
         self.text(first, &fonts.title, rect(x, 8.0, 220.0, 24.0), WHITE);
@@ -735,7 +762,7 @@ impl App {
         let (time, date) = (self.clock.0.clone(), self.clock.1.clone());
         let tw = self.width(&time, &fonts.osd);
         let dw = self.width(&date, &fonts.body);
-        let right = CR + self.spread();
+        let right = cr() + self.spread();
         self.text(&time, &fonts.osd, rect(right - tw, 8.0, tw + 2.0, 24.0), WHITE);
         self.text(&date, &fonts.body, rect(right - tw - 8.0 - dw, 8.0, dw + 2.0, 24.0), GREY);
         self.draw_battery(right - tw - 8.0 - dw - 12.0 - BATTERY_W - 2.0, 20.0, BATTERY_W);
@@ -787,7 +814,7 @@ impl App {
     /// The album art's place on the open media page; smaller once it's split for the lyrics.
     fn media_art(&self) -> D2D_RECT_F {
         let side = MEDIA_ART + (SPLIT_ART - MEDIA_ART) * self.sheet.t.x;
-        rect(CL, 40.0, side, side)
+        rect(cl(), 40.0, side, side)
     }
 
     fn draw_media(&mut self) {
@@ -796,10 +823,10 @@ impl App {
         self.draw_title("Now", Some(("Playing", accent)), None);
         let Some(media) = self.media.clone() else {
             self.marquee = false;
-            self.icon(Icon::Glyph("\u{E8D6}"), CL + 30.0, MID_Y, 18.0, GREY);
-            self.text("Nothing playing", &fonts.title, rect(CL + 66.0, MID_Y - 22.0, 300.0, 22.0), WHITE);
+            self.icon(Icon::Glyph("\u{E8D6}"), cl() + 30.0, MID_Y, 18.0, GREY);
+            self.text("Nothing playing", &fonts.title, rect(cl() + 66.0, MID_Y - 22.0, 300.0, 22.0), WHITE);
             let hint = "Start something in any player and it shows up here.";
-            self.text(hint, &fonts.small, rect(CL + 66.0, MID_Y + 2.0, 340.0, 16.0), GREY);
+            self.text(hint, &fonts.small, rect(cl() + 66.0, MID_Y + 2.0, 340.0, 16.0), GREY);
             return;
         };
 
@@ -813,7 +840,7 @@ impl App {
         }
 
         let tx = art.right + 16.0;
-        let right = lerp(CR, CL + crate::sheet::PLAYER_W);
+        let right = lerp(cr(), cl() + crate::sheet::PLAYER_W);
         let tw = right - tx;
         self.draw_track_title(&media.title, tx, 40.0, tw);
         let fonts = &self.gfx.fonts;
@@ -839,7 +866,7 @@ impl App {
         // Progress, draggable to seek: a thin line in the album's colour with a knob at its head,
         // between the time gone and the time left. The knob glides to a clicked point; the track
         // jumps. Split, it runs under the art too.
-        let bx = tx + (CL - tx) * f;
+        let bx = tx + (cl() - tx) * f;
         let bw = right - bx;
         let (lx, lw) = (bx + TIME_W, bw - 2.0 * TIME_W);
         let frac = self.ambient.progress.x.clamp(0.0, 1.0);

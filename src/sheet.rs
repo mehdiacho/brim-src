@@ -11,8 +11,8 @@ use windows::Win32::Graphics::Direct2D::{D2D1_ANTIALIAS_MODE_ALIASED, D2D1_DRAW_
 use windows::Win32::Graphics::DirectWrite::*;
 use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::app::{App, Hit, PAGES, Page, SIZE_EXPANDED};
-use crate::draw::{Align, CL, GREY, PAD, WHITE};
+use crate::app::{App, Hit, PAGES, Page};
+use crate::draw::{Align, GREY, PAD, WHITE, cl, panel_w};
 use crate::lyrics::Lyrics;
 use crate::nudge::NudgeHit;
 use crate::spring::{preset, Spring};
@@ -26,7 +26,9 @@ pub const PLAYER_W: f32 = 250.0;
 const DIVIDER_X: f32 = 263.0;
 const COLUMN_X: f32 = 276.0;
 /// Width of the lyrics column once the panel has widened.
-pub const COLUMN_W: f32 = SIZE_EXPANDED.0 + EXTRA - 2.0 * PAD - COLUMN_X;
+pub fn column_w() -> f32 {
+    panel_w() + EXTRA - 2.0 * PAD - COLUMN_X
+}
 /// Top and bottom of the lyrics column, which ends above the page tabs.
 const TOP: f32 = 38.0;
 const BOTTOM: f32 = 140.0;
@@ -88,6 +90,11 @@ impl Sheet {
 
     pub fn animating(&self) -> bool {
         !self.t.settled() || !self.focus.settled() || !self.browse.settled() || self.browsed.is_some()
+    }
+
+    /// Lay the lines out again next time, for a column that changed width.
+    pub fn relayout(&mut self) {
+        self.lines = None;
     }
 
     /// Centre of each line, from the top of the first.
@@ -192,7 +199,7 @@ impl App {
 
     /// The wheel over the lyrics column scrolls through the lines.
     pub fn sheet_wheel(&mut self, delta: i32, x: f32) -> bool {
-        let left = CL - self.spread() + COLUMN_X;
+        let left = cl() - self.spread() + COLUMN_X;
         if self.sheet.t.target < 0.5 || x < left {
             return false;
         }
@@ -215,7 +222,7 @@ impl App {
         let lines = shown_lines(lyrics)
             .into_iter()
             .filter_map(|(_, text)| {
-                let layout = unsafe { self.gfx.dwrite.CreateTextLayout(&utf16(text), fmt, COLUMN_W, 1000.0) }.ok()?;
+                let layout = unsafe { self.gfx.dwrite.CreateTextLayout(&utf16(text), fmt, column_w(), 1000.0) }.ok()?;
                 unsafe { layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER).ok()? };
                 let mut m = DWRITE_TEXT_METRICS::default();
                 unsafe { layout.GetMetrics(&mut m).ok()? };
@@ -232,7 +239,8 @@ impl App {
     }
 
     /// The divider and the lyrics column, `f` of the way split (page coordinates, before the
-    /// spread: the content's left edge is `CL`).
+    /// spread: the content's left edge is `cl()`).
+
     pub fn draw_sheet(&mut self, f: f32) {
         let a = f.clamp(0.0, 1.0);
         if a < 0.01 {
@@ -240,13 +248,13 @@ impl App {
         }
         let base = self.canvas.alpha.get();
         self.canvas.alpha.set(base * a);
-        let x = CL + COLUMN_X + (1.0 - a) * 24.0;
-        let dx = CL + DIVIDER_X;
+        let x = cl() + COLUMN_X + (1.0 - a) * 24.0;
+        let dx = cl() + DIVIDER_X;
         self.line(dx, TOP + 6.0, dx, BOTTOM - 4.0, with_alpha(WHITE, 0.12), 1.0);
 
         let mid = (TOP + BOTTOM) / 2.0;
         let fonts = &self.gfx.fonts;
-        let message = rect(x, mid - 10.0, COLUMN_W, 20.0);
+        let message = rect(x, mid - 10.0, column_w(), 20.0);
         let key = self.media.as_ref().map(|m| m.key);
         let lyrics = match self.lyrics.clone() {
             Some(l) if Some(l.key) == key => l,
@@ -263,7 +271,7 @@ impl App {
         }
         self.lay_out(&lyrics);
 
-        let column = rect(x, TOP, COLUMN_W, BOTTOM - TOP);
+        let column = rect(x, TOP, column_w(), BOTTOM - TOP);
         self.hit(Hit::Lyrics(NudgeHit::Line), column);
         let Some((_, lines)) = self.sheet.lines.as_ref() else {
             self.canvas.alpha.set(base);
@@ -285,7 +293,7 @@ impl App {
             let mut alpha = (REST + (1.0 - REST) * e) * fade((y - mid).abs() / (mid - TOP));
             let top = y - line.h * s / 2.0;
             // Lines are centred in the column, and shrink about its middle.
-            let left = x + COLUMN_W * (1.0 - s) / 2.0;
+            let left = x + column_w() * (1.0 - s) / 2.0;
             // Out of the way of the chips while they're up.
             if top < CHIPS_BAND {
                 alpha *= 1.0 - 0.85 * self.nudge.shown();
@@ -296,7 +304,7 @@ impl App {
                 dc.DrawTextLayout(Vector2 { X: 0.0, Y: 0.0 }, &line.layout, &self.brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
             }
             // The whole row takes the click, not just the words.
-            let r = rect(x, top.max(TOP), COLUMN_W, (top + line.h * s).min(BOTTOM) - top.max(TOP));
+            let r = rect(x, top.max(TOP), column_w(), (top + line.h * s).min(BOTTOM) - top.max(TOP));
             self.hit(Hit::Lyrics(NudgeHit::Seek(i as u16)), r);
         }
         unsafe {
@@ -304,7 +312,7 @@ impl App {
             dc.PopAxisAlignedClip();
         }
         // Chips over the top lines, which have faded out there anyway.
-        self.draw_chips(x + COLUMN_W, TOP + 9.0);
+        self.draw_chips(x + column_w(), TOP + 9.0);
         self.canvas.alpha.set(base);
     }
 }
