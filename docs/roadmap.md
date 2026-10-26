@@ -295,11 +295,11 @@ Built on branch `feat/keep-out-of-way` (2026-10-26, not merged yet). All of it l
   holds Ctrl for something of their own over the notch.
 - **The hover area is tight to the visible notch.** It is the outline itself
   (`Outline::contains`, ears excluded), and the window region is the same outline, so nothing
-  beside the notch is ever covered. `bench\liveside-test.ps1` checks that 3 px beside each side
+  beside the notch is ever covered. `bench\live\aside-test.ps1` checks that 3 px beside each side
   neither opens it nor belongs to Brim. The 14 DIP zone below only asks questions; it never takes
   input. One change: after a click goes through, the pointer now has to leave that zone, not just
   the notch, before hovering can open it again.
-- Tested live with `bench\liveside-test.ps1`, which uses a fake title bar of its own
+- Tested live with `bench\live\aside-test.ps1`, which uses a fake title bar of its own
   (`caption-under.ps1`): 14 checks, all passing. Hold Ctrl wasn't driven live, because pressing
   Ctrl means sending keyboard input to whatever window is in front.
 
