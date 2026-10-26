@@ -370,9 +370,10 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|a| a.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
 }
 
-/// Window rectangle in pixels and the scale, where the settings put the notch.
-fn placement(s: &Settings) -> (i32, i32, i32, i32, f32) {
-    crate::edge::placement(s.notch_edge, s.notch_x, s.extra_width())
+/// Window rectangle in pixels, the scale and the notch's spot in the window, where the settings
+/// put the notch in the frame of `frame`.
+fn placement(s: &Settings, frame: crate::edge::Edge) -> (i32, i32, i32, i32, f32, crate::edge::Spot) {
+    crate::edge::placement(frame, crate::edge::spot_frac(frame, s.notch_edge, s.notch_x), s.extra_width())
 }
 
 pub fn run() -> Result<()> {
@@ -421,7 +422,7 @@ impl App {
 
             let mut settings = Settings::load();
             crate::draw::set_widen(settings.bar_width);
-            let (x, y, pw, ph, scale) = placement(&settings);
+            let (x, y, pw, ph, scale, spot) = placement(&settings, settings.notch_edge.base());
             let hwnd = CreateWindowExW(
                 // Layered so that WS_EX_TRANSPARENT can make the resting notch click-through.
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_LAYERED,
@@ -554,6 +555,8 @@ impl App {
             };
             app.water.roll(day);
             app.todo.roll(day);
+            app.mover.settle_at(app.settings.notch_edge);
+            app.mover.spot = spot;
             app.retarget();
             app.update_region();
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -561,7 +564,8 @@ impl App {
         }
     }
 
-    fn springs(&mut self) -> [&mut Spring; 25] {
+    fn springs(&mut self) -> [&mut Spring; 27] {
+        let [float, wrap] = self.mover.springs();
         let [bl, bt, bw, bh, ba] = self.bubble.springs();
         let [lit, aside, cue] = self.reach.springs();
         let [o0, o1, o2, o3, o4, o5] = &mut self.tab_open;
@@ -591,6 +595,8 @@ impl App {
             lit,
             aside,
             cue,
+            float,
+            wrap,
         ]
     }
 
@@ -774,7 +780,8 @@ impl App {
     }
 
     pub fn place(&mut self) {
-        let (x, y, w, h, scale) = placement(&self.settings);
+        let (x, y, w, h, scale, spot) = placement(&self.settings, self.edge());
+        self.mover.spot = spot;
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
         }
@@ -793,7 +800,11 @@ impl App {
         let (wx, wy) = self.cursor_window()?;
         let (ex, ey) = self.edge().to_frame(wx, wy);
         let (x, y) = self.to_content(wx, wy);
-        Some((x, y, self.body_outline().contains(ex, ey) || self.on_bubble(x, y)))
+        // An island's gap from the screen's edge, in line with it, counts as on it: that's where
+        // the pointer is pushed to open it.
+        let o = self.body_outline();
+        let gap = self.settings.notch_edge.island() && ey < o.y && ex >= o.x && ex <= o.x + o.w;
+        Some((x, y, o.contains(ex, ey) || gap || self.on_bubble(x, y)))
     }
 
     /// Pointer position in window DIPs.
@@ -1911,6 +1922,7 @@ impl App {
                 self.settings.peek = !self.settings.peek;
                 self.settings.save();
             }
+            tray::ID_CORNER_ISLAND => self.set_corner_island(!self.settings.corner_island),
             tray::ID_MINIMAL => {
                 self.settings.minimal = !self.settings.minimal;
                 self.settings.save();

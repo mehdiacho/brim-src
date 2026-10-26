@@ -106,7 +106,7 @@ without the lock. A test that crashes lets go of it by itself. New live scripts 
 | `aside-test.ps1 [-Exe path]` (opens `caption-under.ps1`, a fake title bar with an `HTCLOSE` square) | step aside for window buttons, the hover area beside the notch, open on click; shots in `bench\live\aside\` |
 | `tabs-test.ps1 [-Exe path] [-Baseline [-Pages n,...]]` | the page tabs: hover, one click to Notifications and Shelf, wheel paging, back to Media; `-Baseline` just shoots each page |
 | `width-test.ps1 [-Exe path] [-Widths n,...] [-Pages n,...]` | the width setting: for each width, the resting bar, each page, and Water's settings; shots in `bench\live\width\` |
-| `move-test.ps1 [-Exe path]` | moving the notch: the triple-click hold, a drag along the top, snapping to the middle, the far side, onto the left, right and bottom edges and into two corners, opening there, and the spot kept across a restart; shots in `bench\live\move\` |
+| `move-test.ps1 [-Exe path]` | moving the notch: the triple-click hold, a drag along the top, snapping to the middle, right into the top-right corner, wrapping round the top-left corner down the left edge, upright tabs on the sides, the right and bottom edges, islands in two corners with "Islands in corners" on, opening there, and the spot kept across a restart; shots in `bench\live\move\` |
 | `together-test.ps1 [-Exe path] [-Styles s,...] [-Shots n]` | timer with music (play music first): for each style, starts the focus timer and shoots the live notch every 2 s; shots in `bench\live\together\` |
 
 | `bar-test.ps1 [-Tag x]` | the collapsed bar under six "Notch bar" combinations, as `bar-sheet.png`; run with and without music |

@@ -2,11 +2,14 @@
 # - Triple-click an empty spot of the open panel and hold: after about 2 s move mode starts and the
 #   panel closes. Before that it hasn't.
 # - Dragging along the top moves the window by the same amount and saves notch_x; letting go ends
-#   it. Near the middle it snaps there; far to the side, the open panel still fits.
-# - Dragging to the left, right and bottom edges moves the notch there, turned to face the edge,
-#   and it opens there. The open panel on a side is turned too; on the bottom it grows upwards.
-# - Dragged into a corner it becomes an island: a little way in from both sides, rounded all
-#   round, opening out of its corner when the pointer is pushed against the screen's edge beside it.
+#   it. Near the middle it snaps there. Dragged far to the side it goes right into the corner, and
+#   opening there it grows away from the corner.
+# - Dragged into a corner it wraps round it (squared up against both sides) and carries on down the
+#   next edge from the corner, following the pointer.
+# - Dragging to the left, right and bottom edges moves the notch there, its flat side on the edge.
+#   What it shows stays upright: on a side it stands out like a tab, and opens the same way.
+# - With "Islands in corners" on, a corner makes an island instead: a little way in from both
+#   sides, opening out of its corner when the pointer is pushed against the screen's edge beside it.
 # - A restart puts the notch back where it was left. Dragging back to the top puts it back.
 # - A short triple click (let go before 2 s) doesn't start it.
 # The cursor is only moved; clicks and drags are posted only to BrimWindow. Restores settings.txt.
@@ -44,14 +47,16 @@ function shot($name) {
   $w = win; $b = New-Object Drawing.Bitmap ($w.r - $w.l), ($w.b - $w.t); $g = [Drawing.Graphics]::FromImage($b)
   $g.CopyFromScreen($w.l, $w.t, 0, 0, $b.Size); $b.Save("$out\$name.png"); $g.Dispose()
 }
-# How deep the notch reaches into the screen from its edge, pixels (its window region).
-function depth {
-  $w = win; $r = rgn
-  switch (saved 'notch_edge') {
-    'left' { [Math]::Max(0, $r.r) } 'right' { [Math]::Max(0, ($w.r - $w.l) - $r.l) }
-    { $_ -like 'bottom*' } { [Math]::Max(0, ($w.b - $w.t) - $r.t) } default { [Math]::Max(0, $r.b) }
-  }
+# The notch's body in window pixels: its region, less what reaches past the window (the top
+# corners tucked above it on an edge).
+function body {
+  $w = win; $r = rgn; $ww = $w.r - $w.l; $wh = $w.b - $w.t
+  @{ l = [Math]::Max(0, $r.l); t = [Math]::Max(0, $r.t); r = [Math]::Min($ww, $r.r); b = [Math]::Min($wh, $r.b) }
 }
+# How tall the notch stands on the screen, pixels: what it shows is upright on every edge.
+function tall { $b = body; $b.b - $b.t }
+# How far it reaches into the screen from its edge, pixels.
+function depth { $b = body; $w = win; switch -wildcard (saved 'notch_edge') { 'left' { $b.r } 'right' { ($w.r - $w.l) - $b.l } default { $b.r - $b.l } } }
 $s = 1.5
 # A window-relative point, given in pixels, posted to Brim.
 function post($msg, $wp, $x, $y) {
@@ -60,15 +65,6 @@ function post($msg, $wp, $x, $y) {
 }
 # The same, at a screen point.
 function post_at($msg, $wp, $x, $y) { $w = win; post $msg $wp ($x - $w.l) ($y - $w.t) }
-# A point given in the notch's own frame (x along the edge, y away from it, DIPs; for the content
-# on the bottom edge, y from the open panel's free side), in window pixels.
-function spot($a, $d, $edge, [switch]$rim) {
-  switch ($edge) {
-    'left' { @(($d * $s), ((700 - $a) * $s)) } 'right' { @(((190 - $d) * $s), ($a * $s)) }
-    'bottom' { if ($rim) { @(($a * $s), ((190 - $d) * $s)) } else { @(($a * $s), (($d + 190 - 164) * $s)) } }
-    default { @(($a * $s), ($d * $s)) }
-  }
-}
 function launch {
   Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 400
   $script:proc = Start-Process $Exe -PassThru
@@ -77,32 +73,24 @@ function launch {
   Start-Sleep -Milliseconds 2500
 }
 function away { [M]::SetCursorPos([int]($monW / 2), [int]($monH / 2)) | Out-Null; Start-Sleep -Milliseconds 1200 }
-# Open the panel (the pointer pushed against the notch's edge), then triple-click an empty corner
-# of it and hold for $hold ms.
+# Open the panel (the pointer pushed against the notch's edge), then triple-click an empty spot
+# near the bottom left of it and hold for $hold ms. The panel is laid out as on the top edge,
+# wherever it is, so the spot is found from its body.
 function triple($hold) {
   $edge = saved 'notch_edge'; if (-not $edge) { $edge = 'top' }
   push $edge; Start-Sleep -Milliseconds 900
-  $p = spot 120 158 $edge
-  if ($edge -like '*_*') {
-    # An island has moved into its corner, so the open panel's content has moved with it.
-    $r = rgn; $wd = ($r.r - $r.l) / $s
-    $p = @(($r.l + (120 - (700 - $wd) / 2) * $s), $(if ($edge -like 'bottom*') { $r.t + 158 * $s } else { 158 * $s }))
-  }
-  $script:px = [int]$p[0]; $script:py = [int]$p[1]
+  $b = body; $wd = ($b.r - $b.l) / $s
+  $script:px = [int]($b.l + (120 - (700 - $wd) / 2) * $s); $script:py = [int]($b.t + 158 * $s)
   post 0x0201 1 $px $py; post 0x0202 0 $px $py; Start-Sleep -Milliseconds 120
   post 0x0201 1 $px $py; post 0x0202 0 $px $py; Start-Sleep -Milliseconds 120
   post 0x0201 1 $px $py; Start-Sleep -Milliseconds $hold
 }
-# The pointer on the notch's middle, against its edge (the window's last pixel that way).
-# An island's edge push is at the screen's edge beside it.
+# The pointer on the notch's middle, against its edge (the window's last pixel that way). An
+# island's push is the same, at the screen's edge beside it.
 function push($edge) {
-  $w = win; $c = spot 350 0.3 $edge -rim
-  if ($edge -like '*_*') {
-    $x = if ($edge -like '*left') { $w.l + 30 } else { $w.r - 30 }
-    $y = if ($edge -like 'top*') { $scr.Bounds.Top } else { $scr.Bounds.Bottom - 1 }
-    [M]::SetCursorPos($x, $y) | Out-Null; return
-  }
-  [M]::SetCursorPos($w.l + [int][Math]::Floor($c[0]), $w.t + [int][Math]::Floor($c[1])) | Out-Null
+  $w = win; $b = body; $mx = $w.l + [int](($b.l + $b.r) / 2); $my = $w.t + [int](($b.t + $b.b) / 2)
+  $p = switch -wildcard ($edge) { 'left' { @($w.l, $my) } 'right' { @(($w.r - 1), $my) } 'bottom*' { @($mx, ($w.b - 1)) } default { @($mx, $w.t) } }
+  [M]::SetCursorPos($p[0], $p[1]) | Out-Null
 }
 # Drag (still holding the third press) by $dx DIPs, and let go.
 function drag([double]$dx) {
@@ -110,14 +98,23 @@ function drag([double]$dx) {
   post 0x0200 1 $x $script:py; Start-Sleep -Milliseconds 300
   post 0x0202 0 $x $script:py; Start-Sleep -Milliseconds 600
 }
+# Drag through screen points in turn without letting go.
+function drag_through($points) { foreach ($p in $points) { post_at 0x0200 1 $p[0] $p[1]; Start-Sleep -Milliseconds 250 } }
 # Drag to a screen point in a few steps, and let go.
 function drag_to($x, $y) {
   $w = win; $x0 = $w.l + $script:px; $y0 = $w.t + $script:py
-  foreach ($k in 0.34, 0.67, 1.0) { post_at 0x0200 1 ($x0 + ($x - $x0) * $k) ($y0 + ($y - $y0) * $k); Start-Sleep -Milliseconds 250 }
+  drag_through @(0.34, 0.67, 1.0 | ForEach-Object { , @(($x0 + ($x - $x0) * $_), ($y0 + ($y - $y0) * $_)) })
   post_at 0x0202 0 $x $y; Start-Sleep -Milliseconds 800
 }
+# Restart Brim with a setting changed.
+function relaunch_with($key, $value) {
+  Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 400
+  $t = (Get-Content $settings -Raw) -replace "(?m)^$key=.*\r?\n", ''
+  Set-Content $settings ($t + "$key=$value`n") -NoNewline
+  launch
+}
 try {
-  $text = ($original -replace '(?m)^(open_on|notch_x|notch_edge|toast_style|together)=.*\r?\n', '') + "open_on=hover`ntoast_style=notch`ntogether=stacked`n"
+  $text = ($original -replace '(?m)^(open_on|notch_x|notch_edge|toast_style|together|corner_island)=.*\r?\n', '') + "open_on=hover`ntoast_style=notch`ntogether=stacked`n"
   Set-Content $settings $text -NoNewline
   launch
   $w0 = win; $mid = [int](($w0.l + $w0.r) / 2); $s = ($w0.r - $w0.l) / 700
@@ -127,15 +124,15 @@ try {
   "Short triple click:"
   triple 900
   post 0x0202 0 $script:px $script:py; Start-Sleep -Milliseconds 400
-  check "let go before 2 s, the panel is still open ($(depth) px)" ((depth) -gt 100)
+  check "let go before 2 s, the panel is still open ($(tall) px)" ((tall) -gt 100)
   away
 
   "Triple click and hold:"
   triple 1200
-  check "after 1.2 s the panel is still open ($(depth) px)" ((depth) -gt 100)
+  check "after 1.2 s the panel is still open ($(tall) px)" ((tall) -gt 100)
   Start-Sleep -Milliseconds 1300
   shot 'm1-move-mode'
-  check "after 2.5 s move mode closed it ($(depth) px)" ((depth) -lt 60)
+  check "after 2.5 s move mode closed it ($(tall) px)" ((tall) -lt 60)
   drag 200
   $w1 = win
   $moved = $w1.l - $w0.l
@@ -143,7 +140,7 @@ try {
   $x = [double](saved 'notch_x')
   check "notch_x saved as $x ($([Math]::Round(200 * $s / $monW, 4)) expected)" ([Math]::Abs($x - 200 * $s / $monW) -lt 0.002)
   away
-  check "after letting go the notch is at rest, not open ($(depth) px)" ((depth) -lt 60)
+  check "after letting go the notch is at rest, not open ($(tall) px)" ((tall) -lt 60)
 
   "Snap back to the middle:"
   triple 2500
@@ -152,58 +149,74 @@ try {
   check "notch_x saved as $(saved 'notch_x')" ([double](saved 'notch_x') -eq 0)
   away
 
-  "Far to the right of the top:"
+  # Along the top to the right, where the grab (the panel's left part) carries the notch past the
+  # pointer. Opening it there isn't checked: it's over a maximised window's buttons, where the
+  # notch steps aside.
+  "All the way along the top:"
   triple 2500
   drag_to ($monW - 300) 20
-  $w3 = win; $c = $w3.l + 350 * $s; $room = $monW - $c
-  "  notch centre at $c, $room px from the right edge"
-  check "the open panel still fits ($room px >= half the panel)" ($room -ge 250 * $s)
-  check "but it got near the side ($room px < 400 DIPs), still on the top ($(saved 'notch_edge'))" (($room -lt 400 * $s) -and ((saved 'notch_edge') -eq 'top'))
-  away
+  $w = win; $b = body
+  shot 'm2-top-corner'
+  check "still on the top ($(saved 'notch_edge')), notch_x $(saved 'notch_x')" (((saved 'notch_edge') -eq 'top') -and ([double](saved 'notch_x') -eq 0.5))
+  check "the window is against the screen's right ($($w.r) vs $monW)" ($w.r -eq $monW)
+  check "the notch went right into the corner (body right $($w.l + $b.r) vs $monW)" ([Math]::Abs($w.l + $b.r - $monW) -le 2)
+  # Back to the middle for the next step, which opens it first.
+  relaunch_with 'notch_x' 0
 
-  "To the left edge:"
+  "Round the top-left corner:"
   triple 2500
-  drag_to 3 ([int]($monH * 0.45))
-  $w = win
-  shot 'm2-left-rest'
-  check "notch_edge saved as $(saved 'notch_edge')" ((saved 'notch_edge') -eq 'left')
-  check "the window stands on the left ($($w.l) vs $($work.Left), $($w.r - $w.l) x $($w.b - $w.t) px)" (($w.l -eq $work.Left) -and ($w.r - $w.l -eq [int](190 * $s)) -and ($w.b - $w.t -eq [int](700 * $s)))
-  $cy = $w.t + 350 * $s
-  check "centred near where it was dropped ($cy vs $([int]($monH * 0.45)), or as far as the panel lets it)" (([Math]::Abs($cy - $monH * 0.45) -le 4) -or ([Math]::Abs($cy - $monH / 2) -le 4))
-  check "at rest it's a thin bar along the edge ($(depth) px deep)" ((depth) -lt 60)
+  drag_through @(, @(($work.Left + 20), 20))
+  Start-Sleep -Milliseconds 700
+  shot 'm3-wrapped'
+  $b = body; $w = win
+  check "in the corner it squares up against both sides ($($w.l + $b.l),$($w.t + $b.t) vs $($work.Left),0)" (([Math]::Abs($w.l + $b.l - $work.Left) -le 2) -and ($w.t + $b.t -eq 0))
+  # Leaving the corner 200 px down, it starts tucked into the corner, then follows the pointer.
+  $down = 450
+  drag_through @(@(($work.Left + 3), 200), @(($work.Left + 3), $down))
+  post_at 0x0202 0 ($work.Left + 3) $down; Start-Sleep -Milliseconds 900
+  $w = win; $b = body
+  shot 'm4-left-rest'
+  check "it carries on down the left edge (notch_edge $(saved 'notch_edge'))" ((saved 'notch_edge') -eq 'left')
+  check "the window stands on the left ($($w.l) vs $($work.Left), $($w.r - $w.l) x $($w.b - $w.t) px)" (($w.l -eq $work.Left) -and ($w.r - $w.l -eq [int](700 * $s)) -and ($w.b - $w.t -eq [int](190 * $s)))
+  # Its length along the side counts the ears, so it's measured by its middle.
+  $cy = $w.t + ($b.t + $b.b) / 2; $want = $down - 200 + 13 * $s
+  check "it followed the pointer down from the corner (middle at $cy, $want expected)" ([Math]::Abs($cy - $want) -le 6)
+  check "at rest it's an upright tab ($(tall) px long with its ears, $(depth) px out)" (((tall) -lt 80) -and ((depth) -gt 100))
   push 'left'; Start-Sleep -Milliseconds 1200
-  shot 'm3-left-open'
-  check "pushed against the edge on it, it opens sideways ($(depth) px deep)" ((depth) -gt 200)
+  shot 'm5-left-open'
+  check "pushed against the edge on it, it opens upright ($(tall) px tall, $(depth) px out)" (((tall) -gt 200) -and ((depth) -gt 400 * $s))
   away
-  check "and closes again ($(depth) px)" ((depth) -lt 60)
+  check "and closes again ($(tall) px)" ((tall) -lt 80)
 
   "To the right edge:"
   triple 2500
-  drag_to ($monW - 3) ([int]($monH / 2))
-  $w = win
-  shot 'm4-right-rest'
+  drag_to ($monW - 3) ([int]($monH * 0.45))
+  $w = win; $b = body
+  shot 'm6-right-rest'
   check "notch_edge saved as $(saved 'notch_edge')" ((saved 'notch_edge') -eq 'right')
-  check "the window stands on the right ($($w.r) vs $($work.Right))" (($w.r -eq $work.Right) -and ($w.r - $w.l -eq [int](190 * $s)))
+  check "the window stands on the right ($($w.r) vs $($work.Right))" ($w.r -eq $work.Right)
+  $cy = $w.t + ($b.t + $b.b) / 2
+  check "centred where it was dropped ($cy vs $([int]($monH * 0.45)))" ([Math]::Abs($cy - $monH * 0.45) -le 4)
   push 'right'; Start-Sleep -Milliseconds 1200
-  shot 'm5-right-open'
-  check "pushed against the edge on it, it opens ($(depth) px deep)" ((depth) -gt 200)
+  shot 'm7-right-open'
+  check "pushed against the edge on it, it opens upright ($(tall) px tall, $(depth) px out)" (((tall) -gt 200) -and ((depth) -gt 400 * $s))
   away
 
   "To the bottom edge:"
   triple 2500
   drag_to ([int]($monW * 0.4)) ($work.Bottom - 3)
   $w = win
-  shot 'm6-bottom-rest'
+  shot 'm8-bottom-rest'
   check "notch_edge saved as $(saved 'notch_edge')" ((saved 'notch_edge') -eq 'bottom')
   check "the window sits on the work area's bottom ($($w.b) vs $($work.Bottom))" (($w.b -eq $work.Bottom) -and ($w.r - $w.l -eq [int](700 * $s)))
   push 'bottom'; Start-Sleep -Milliseconds 1200
-  shot 'm7-bottom-open'
-  check "it opens upwards ($(depth) px tall)" ((depth) -gt 200)
+  shot 'm9-bottom-open'
+  check "it opens upwards ($(tall) px tall)" ((tall) -gt 200)
   away
   $wb = win
 
-  "Restart:"
-  launch
+  "Restart with islands in corners:"
+  relaunch_with 'corner_island' 1
   $w = win
   check "it comes back on the bottom where it was left ($($w.l),$($w.t) vs $($wb.l),$($wb.t))" (($w.l -eq $wb.l) -and ($w.t -eq $wb.t))
 
@@ -211,38 +224,39 @@ try {
   $g = [int][Math]::Round(10 * $s)
   triple 2500
   drag_to ($work.Left + 40) ($work.Top + 40)
-  $w = win; $r = rgn
-  shot 'm8-top-left-rest'
+  Start-Sleep -Milliseconds 400
+  $w = win; $b = body
+  shot 'm10-top-left-rest'
   check "notch_edge saved as $(saved 'notch_edge')" ((saved 'notch_edge') -eq 'top_left')
-  check "the window floats $g px in from the corner ($($w.l),$($w.t) vs $($work.Left + $g),$($work.Top + $g))" (($w.l -eq $work.Left + $g) -and ($w.t -eq $work.Top + $g) -and ($w.r - $w.l -eq [int](700 * $s)))
-  check "the island hugs the window's left, rounded on top too (region $($r.l),$($r.t))" (($r.l -eq 0) -and ($r.t -eq 0))
+  check "the island floats $g px in from both sides ($($w.l + $b.l),$($w.t + $b.t) vs $($work.Left + $g),$($work.Top + $g))" (([Math]::Abs($w.l + $b.l - $work.Left - $g) -le 1) -and ([Math]::Abs($w.t + $b.t - $work.Top - $g) -le 1))
   push 'top_left'; Start-Sleep -Milliseconds 1200
-  $r = rgn
-  shot 'm9-top-left-open'
-  check "pushed against the screen's top beside it, it opens ($(depth) px)" ((depth) -gt 200)
-  check "it grows out of the corner (region left $($r.l))" ($r.l -eq 0)
+  $b = body
+  shot 'm11-top-left-open'
+  check "pushed against the screen's top beside it, it opens ($(tall) px)" ((tall) -gt 200)
+  check "it grows out of the corner (left at $($w.l + $b.l))" ([Math]::Abs($w.l + $b.l - $work.Left - $g) -le 1)
   away
-  check "and closes again ($(depth) px)" ((depth) -lt 60)
+  check "and closes again ($(tall) px)" ((tall) -lt 60)
 
   "Into the bottom-right corner:"
   triple 2500
   drag_to ($work.Right - 40) ($work.Bottom - 40)
-  $w = win
-  shot 'm10-bottom-right-rest'
+  Start-Sleep -Milliseconds 400
+  $w = win; $b = body
+  shot 'm12-bottom-right-rest'
   check "notch_edge saved as $(saved 'notch_edge')" ((saved 'notch_edge') -eq 'bottom_right')
-  check "the window floats $g px in from the corner ($($w.r),$($w.b) vs $($work.Right - $g),$($work.Bottom - $g))" (($w.r -eq $work.Right - $g) -and ($w.b -eq $work.Bottom - $g))
+  check "the island floats $g px in from both sides ($($w.l + $b.r),$($w.t + $b.b) vs $($work.Right - $g),$($work.Bottom - $g))" (([Math]::Abs($w.l + $b.r - $work.Right + $g) -le 2) -and ([Math]::Abs($w.t + $b.b - $work.Bottom + $g) -le 2))
   push 'bottom_right'; Start-Sleep -Milliseconds 1200
-  $r = rgn
-  shot 'm11-bottom-right-open'
-  check "pushed against the screen's bottom beside it, it opens upwards ($(depth) px)" ((depth) -gt 200)
-  check "it grows out of the corner (region right $($r.r) of $($w.r - $w.l))" ([Math]::Abs($r.r - ($w.r - $w.l)) -le 2)
+  $b = body
+  shot 'm13-bottom-right-open'
+  check "pushed against the screen's bottom beside it, it opens upwards ($(tall) px)" ((tall) -gt 200)
+  check "it grows out of the corner (right at $($w.l + $b.r))" ([Math]::Abs($w.l + $b.r - $work.Right + $g) -le 2)
   away
-  $wc = win
+  $wc = win; $bc = body
 
   "Restart in a corner:"
   launch
-  $w = win
-  check "it comes back in the bottom-right corner ($($w.l),$($w.t) vs $($wc.l),$($wc.t))" (($w.l -eq $wc.l) -and ($w.t -eq $wc.t))
+  $w = win; $b = body
+  check "it comes back in the bottom-right corner ($($w.l + $b.r),$($w.t + $b.b) vs $($wc.l + $bc.r),$($wc.t + $bc.b))" (($w.l + $b.r -eq $wc.l + $bc.r) -and ($w.t + $b.b -eq $wc.t + $bc.b))
 
   "Back to the top:"
   triple 2500

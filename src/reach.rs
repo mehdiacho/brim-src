@@ -209,7 +209,7 @@ impl App {
         };
         // The hover area and the edge push are in the edge frame; the bubble is in the content.
         let (x, y) = self.edge().to_frame(wx, wy);
-        let (pushed, island) = (self.pushed(x, y), self.edge().island());
+        let (pushed, island) = (self.pushed(x, y), self.settings.notch_edge.island());
         // The bell waits to be clicked.
         let solid = solid || (self.bubble.kind == Some(crate::bubble::Kind::Bell) && self.on_bubble(cx, cy));
         let button = left_button_down();
@@ -472,7 +472,7 @@ mod tests {
 
     #[test]
     fn window_buttons_are_asked_about_from_just_below() {
-        let o = Outline { x: 220.0, w: 200.0, h: 26.0, rx: 13.0, ry: 13.0, e: 0.0, y: 0.0, top: 0.0 };
+        let o = Outline { x: 220.0, w: 200.0, h: 26.0, rx: 13.0, ry: 13.0, e: 0.0, y: 0.0, top: 0.0, sq: (0.0, 0.0) };
         // On it, and a little below it, but not beside it nor far below.
         assert!(near(&o, 320.0, 10.0) && near(&o, 230.0, 26.0 + NEAR));
         assert!(!near(&o, 219.0, 10.0) && !near(&o, 421.0, 10.0) && !near(&o, 320.0, 27.0 + NEAR));
