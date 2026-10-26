@@ -60,6 +60,13 @@ const BATTERY_W: f32 = 22.0;
 const BATTERY_H: f32 = 12.0;
 /// Room for the times either side of the progress line.
 const TIME_W: f32 = 40.0;
+/// The page tabs: their centre line, an icon's width, the space between tabs, the capsule's
+/// height, and the room after an open tab's name.
+const TAB_Y: f32 = SIZE_EXPANDED.1 - 11.0;
+const TAB_W: f32 = 26.0;
+const TAB_GAP: f32 = 4.0;
+const TAB_H: f32 = 18.0;
+const TAB_NAME_PAD: f32 = 6.0;
 
 /// Middle of the record at the right end of a bar `w` wide.
 fn record_centre(w: f32) -> (f32, f32) {
@@ -95,6 +102,20 @@ pub enum Icon {
     Glyph(&'static str),
     /// A water drop, drawn as a path.
     Drop,
+}
+
+impl Page {
+    /// The glyph on its tab.
+    fn icon(self) -> Icon {
+        match self {
+            Page::Media => Icon::Glyph("\u{E8D6}"),
+            Page::Focus => Icon::Glyph("\u{E916}"),
+            Page::Water => Icon::Drop,
+            Page::Shelf => Icon::Glyph("\u{E7B8}"),
+            Page::Todo => Icon::Glyph("\u{E9D5}"),
+            Page::History => Icon::Glyph("\u{EA8F}"),
+        }
+    }
 }
 
 /// Per-frame drawing state behind `&self`, so page code can stay `&self`.
@@ -645,22 +666,53 @@ impl App {
         self.canvas.alpha.set(base);
         self.draw_ripple();
 
-        // Page arrows and dots.
-        let spread = self.spread();
-        self.round_button(Hit::PageBack, EL - spread + 17.0, MID_Y, 11.0, "\u{E76B}", CHIP);
-        self.round_button(Hit::PageNext, ER + spread - 17.0, MID_Y, 11.0, "\u{E76C}", CHIP);
-        let n = PAGES.len() as f32;
-        let (dot, gap, wide) = (4.0, 6.0, 14.0);
-        let total = (n - 1.0) * (dot + gap) + wide;
+        self.draw_tabs();
+    }
+
+    /// The page tabs along the bottom edge: an icon for each page, one click to get there. The
+    /// current one opens into a capsule with its name; the capsule slides and stretches between
+    /// them.
+    fn draw_tabs(&self) {
+        let fonts = &self.gfx.fonts;
+        let n = PAGES.len();
+        // Each tab is an icon wide, plus as much of its name as it's open.
+        let widths: Vec<f32> = PAGES.iter().zip(&self.tab_open).map(|(p, o)| TAB_W + o.x.clamp(0.0, 1.0) * (self.width(p.name(), &fonts.label) + TAB_NAME_PAD)).collect();
+        let total = widths.iter().sum::<f32>() + (n - 1) as f32 * TAB_GAP;
+        let mut lefts = Vec::with_capacity(n);
         let mut x = CX - total / 2.0;
-        let y = SIZE_EXPANDED.1 - 10.0;
-        for i in 0..PAGES.len() {
-            let on = i == self.page;
-            let w = if on { wide } else { dot };
-            let c = if on { WHITE } else if self.hot(Hit::Page(i as u8)) { GREY } else { DIM };
-            self.fill(rect(x, y - dot / 2.0, w, dot), dot / 2.0, c);
-            self.hit(Hit::Page(i as u8), rect(x - gap / 2.0, y - 7.0, w + gap, 14.0));
-            x += w + gap;
+        for w in &widths {
+            lefts.push(x);
+            x += w + TAB_GAP;
+        }
+
+        // The capsule, between the two tabs either side of where it is.
+        let at = self.tab_x.x.clamp(0.0, (n - 1) as f32);
+        let i = (at.floor() as usize).min(n - 2);
+        let f = at - i as f32;
+        let left = lefts[i] + (lefts[i + 1] - lefts[i]) * f;
+        let right = lefts[i] + widths[i] + (lefts[i + 1] + widths[i + 1] - lefts[i] - widths[i]) * f;
+        self.fill(rect(left, TAB_Y - TAB_H / 2.0, right - left, TAB_H), TAB_H / 2.0, CHIP);
+
+        for (i, page) in PAGES.iter().enumerate() {
+            let open = self.tab_open[i].x.clamp(0.0, 1.0);
+            let hot = self.hot(Hit::Page(i as u8));
+            let lit = if hot { 0.9 } else { 0.42 };
+            let colour = rgba(255, 255, 255, lit + (1.0 - lit) * open);
+            let cx = lefts[i] + TAB_W / 2.0;
+            match page.icon() {
+                Icon::Drop => self.drop_icon(cx, TAB_Y, 11.0, colour),
+                icon => self.icon(icon, cx, TAB_Y, 7.0, colour),
+            }
+            // The name comes in over the second half of the opening, so it never spills out.
+            let k = ((open - 0.5) * 2.0).clamp(0.0, 1.0);
+            if k > 0.01 {
+                let base = self.canvas.alpha.get();
+                self.canvas.alpha.set(base * k);
+                let r = rect(lefts[i] + TAB_W - 4.0, TAB_Y - TAB_H / 2.0, widths[i] - TAB_W + 4.0, TAB_H);
+                self.text(page.name(), &fonts.label, r, WHITE);
+                self.canvas.alpha.set(base);
+            }
+            self.hit(Hit::Page(i as u8), rect(lefts[i] - TAB_GAP / 2.0, TAB_Y - TAB_H / 2.0 - 2.0, widths[i] + TAB_GAP, TAB_H + 4.0));
         }
     }
 

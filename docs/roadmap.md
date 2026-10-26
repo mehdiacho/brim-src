@@ -45,6 +45,14 @@ dropped later.
 - Minimal mode keeps the resting notch at its small size; the mascot only shows outside it.
 - The tray menu stays open for switches, choices and Check for updates. Send feedback, About,
   install and Quit still close it.
+- **Page tabs (2026-10-26, branch `feat/page-tabs`):** the open panel's side arrows and page dots
+  are gone. A row of small icon tabs sits where the dots were, one per page (Media, Focus, Water,
+  Shelf, To-do, Notifications), so any page is one click away. The current tab opens into a
+  capsule with its name; on a switch the capsule slides and stretches to the new tab while the old
+  one closes (a spring per tab, one for the capsule). Other tabs brighten on hover. Pages slide in
+  from the side their tab is on. The wheel still pages, and still wraps from Notifications to
+  Media. Mehdi picked the name-in-the-capsule version over a name tip on hover. Tested live with
+  `bench\live\tabs-test.ps1`.
 
 ## 1. Shapes
 
@@ -133,7 +141,8 @@ dropped later.
 
 **History:** a slim, faded list on hover, scrollable; click one to act on it.
 - **Done (2026-10-24):** a Notifications page in the open panel. It's the last page, so it's one
-  step left of Media, and saved page numbers still point at the same pages.
+  step left of Media, and saved page numbers still point at the same pages. (Since the page tabs, it's
+  the bell at the end of the row.)
   - One line per notification, newest first, up to 40: icon, app, title, as much of the body
     as fits, and how long ago ("now", "5m", "3h", "2d"). Rows fade towards the bottom of the
     list, five fit at once, and the wheel scrolls a row a notch.

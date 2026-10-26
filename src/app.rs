@@ -156,7 +156,21 @@ pub enum Page {
     History,
 }
 
-/// History last, so saved page numbers keep their pages; it wraps round to the left of Media.
+impl Page {
+    /// The name its tab shows while it's the current page.
+    pub fn name(self) -> &'static str {
+        match self {
+            Page::Media => "Media",
+            Page::Focus => "Focus",
+            Page::Water => "Water",
+            Page::Shelf => "Shelf",
+            Page::Todo => "To-do",
+            Page::History => "Notifications",
+        }
+    }
+}
+
+/// History last, so saved page numbers keep their pages; the wheel wraps round from it to Media.
 pub const PAGES: [Page; 6] = [Page::Media, Page::Focus, Page::Water, Page::Shelf, Page::Todo, Page::History];
 
 /// Everything clickable. The drawing code registers each with its rectangle as it draws.
@@ -166,8 +180,6 @@ pub enum Hit {
     PlayPause,
     Next,
     Seek,
-    PageBack,
-    PageNext,
     Page(u8),
     FocusToggle,
     FocusReset,
@@ -244,6 +256,10 @@ pub struct App {
     pub level: Spring,
     /// Slide-in of the current page, 0 → 1.
     pub page_t: Spring,
+    /// The page tabs: where the capsule is, in tabs from the first, and how far each tab is
+    /// open to show its name (the current one is).
+    pub tab_x: Spring,
+    pub tab_open: [Spring; PAGES.len()],
 
     pub hover: bool,
     tracking: bool,
@@ -480,6 +496,8 @@ impl App {
                 a_osd: Spring::new(0.0, preset::CRITICAL),
                 level: Spring::new(0.0, preset::FAST),
                 page_t: Spring::new(1.0, preset::CRITICAL),
+                tab_x: Spring::new(page as f32, preset::DEFAULT),
+                tab_open: std::array::from_fn(|i| Spring::new(if i == page { 1.0 } else { 0.0 }, preset::DEFAULT)),
                 hover: false,
                 tracking: false,
                 hot: None,
@@ -551,8 +569,9 @@ impl App {
         }
     }
 
-    fn springs(&mut self) -> [&mut Spring; 15] {
+    fn springs(&mut self) -> [&mut Spring; 22] {
         let [bl, bt, bw, bh, ba] = self.bubble.springs();
+        let [o0, o1, o2, o3, o4, o5] = &mut self.tab_open;
         [
             &mut self.round,
             &mut self.see_through,
@@ -564,6 +583,13 @@ impl App {
             &mut self.a_osd,
             &mut self.level,
             &mut self.page_t,
+            &mut self.tab_x,
+            o0,
+            o1,
+            o2,
+            o3,
+            o4,
+            o5,
             bl,
             bt,
             bw,
@@ -1328,19 +1354,23 @@ impl App {
         self.retarget();
     }
 
-    /// Switch the expanded panel to page `i`, sliding it in from the side it came from.
+    /// Switch the expanded panel to page `i`, sliding it in from the side its tab is on.
     pub fn set_page(&mut self, i: usize) {
         let n = PAGES.len();
         let i = i % n;
         if i == self.page {
             return;
         }
-        self.page_dir = if (i + n - self.page) % n <= n / 2 { 1.0 } else { -1.0 };
+        self.page_dir = if i > self.page { 1.0 } else { -1.0 };
         self.release_focus();
         self.page = i;
         self.page_t.x = 0.0;
         self.page_t.v = 0.0;
         self.page_t.set(1.0);
+        self.tab_x.set(i as f32);
+        for (k, open) in self.tab_open.iter_mut().enumerate() {
+            open.set(if k == i { 1.0 } else { 0.0 });
+        }
         self.hot = None;
         self.settings.page = i;
         self.settings.save();
@@ -1612,7 +1642,6 @@ impl App {
 
     fn activate(&mut self, h: Hit) {
         let minute = self.now.1;
-        let n = PAGES.len();
         match h {
             Hit::Prev | Hit::PlayPause | Hit::Next => {
                 let cmd = match h {
@@ -1629,8 +1658,6 @@ impl App {
                 let _ = self.media_tx.send(cmd);
             }
             Hit::Seek => {}
-            Hit::PageBack => self.set_page(self.page + n - 1),
-            Hit::PageNext => self.set_page(self.page + 1),
             Hit::Page(i) => self.set_page(i as usize),
             Hit::FocusToggle => {
                 self.pomodoro.toggle();
