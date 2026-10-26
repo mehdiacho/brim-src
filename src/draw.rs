@@ -155,6 +155,13 @@ pub struct Canvas {
     widths: std::cell::RefCell<HashMap<(String, usize), f32>>,
 }
 
+impl Canvas {
+    /// Drop the measured widths, for text formats that were made again.
+    pub fn forget_widths(&self) {
+        self.widths.borrow_mut().clear();
+    }
+}
+
 impl App {
     /// (left, width, height, smaller corner radius) of the notch in DIPs.
     pub fn pill(&self) -> (f32, f32, f32, f32) {

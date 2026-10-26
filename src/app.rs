@@ -451,7 +451,7 @@ impl App {
             util::set_main_hwnd(hwnd);
             SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)?;
 
-            let gfx = Gfx::new(hwnd, pw as u32, ph as u32, scale)?;
+            let gfx = Gfx::new(hwnd, pw as u32, ph as u32, scale, settings.font)?;
             let brush = gfx.dc.CreateSolidColorBrush(&rgba(0, 0, 0, 1.0), None)?;
             let current = env!("CARGO_PKG_VERSION");
             let updated = !settings.version.is_empty() && settings.version != current;
@@ -691,6 +691,21 @@ impl App {
     }
 
 
+    /// Switch every bit of text to `font` straight away.
+    fn set_font(&mut self, font: crate::gfx::Font) {
+        self.settings.font = font;
+        self.settings.save();
+        if let Err(e) = self.gfx.set_font(font) {
+            log(format!("font change failed: {e}"));
+        }
+        // Widths and laid-out lines were measured in the old font.
+        self.canvas.forget_widths();
+        self.title_layout = None;
+        self.sheet.relayout();
+        self.retarget();
+        self.dirty = true;
+    }
+
     fn animating(&mut self) -> bool {
         if self.hidden {
             return false;
@@ -741,13 +756,14 @@ impl App {
 
     fn recreate_device(&mut self) {
         let (w, h, scale) = (self.gfx.width, self.gfx.height, self.gfx.scale);
-        match Gfx::new(self.hwnd, w, h, scale) {
+        match Gfx::new(self.hwnd, w, h, scale, self.settings.font) {
             Ok(g) => {
                 self.gfx = g;
                 if let Ok(b) = unsafe { self.gfx.dc.CreateSolidColorBrush(&rgba(0, 0, 0, 1.0), None) } {
                     self.brush = b;
                 }
                 self.title_layout = None;
+                self.canvas.forget_widths();
                 self.art_key = 0;
                 self.load_art();
                 self.on_shelf_thumbs();
@@ -1842,6 +1858,7 @@ impl App {
                 s.save();
                 self.retarget();
             }
+            tray::ID_FONT => self.set_font(self.settings.font.next()),
             tray::ID_BAR_BATTERY | tray::ID_BAR_CLOCK | tray::ID_BAR_RECORD | tray::ID_BAR_RIM => {
                 let s = &mut self.settings;
                 match cmd {

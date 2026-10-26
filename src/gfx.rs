@@ -148,25 +148,106 @@ fn text_format(
     }
 }
 
+/// The typeface for Brim's text, picked in the tray menu. All of them ship with Windows 11; the
+/// icons stay Segoe Fluent Icons whatever this is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Font {
+    #[default]
+    SegoeVariable,
+    SegoeUi,
+    Bahnschrift,
+    Cascadia,
+}
+
+impl Font {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "segoe_ui" => Font::SegoeUi,
+            "bahnschrift" => Font::Bahnschrift,
+            "cascadia" => Font::Cascadia,
+            _ => Font::SegoeVariable,
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Font::SegoeVariable => "segoe_variable",
+            Font::SegoeUi => "segoe_ui",
+            Font::Bahnschrift => "bahnschrift",
+            Font::Cascadia => "cascadia",
+        }
+    }
+
+    pub const LABELS: &'static [&'static str] = &["Segoe Variable", "Segoe UI", "Bahnschrift", "Cascadia"];
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Font::SegoeVariable => Font::SegoeUi,
+            Font::SegoeUi => Font::Bahnschrift,
+            Font::Bahnschrift => Font::Cascadia,
+            Font::Cascadia => Font::SegoeVariable,
+        }
+    }
+
+    /// Family names for small text and for big text (the clock, titles, lyrics). Only Segoe UI
+    /// Variable has separate cuts for the two.
+    fn families(self) -> (&'static str, &'static str) {
+        match self {
+            Font::SegoeVariable => ("Segoe UI Variable Text", "Segoe UI Variable Display"),
+            Font::SegoeUi => ("Segoe UI", "Segoe UI"),
+            Font::Bahnschrift => ("Bahnschrift", "Bahnschrift"),
+            Font::Cascadia => ("Cascadia Mono", "Cascadia Mono"),
+        }
+    }
+
+    /// Size against Segoe's, so wide faces still fit the layouts' fixed columns.
+    fn scale(self) -> f32 {
+        match self {
+            Font::Cascadia => 0.9,
+            _ => 1.0,
+        }
+    }
+}
+
+/// Whether Windows has a font family by this name (Segoe UI Variable is missing on Windows 10).
+fn installed(dwrite: &IDWriteFactory, family: &str) -> bool {
+    unsafe {
+        let mut fonts = None;
+        if dwrite.GetSystemFontCollection(&mut fonts, false).is_err() {
+            return false;
+        }
+        let Some(fonts) = fonts else { return false };
+        let (mut index, mut found) = (0, windows::core::BOOL(0));
+        fonts.FindFamilyName(&windows::core::HSTRING::from(family), &mut index, &mut found).is_ok() && found.as_bool()
+    }
+}
+
 impl Fonts {
-    fn new(dwrite: &IDWriteFactory) -> Result<Self> {
-        let ui = w!("Segoe UI Variable Text");
-        let display = w!("Segoe UI Variable Display");
+    fn new(dwrite: &IDWriteFactory, font: Font) -> Result<Self> {
+        let font = if installed(dwrite, font.families().0) { font } else { Font::SegoeUi };
+        let (ui, display) = font.families();
+        let (ui, display) = (windows::core::HSTRING::from(ui), windows::core::HSTRING::from(display));
+        let (ui, display) = (windows::core::PCWSTR(ui.as_ptr()), windows::core::PCWSTR(display.as_ptr()));
+        let k = font.scale();
         let icons = w!("Segoe Fluent Icons");
         let fonts = Self {
-            title: text_format(dwrite, &display, DWRITE_FONT_WEIGHT_SEMI_BOLD, 15.0)?,
-            body: text_format(dwrite, &ui, DWRITE_FONT_WEIGHT_NORMAL, 12.5)?,
-            small: text_format(dwrite, &ui, DWRITE_FONT_WEIGHT_NORMAL, 10.5)?,
-            clock: text_format(dwrite, &display, DWRITE_FONT_WEIGHT_SEMI_BOLD, 34.0)?,
+            title: text_format(dwrite, &display, DWRITE_FONT_WEIGHT_SEMI_BOLD, 15.0 * k)?,
+            body: text_format(dwrite, &ui, DWRITE_FONT_WEIGHT_NORMAL, 12.5 * k)?,
+            small: text_format(dwrite, &ui, DWRITE_FONT_WEIGHT_NORMAL, 10.5 * k)?,
+            clock: text_format(dwrite, &display, DWRITE_FONT_WEIGHT_SEMI_BOLD, 34.0 * k)?,
             icon: text_format(dwrite, &icons, DWRITE_FONT_WEIGHT_NORMAL, 14.0)?,
             icon_large: text_format(dwrite, &icons, DWRITE_FONT_WEIGHT_NORMAL, 20.0)?,
-            osd: text_format(dwrite, &ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.5)?,
-            tiny: text_format(dwrite, &ui, DWRITE_FONT_WEIGHT_NORMAL, 9.5)?,
-            label: text_format(dwrite, &ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.5)?,
-            big: text_format(dwrite, &display, DWRITE_FONT_WEIGHT_BOLD, 30.0)?,
+            osd: text_format(dwrite, &ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 12.5 * k)?,
+            tiny: text_format(dwrite, &ui, DWRITE_FONT_WEIGHT_NORMAL, 9.5 * k)?,
+            label: text_format(dwrite, &ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 11.5 * k)?,
+            big: text_format(dwrite, &display, DWRITE_FONT_WEIGHT_BOLD, 30.0 * k)?,
             icon_small: text_format(dwrite, &icons, DWRITE_FONT_WEIGHT_NORMAL, 10.0)?,
             icon_huge: text_format(dwrite, &icons, DWRITE_FONT_WEIGHT_NORMAL, 26.0)?,
-            lyric: text_format(dwrite, &display, DWRITE_FONT_WEIGHT_BOLD, 16.0)?,
+            lyric: text_format(dwrite, &display, DWRITE_FONT_WEIGHT_BOLD, 16.0 * k)?,
         };
         unsafe {
             fonts.lyric.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
@@ -180,7 +261,7 @@ impl Fonts {
 }
 
 impl Gfx {
-    pub fn new(hwnd: HWND, width: u32, height: u32, scale: f32) -> Result<Self> {
+    pub fn new(hwnd: HWND, width: u32, height: u32, scale: f32, font: Font) -> Result<Self> {
         unsafe {
             let d3d = create_device()?;
             let dxgi: IDXGIDevice = d3d.cast()?;
@@ -213,7 +294,7 @@ impl Gfx {
             dcomp.Commit()?;
 
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            let fonts = Fonts::new(&dwrite)?;
+            let fonts = Fonts::new(&dwrite, font)?;
 
             let caps = D2D1_STROKE_STYLE_PROPERTIES1 {
                 startCap: D2D1_CAP_STYLE_ROUND,
@@ -253,6 +334,12 @@ impl Gfx {
             self.dc.SetTarget(&bmp);
             self.dc.SetDpi(dpi, dpi);
         }
+        Ok(())
+    }
+
+    /// Make every text format again in `font`.
+    pub fn set_font(&mut self, font: Font) -> Result<()> {
+        self.fonts = Fonts::new(&self.dwrite, font)?;
         Ok(())
     }
 
