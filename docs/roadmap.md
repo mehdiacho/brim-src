@@ -61,6 +61,16 @@ dropped later.
   wider: the extra room is shared out between their parts, since they're already as narrow as
   what they hold. The Water settings card keeps its width and takes the room from the gap.
   Tested live with `bench\live\width-test.ps1` at −20, 0 and +60.
+- **Font choice (2026-10-26, branch `feat/font`):** Look → Font in the tray menu picks the face
+  for the notch, the open panel and the lyrics: Segoe Variable (the default, as before), Segoe UI,
+  Bahnschrift, or Cascadia (Cascadia Mono, drawn at 90 % so it fits the pages' fixed columns). All
+  four ship with Windows 11. It applies at once: the text formats are made again and the measured
+  widths, the title layout and the lyrics lines are dropped, so the bar resizes to its contents.
+  The icons stay Segoe Fluent Icons; the tray menu and the feedback box keep Segoe UI Variable.
+  The research is in `docs/fonts.md`. Tested live with `bench\live\font-test.ps1`. The menu click
+  itself wasn't driven, because the menu is its own window.
+  - **Still to do:** bundle Inter and/or Geist (OFL 1.1, 857 KB and 165 KB) through a DirectWrite
+    in-memory font collection. This waits for Mehdi's OK to download them.
 
 
 ## 1. Shapes
