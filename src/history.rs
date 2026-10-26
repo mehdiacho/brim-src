@@ -12,7 +12,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use windows::Win32::Graphics::Direct2D::{D2D1_ANTIALIAS_MODE_ALIASED, ID2D1BitmapBrush1};
 
 use crate::app::{App, Hit, PAGES, Page};
-use crate::draw::{Align, CL, CR, DIM, FAINT, GREY, Icon, Style, WHITE};
+use crate::draw::{Align, cl, cr, DIM, FAINT, GREY, Icon, Style, WHITE};
 use crate::notifications::{self, Toast};
 use crate::util::{rect, rgba, with_alpha};
 
@@ -163,24 +163,24 @@ impl App {
         let fonts = &self.gfx.fonts;
         let n = h.entries.len();
         // Beside the title, since the clock has the top right.
-        let x = CL + self.width(TITLE, &fonts.title) + 10.0;
+        let x = cl() + self.width(TITLE, &fonts.title) + 10.0;
         let style = if n == 0 { Style::Ghost } else { Style::Plain };
         self.pill_button(Hit::History(HistoryHit::Clear), rect(x, 9.0, 54.0, 22.0), None, "Clear", style);
 
         if n == 0 {
-            let (cx, cy) = (CL + 22.0, 92.0);
+            let (cx, cy) = (cl() + 22.0, 92.0);
             self.ring(cx, cy, 17.0, 1.5, DIM);
             self.icon(Icon::Glyph("\u{EA8F}"), cx, cy, 12.0, GREY);
-            self.text("No notifications", &fonts.title, rect(CL + 52.0, cy - 21.0, 300.0, 22.0), WHITE);
+            self.text("No notifications", &fonts.title, rect(cl() + 52.0, cy - 21.0, 300.0, 22.0), WHITE);
             let hint = "They'll collect here, including any that arrive during Do Not Disturb.";
-            self.text(hint, &fonts.small, rect(CL + 52.0, cy + 2.0, CR - CL - 52.0, 16.0), GREY);
+            self.text(hint, &fonts.small, rect(cl() + 52.0, cy + 2.0, cr() - cl() - 52.0, 16.0), GREY);
             return;
         }
 
-        let right = if h.overflows() { CR - 9.0 } else { CR };
+        let right = if h.overflows() { cr() - 9.0 } else { cr() };
         let off = h.offset();
         let now = ticks_now();
-        let list = rect(CL, LIST_TOP, CR - CL, LIST_BOTTOM - LIST_TOP);
+        let list = rect(cl(), LIST_TOP, cr() - cl(), LIST_BOTTOM - LIST_TOP);
         unsafe { self.gfx.dc.PushAxisAlignedClip(&list, D2D1_ANTIALIAS_MODE_ALIASED) };
         for (i, e) in h.entries.iter().enumerate() {
             let y = LIST_TOP + i as f32 * ROW_H - off;
@@ -199,8 +199,8 @@ impl App {
             let span = LIST_BOTTOM - LIST_TOP;
             let thumb = (span * ROWS as f32 / n as f32).max(12.0);
             let along = (off / (h.max_scroll() as f32 * ROW_H)).clamp(0.0, 1.0);
-            self.fill(rect(CR - 3.0, LIST_TOP + 2.0, 3.0, span - 4.0), 1.5, FAINT);
-            self.fill(rect(CR - 3.0, LIST_TOP + 2.0 + (span - 4.0 - thumb) * along, 3.0, thumb), 1.5, DIM);
+            self.fill(rect(cr() - 3.0, LIST_TOP + 2.0, 3.0, span - 4.0), 1.5, FAINT);
+            self.fill(rect(cr() - 3.0, LIST_TOP + 2.0 + (span - 4.0 - thumb) * along, 3.0, thumb), 1.5, DIM);
         }
     }
 
@@ -213,10 +213,10 @@ impl App {
         let a = if hot { 1.0 } else { fade };
         let cy = y + ROW_H / 2.0;
         if hot {
-            self.fill(rect(CL - 4.0, y + 1.0, right - CL + 4.0, ROW_H - 2.0), 6.0, FAINT);
+            self.fill(rect(cl() - 4.0, y + 1.0, right - cl() + 4.0, ROW_H - 2.0), 6.0, FAINT);
         }
 
-        let tile = rect(CL, cy - ICON / 2.0, ICON, ICON);
+        let tile = rect(cl(), cy - ICON / 2.0, ICON, ICON);
         match &e.icon {
             Some(brush) => {
                 let base = self.canvas.alpha.get();
@@ -226,7 +226,7 @@ impl App {
             }
             None => {
                 self.fill(tile, 4.5, with_alpha(DIM, a));
-                self.icon(Icon::Glyph("\u{EA8F}"), CL + ICON / 2.0, cy, 5.0, rgba(255, 255, 255, 0.8 * a));
+                self.icon(Icon::Glyph("\u{EA8F}"), cl() + ICON / 2.0, cy, 5.0, rgba(255, 255, 255, 0.8 * a));
             }
         }
 
@@ -246,7 +246,7 @@ impl App {
         }
 
         // App, then the title, then as much of the body as fits, on one line.
-        let mut x = CL + ICON + 8.0;
+        let mut x = cl() + ICON + 8.0;
         let app_w = self.width(&t.app, &fonts.small).min(110.0);
         self.text(&t.app, &fonts.small, rect(x, y, app_w, ROW_H), with_alpha(GREY, a * 0.85));
         x += app_w + 8.0;
@@ -261,9 +261,9 @@ impl App {
         if live {
             if hot {
                 self.hit(remove, rect(right - 20.0, y, 20.0, ROW_H));
-                self.hit(row, rect(CL - 4.0, y, right - 20.0 - CL + 4.0, ROW_H));
+                self.hit(row, rect(cl() - 4.0, y, right - 20.0 - cl() + 4.0, ROW_H));
             } else {
-                self.hit(row, rect(CL - 4.0, y, right - CL + 4.0, ROW_H));
+                self.hit(row, rect(cl() - 4.0, y, right - cl() + 4.0, ROW_H));
             }
         }
     }
@@ -288,7 +288,7 @@ impl App {
     /// Mouse wheel over the page at (x, y) in DIPs. True if the list scrolled (so the page
     /// shouldn't change).
     pub fn history_scroll(&mut self, delta: i32, x: f32, y: f32) -> bool {
-        let over = (CL..CR).contains(&x) && (LIST_TOP..LIST_BOTTOM).contains(&y);
+        let over = (cl()..cr()).contains(&x) && (LIST_TOP..LIST_BOTTOM).contains(&y);
         if !self.history.overflows() || !over {
             self.history.wheel = 0;
             return false;

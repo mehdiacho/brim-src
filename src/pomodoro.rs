@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 
 use crate::app::{App, Hit};
-use crate::draw::{Align, CHIP, CL, CR, GREY, Style, WHITE};
+use crate::draw::{Align, CHIP, cl, cr, GREY, Style, WHITE};
 use crate::util::{rect, rgba, with_alpha};
 
 pub const ROUNDS: u32 = 4;
@@ -136,7 +136,7 @@ impl App {
         let tint = p.mode.color();
 
         // Ring that empties as the phase runs, with a soft glow while it's running.
-        let (cx, cy, r) = (CL + 50.0, 92.0, 40.0);
+        let (cx, cy, r) = (cl() + 50.0, 92.0, 40.0);
         if p.running() {
             self.ring(cx, cy, r, 17.0, with_alpha(tint, 0.06));
             self.ring(cx, cy, r, 11.0, with_alpha(tint, 0.12));
@@ -146,7 +146,7 @@ impl App {
         let glyph = if p.mode == Mode::Focus { "\u{E916}" } else { "\u{E708}" };
         self.text_at(glyph, &fonts.icon_huge, rect(cx - r, cy - r, 2.0 * r, 2.0 * r), WHITE, Align::Centre);
 
-        let tx = CL + 112.0;
+        let tx = cl() + 112.0;
         self.text(&p.clock(), &fonts.clock, rect(tx, 38.0, 170.0, 46.0), WHITE);
         let label = match p.mode {
             Mode::Focus => format!("Focus · round {} of {ROUNDS}", p.round + 1),
@@ -154,7 +154,7 @@ impl App {
         };
         self.text(&label, &fonts.body, rect(tx + 2.0, 84.0, 220.0, 18.0), GREY);
 
-        let px = CR - 22.0;
+        let px = cr() - 22.0;
         let play = if p.running() { "\u{E769}" } else { "\u{E768}" };
         self.round_button(Hit::FocusToggle, px, 62.0, 21.0, play, tint);
         self.round_button(Hit::FocusReset, px - 52.0, 62.0, 16.0, "\u{E72C}", CHIP);

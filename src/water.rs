@@ -4,7 +4,7 @@
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 
 use crate::app::{App, Hit};
-use crate::draw::{Align, CL, CR, DIM, FAINT, GREY, Icon, RED, Style, WHITE};
+use crate::draw::{Align, cl, cr, DIM, FAINT, GREY, Icon, RED, Style, WHITE};
 use crate::util::{hhmm, load_pairs, rect, rgba, save_text, with_alpha};
 
 pub const BLUE: D2D1_COLOR_F = rgba(80, 170, 255, 1.0);
@@ -14,6 +14,8 @@ const SLOT: u32 = 15;
 pub const SNOOZE_MIN: u32 = 10;
 const BOTTLE_STEP: u32 = 50;
 const HOUR_STEP: u32 = 30;
+/// Width of the reminders card on the settings view.
+const CARD_W: f32 = 96.0;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum View {
@@ -248,35 +250,35 @@ impl App {
         let fonts = &self.gfx.fonts;
 
         let amount = litres(w.taken);
-        self.text(&amount, &fonts.big, rect(CL, 34.0, 140.0, 42.0), WHITE);
+        self.text(&amount, &fonts.big, rect(cl(), 34.0, 140.0, 42.0), WHITE);
         let aw = self.width(&amount, &fonts.big);
-        self.text(&format!("/ {} L", litres(w.goal)), &fonts.body, rect(CL + aw + 6.0, 46.0, 90.0, 26.0), GREY);
+        self.text(&format!("/ {} L", litres(w.goal)), &fonts.body, rect(cl() + aw + 6.0, 46.0, 90.0, 26.0), GREY);
 
         // Reminder switch with a bell on the knob.
-        let sw = rect(CL + 190.0, 44.0, 40.0, 22.0);
+        let sw = rect(cl() + 190.0, 44.0, 40.0, 22.0);
         self.toggle_switch(Hit::WaterBell, sw, w.remind, BLUE, "\u{EA8F}");
 
         let state = if w.remind { "reminders on" } else { "reminders off" };
-        self.text(&format!("Today · {}% · {state}", w.percent()), &fonts.small, rect(CL, 76.0, 230.0, 16.0), GREY);
+        self.text(&format!("Today · {}% · {state}", w.percent()), &fonts.small, rect(cl(), 76.0, 230.0, 16.0), GREY);
         let frac = (w.taken as f32 / w.goal.max(1) as f32).min(1.0);
-        self.fill(rect(CL, 98.0, 230.0, 5.0), 2.5, DIM);
-        self.fill(rect(CL, 98.0, (230.0 * frac).max(5.0), 5.0), 2.5, BLUE);
+        self.fill(rect(cl(), 98.0, 230.0, 5.0), 2.5, DIM);
+        self.fill(rect(cl(), 98.0, (230.0 * frac).max(5.0), 5.0), 2.5, BLUE);
 
-        self.pill_button(Hit::Drink, rect(CL, 112.0, 98.0, 28.0), Some(Icon::Drop), "Drink", Style::Tint(BLUE));
-        self.pill_button(Hit::WaterSettings, rect(CL + 106.0, 112.0, 104.0, 28.0), Some(Icon::Glyph("\u{E713}")), "Settings", Style::Plain);
+        self.pill_button(Hit::Drink, rect(cl(), 112.0, 98.0, 28.0), Some(Icon::Drop), "Drink", Style::Tint(BLUE));
+        self.pill_button(Hit::WaterSettings, rect(cl() + 106.0, 112.0, 104.0, 28.0), Some(Icon::Glyph("\u{E713}")), "Settings", Style::Plain);
 
-        let divider = CL + 248.0;
+        let divider = cl() + 248.0;
         self.fill(rect(divider, 42.0, 1.0, 100.0), 0.0, FAINT);
 
         // Sub-page dots for the right-hand panel.
         for i in 0..2u8 {
             let on = w.sub == i;
-            let (dx, dy) = (CR - 20.0 + i as f32 * 10.0, 40.0);
+            let (dx, dy) = (cr() - 20.0 + i as f32 * 10.0, 40.0);
             self.circle(dx, dy, if on { 3.0 } else { 2.5 }, if on { WHITE } else { DIM });
             self.hit(Hit::WaterSub(i), rect(dx - 5.0, dy - 6.0, 10.0, 12.0));
         }
 
-        let (rx, rw) = (divider + 14.0, CR - divider - 14.0);
+        let (rx, rw) = (divider + 14.0, cr() - divider - 14.0);
         if w.sub == 0 {
             let (cx, cy, r) = (rx + rw / 2.0, 92.0, 38.0);
             self.ring(cx, cy, r, 7.0, DIM);
@@ -324,7 +326,7 @@ impl App {
     fn draw_water_settings(&self) {
         let w = &self.water;
         let fonts = &self.gfx.fonts;
-        let row = |label: &str, cy: f32| self.text(label, &fonts.osd, rect(CL, cy - 10.0, 56.0, 20.0), WHITE);
+        let row = |label: &str, cy: f32| self.text(label, &fonts.osd, rect(cl(), cy - 10.0, 56.0, 20.0), WHITE);
         let stepper = |minus: Hit, plus: Hit, x: f32, cy: f32, value: &str, vw: f32| {
             self.round_button(minus, x + 11.0, cy, 11.0, "\u{E738}", crate::draw::CHIP);
             self.text_at(value, &fonts.osd, rect(x + 24.0, cy - 10.0, vw, 20.0), WHITE, Align::Centre);
@@ -332,22 +334,23 @@ impl App {
         };
 
         row("Bottle", 52.0);
-        stepper(Hit::Bottle(false), Hit::Bottle(true), CL + 54.0, 52.0, &format!("{} ml", w.bottle), 62.0);
+        stepper(Hit::Bottle(false), Hit::Bottle(true), cl() + 54.0, 52.0, &format!("{} ml", w.bottle), 62.0);
         let note = format!("{} ml a sip · {} per bottle", w.sip(), w.per_bottle());
-        self.text(&note, &fonts.small, rect(CL + 178.0, 44.0, 146.0, 16.0), GREY);
+        self.text(&note, &fonts.small, rect(cl() + 178.0, 44.0, 146.0, 16.0), GREY);
 
         row("Goal", 87.0);
         for (i, g) in GOALS.iter().enumerate() {
             let style = if w.goal == *g { Style::Tint(BLUE) } else { Style::Plain };
-            self.pill_button(Hit::Goal(i as u8), rect(CL + 54.0 + i as f32 * 64.0, 74.0, 58.0, 26.0), None, &format!("{} L", litres(*g)), style);
+            self.pill_button(Hit::Goal(i as u8), rect(cl() + 54.0 + i as f32 * 64.0, 74.0, 58.0, 26.0), None, &format!("{} L", litres(*g)), style);
         }
 
         row("Hours", 122.0);
-        stepper(Hit::StartTime(false), Hit::StartTime(true), CL + 54.0, 122.0, &hhmm(w.start), 46.0);
-        self.text_at("to", &fonts.small, rect(CL + 160.0, 114.0, 22.0, 16.0), GREY, Align::Centre);
-        stepper(Hit::EndTime(false), Hit::EndTime(true), CL + 184.0, 122.0, &hhmm(w.end), 46.0);
+        stepper(Hit::StartTime(false), Hit::StartTime(true), cl() + 54.0, 122.0, &hhmm(w.start), 46.0);
+        self.text_at("to", &fonts.small, rect(cl() + 160.0, 114.0, 22.0, 16.0), GREY, Align::Centre);
+        stepper(Hit::EndTime(false), Hit::EndTime(true), cl() + 184.0, 122.0, &hhmm(w.end), 46.0);
 
-        let card = rect(CL + 332.0, 38.0, CR - CL - 332.0, 70.0);
+        // A fixed width from the right edge, so a narrower panel takes the room from the gap.
+        let card = rect(cr() - CARD_W, 38.0, CARD_W, 70.0);
         self.fill(card, 12.0, with_alpha(BLUE, 0.12));
         self.text_at(&w.slots().to_string(), &fonts.title, rect(card.left, 42.0, card.right - card.left, 22.0), BLUE, Align::Centre);
         self.text_at("reminders", &fonts.tiny, rect(card.left, 63.0, card.right - card.left, 13.0), GREY, Align::Centre);

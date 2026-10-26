@@ -13,7 +13,8 @@ use crate::menu::Item;
 
 use crate::app::WM_TRAY;
 use crate::bubble::ToastStyle;
-use crate::settings::{BAR_BATTERY_LABELS, BAR_CLOCK_LABELS, Settings};
+use crate::settings::{BAR_BATTERY_LABELS, BAR_CLOCK_LABELS, BAR_WIDTH_MAX, BAR_WIDTH_MIN, BAR_WIDTH_STEP, Settings};
+
 use crate::shape::{Roundness, Shape};
 use crate::update::Status;
 use crate::util::{self, wide};
@@ -40,6 +41,7 @@ pub const ID_BAR_BATTERY: u32 = 18;
 pub const ID_BAR_CLOCK: u32 = 19;
 pub const ID_BAR_RECORD: u32 = 20;
 pub const ID_BAR_RIM: u32 = 21;
+pub const ID_BAR_WIDTH: u32 = 22;
 
 /// Sent as the tray callback's lParam when a balloon is clicked.
 pub const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
@@ -87,10 +89,10 @@ pub fn remove(hwnd: HWND) {
     }
 }
 
-/// Show Brim's menu at the cursor. Switches, choices and Check for updates call `apply` with
-/// their id and leave the menu open; the return value is the command that closed it (0 if it was
+/// Show Brim's menu at the cursor. Switches, choices, the width slider and Check for updates call
+/// `apply` with their id (and the slider's value) and leave the menu open; the return value is the command that closed it (0 if it was
 /// dismissed).
-pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, autostart: bool, update: &Status, apply: impl FnMut(u32) + 'static) -> u32 {
+pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, autostart: bool, update: &Status, apply: impl FnMut(u32, i32) + 'static) -> u32 {
     let action = |id, icon, label: &str| Item::Action { id, icon, label: label.to_string(), accent: false, enabled: true, stay: false };
     let toggle = |id, icon, label: &str, on| Item::Toggle { id, icon, label: label.to_string(), on };
     let mut items = vec![Item::Header {
@@ -126,6 +128,7 @@ pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, autostart: bool, upda
         Item::Choice { id: ID_BAR_CLOCK, icon: "\u{E823}", label: "Clock".into(), options: BAR_CLOCK_LABELS, index: settings.bar_clock_index() },
         toggle(ID_BAR_RECORD, "\u{E8D6}", "Record with music", settings.bar_record),
         toggle(ID_BAR_RIM, "\u{E9D2}", "Progress along the edge", settings.bar_rim),
+        Item::Slider { id: ID_BAR_WIDTH, icon: "\u{E740}", label: "Width".into(), min: BAR_WIDTH_MIN, max: BAR_WIDTH_MAX, step: BAR_WIDTH_STEP, value: settings.bar_width },
         Item::Separator,
         Item::Label("Updates"),
         Item::Action { id: ID_CHECK, icon: "\u{E895}", label: "Check for updates".into(), accent: false, enabled: true, stay: true },

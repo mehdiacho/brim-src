@@ -431,6 +431,7 @@ impl App {
             RegisterClassExW(&class);
 
             let mut settings = Settings::load();
+            crate::draw::set_widen(settings.bar_width);
             let (x, y, pw, ph, scale) = placement(settings.toast_style.extra_width());
             let hwnd = CreateWindowExW(
                 // Layered so that WS_EX_TRANSPARENT can make the resting notch click-through.
@@ -665,13 +666,30 @@ impl App {
         let (first, last) = (parts.first()?.0, parts.last()?.0);
         let pad = |p| if p == crate::draw::BarPart::Record { crate::draw::RECORD_PAD } else { crate::draw::BAR_PAD };
         let inner: f32 = parts.iter().map(|p| p.1).sum::<f32>() + crate::draw::BAR_GAP * (parts.len() - 1) as f32;
-        Some(((pad(first) + inner + pad(last)).max(crate::draw::BAR_MIN_W), SIZE_LIVE.1))
+        let spare = crate::draw::widen().max(0.0);
+        Some(((pad(first) + inner + pad(last)).max(crate::draw::BAR_MIN_W) + spare, SIZE_LIVE.1))
     }
 
     /// The open panel's width: wider while the Media page is split for the lyrics.
     fn expanded_w(&self) -> f32 {
-        SIZE_EXPANDED.0 + if self.lyrics_split() { crate::sheet::EXTRA } else { 0.0 }
+        crate::draw::panel_w() + if self.lyrics_split() { crate::sheet::EXTRA } else { 0.0 }
     }
+
+    /// The menu's width slider moved: the notch follows at once, springing to its new size.
+    pub fn set_bar_width(&mut self, w: i32) {
+        let w = crate::settings::tidy_width(w);
+        if w == self.settings.bar_width {
+            return;
+        }
+        self.settings.bar_width = w;
+        self.settings.save();
+        crate::draw::set_widen(w);
+        // The lyrics column's lines were laid out for the old width.
+        self.sheet.relayout();
+        self.retarget();
+        self.dirty = true;
+    }
+
 
     fn animating(&mut self) -> bool {
         if self.hidden {
@@ -1987,9 +2005,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     (a.settings.clone(), a.user_hidden)
                 });
                 if let Some((settings, hidden)) = state {
-                    let apply = |c| {
-                        with_app(|a| a.command(c));
+                    let apply = |c, v| {
+                        with_app(|a| if c == tray::ID_BAR_WIDTH { a.set_bar_width(v) } else { a.command(c) });
                     };
+
                     let cmd = tray::menu(hwnd, &settings, hidden, tray::autostart_enabled(), &update::status(), apply);
                     unsafe {
                         let _ = KillTimer(Some(hwnd), T_MENU);

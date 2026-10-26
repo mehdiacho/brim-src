@@ -12,7 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
 
 use crate::app::{App, Hit, PAGES, Page};
 use crate::chime::{self, Chime};
-use crate::draw::{Align, CL, CR, DIM, FAINT, GREEN, GREY, Icon, RED, Style, WHITE};
+use crate::draw::{Align, cl, cr, DIM, FAINT, GREEN, GREY, Icon, RED, Style, WHITE};
 use crate::textline::{TextLine, clipboard_text, first_line};
 use crate::util::{LAST_MINUTE, hhmm, load_pairs, rect, rgba, save_text, with_alpha};
 
@@ -530,11 +530,11 @@ impl Todo {
 }
 
 fn title_box() -> D2D_RECT_F {
-    rect(CL, 40.0, CR - CL, FIELD_H)
+    rect(cl(), 40.0, cr() - cl(), FIELD_H)
 }
 
 fn time_box() -> D2D_RECT_F {
-    rect(CL, 76.0, TIME_W, FIELD_H)
+    rect(cl(), 76.0, TIME_W, FIELD_H)
 }
 
 impl App {
@@ -550,7 +550,7 @@ impl App {
         let fonts = &self.gfx.fonts;
         let (done, total) = todo.progress();
 
-        let edit = rect(CR - 54.0, 37.0, 54.0, 22.0);
+        let edit = rect(cr() - 54.0, 37.0, 54.0, 22.0);
         let toggle = Hit::Todo(TodoHit::EditToggle);
         match (todo.edit_mode, total) {
             (true, _) => self.pill_button(toggle, edit, None, "Done", Style::Tint(GREEN)),
@@ -561,12 +561,12 @@ impl App {
         self.pill_button(Hit::Todo(TodoHit::Add), add, Some(Icon::Glyph("\u{E710}")), "Add", Style::Plain);
 
         if total == 0 {
-            let (cx, cy) = (CL + 22.0, 98.0);
+            let (cx, cy) = (cl() + 22.0, 98.0);
             self.ring(cx, cy, 17.0, 1.5, DIM);
             self.icon(Icon::Glyph("\u{E73E}"), cx, cy, 12.0, GREY);
-            self.text("Nothing planned yet", &fonts.title, rect(CL + 52.0, cy - 21.0, 300.0, 22.0), WHITE);
+            self.text("Nothing planned yet", &fonts.title, rect(cl() + 52.0, cy - 21.0, 300.0, 22.0), WHITE);
             let hint = "Add a task, and give it a time if you'd like a nudge when it starts.";
-            self.text(hint, &fonts.small, rect(CL + 52.0, cy + 2.0, CR - CL - 52.0, 16.0), GREY);
+            self.text(hint, &fonts.small, rect(cl() + 52.0, cy + 2.0, cr() - cl() - 52.0, 16.0), GREY);
             return;
         }
 
@@ -575,17 +575,17 @@ impl App {
             (d, n) if d == n => format!("All {n} done"),
             (d, n) => format!("{d} of {n} done"),
         };
-        self.text(&summary, &fonts.body, rect(CL, 38.0, 150.0, 20.0), GREY);
-        let (bx, bw) = (CL + self.width(&summary, &fonts.body) + 10.0, 64.0);
+        self.text(&summary, &fonts.body, rect(cl(), 38.0, 150.0, 20.0), GREY);
+        let (bx, bw) = (cl() + self.width(&summary, &fonts.body) + 10.0, 64.0);
         self.fill(rect(bx, 46.0, bw, 4.0), 2.0, DIM);
         if done > 0 {
             self.fill(rect(bx, 46.0, (bw * done as f32 / total as f32).max(4.0), 4.0), 2.0, GREEN);
         }
 
-        let right = if todo.overflows() { CR - 9.0 } else { CR };
+        let right = if todo.overflows() { cr() - 9.0 } else { cr() };
         let off = todo.offset();
         let minute = self.now.1;
-        let list = rect(CL, LIST_TOP, CR - CL, LIST_BOTTOM - LIST_TOP);
+        let list = rect(cl(), LIST_TOP, cr() - cl(), LIST_BOTTOM - LIST_TOP);
         unsafe { self.gfx.dc.PushAxisAlignedClip(&list, D2D1_ANTIALIAS_MODE_ALIASED) };
         for (i, task) in todo.tasks.iter().enumerate() {
             let y = LIST_TOP + i as f32 * ROW_H - off;
@@ -602,8 +602,8 @@ impl App {
             let h = LIST_BOTTOM - LIST_TOP;
             let thumb = (h * ROWS as f32 / total as f32).max(12.0);
             let along = (off / (todo.max_scroll() as f32 * ROW_H)).clamp(0.0, 1.0);
-            self.fill(rect(CR - 3.0, LIST_TOP + 2.0, 3.0, h - 4.0), 1.5, FAINT);
-            self.fill(rect(CR - 3.0, LIST_TOP + 2.0 + (h - 4.0 - thumb) * along, 3.0, thumb), 1.5, DIM);
+            self.fill(rect(cr() - 3.0, LIST_TOP + 2.0, 3.0, h - 4.0), 1.5, FAINT);
+            self.fill(rect(cr() - 3.0, LIST_TOP + 2.0 + (h - 4.0 - thumb) * along, 3.0, thumb), 1.5, DIM);
         }
     }
 
@@ -616,7 +616,7 @@ impl App {
         let row = Hit::Todo(TodoHit::Row(task.id));
         let delete = Hit::Todo(TodoHit::Delete(task.id));
 
-        let band = rect(CL, y + 1.0, right - CL, ROW_H - 2.0);
+        let band = rect(cl(), y + 1.0, right - cl(), ROW_H - 2.0);
         if now {
             self.fill(band, 6.0, with_alpha(GREEN, 0.12));
         }
@@ -624,7 +624,7 @@ impl App {
             self.fill(band, 6.0, FAINT);
         }
 
-        let bx = CL + 10.0;
+        let bx = cl() + 10.0;
         if task.done {
             self.circle(bx, cy, 7.0, with_alpha(GREEN, if self.hot(check) { 1.0 } else { 0.8 }));
             self.icon(Icon::Glyph("\u{E73E}"), bx, cy, 5.0, WHITE);
@@ -641,7 +641,7 @@ impl App {
             self.icon(Icon::Glyph("\u{E74D}"), dx, cy, 5.0, WHITE);
             tr = dx - 16.0;
             if live {
-                self.hit(row, rect(CL + 22.0, y, tr + 4.0 - CL - 22.0, ROW_H));
+                self.hit(row, rect(cl() + 22.0, y, tr + 4.0 - cl() - 22.0, ROW_H));
                 self.hit(delete, rect(dx - 10.0, y, 20.0, ROW_H));
             }
         }
@@ -656,7 +656,7 @@ impl App {
             tr -= 16.0;
         }
 
-        let tx = CL + 26.0;
+        let tx = cl() + 26.0;
         let ink = if task.done { with_alpha(WHITE, 0.38) } else { WHITE };
         self.text(&task.title, &fonts.body, rect(tx, y, tr - tx, ROW_H), ink);
         if task.done {
@@ -664,7 +664,7 @@ impl App {
             self.line(tx, cy + 1.0, tx + w, cy + 1.0, ink, 1.0);
         }
         if live {
-            self.hit(check, rect(CL, y, 22.0, ROW_H));
+            self.hit(check, rect(cl(), y, 22.0, ROW_H));
         }
     }
 
@@ -698,7 +698,7 @@ impl App {
         }
 
         let hx = tm.right + 12.0;
-        let hint = rect(hx, tm.top, CR - hx, FIELD_H);
+        let hint = rect(hx, tm.top, cr() - hx, FIELD_H);
         match (error, parse_time(&f.time)) {
             (Some(e), _) => self.text(e, &fonts.small, hint, RED),
             (None, Some((Some(start), end))) => {
@@ -712,10 +712,10 @@ impl App {
         }
 
         let keys = if self.focused { "Enter saves · Esc cancels" } else { "Click a field to keep typing" };
-        self.text(keys, &fonts.small, rect(CL, BUTTONS_Y, CR - CL - 186.0, FIELD_H), with_alpha(GREY, 0.8));
+        self.text(keys, &fonts.small, rect(cl(), BUTTONS_Y, cr() - cl() - 186.0, FIELD_H), with_alpha(GREY, 0.8));
         let save = if f.valid() { Style::Tint(GREEN) } else { Style::Ghost };
-        self.pill_button(Hit::Todo(TodoHit::Save), rect(CR - 86.0, BUTTONS_Y, 86.0, FIELD_H), Some(Icon::Glyph("\u{E73E}")), "Save", save);
-        self.pill_button(Hit::Todo(TodoHit::Cancel), rect(CR - 178.0, BUTTONS_Y, 86.0, FIELD_H), None, "Cancel", Style::Plain);
+        self.pill_button(Hit::Todo(TodoHit::Save), rect(cr() - 86.0, BUTTONS_Y, 86.0, FIELD_H), Some(Icon::Glyph("\u{E73E}")), "Save", save);
+        self.pill_button(Hit::Todo(TodoHit::Cancel), rect(cr() - 178.0, BUTTONS_Y, 86.0, FIELD_H), None, "Cancel", Style::Plain);
     }
 
     /// A text field's box: green edge while typing in it, red when what's in it won't do.
@@ -852,7 +852,7 @@ impl App {
     /// Mouse wheel over the page at (x, y) in DIPs. True if the list scrolled (so the page
     /// shouldn't change).
     pub fn todo_scroll(&mut self, delta: i32, x: f32, y: f32) -> bool {
-        let over = (CL..CR).contains(&x) && (LIST_TOP..LIST_BOTTOM).contains(&y);
+        let over = (cl()..cr()).contains(&x) && (LIST_TOP..LIST_BOTTOM).contains(&y);
         if self.todo.form.is_some() || !self.todo.overflows() || !over {
             self.todo.wheel = 0;
             return false;
