@@ -235,6 +235,9 @@ From `docs/roadmap.md`, roughly in order:
 - 2026-10-26 (`7ff9e8db`): the "Notch bar" settings (battery / clock / record) are on branch
   `feat/bar-items` off phase3, tested live with music playing (`bar-test.ps1`). Not merged into
   phase3, pushed or released yet.
+- 2026-10-26 (`f63c3138`): on the same branch, `1f8ba9b` makes the bar compact (sized from its
+  parts), the battery Windows-style with the bolt inside, adds the record's progress ring and puts
+  the edge progress line behind `bar_rim` (off by default). Checked in `bar-sheet.png`.
 - Live tests that click: a real notification can arrive mid-test and cover the panel. Keep
   `toast_style=bell` while testing and check the panel is showing before each click, as
   `nudge-test.ps1` does. A posted button-down isn't backed by the real button, so a real mouse

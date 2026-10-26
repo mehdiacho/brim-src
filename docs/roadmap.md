@@ -225,6 +225,11 @@ uses (section 4).
     icon and percentage), the clock (off, time, or date and time; the bar widens by 64 for the
     date) and the record with music. With nothing on, the notch falls back to the small pill;
     with the record off, the art fades in with the panel instead of growing from the label.
+  - The bar is as wide as what it shows: the parts sit side by side, 8 apart, and the record
+    sits in the rounded end. The battery follows Windows 11: a thin outline whose fill shows the
+    charge (green while charging, red when low) with a solid white bolt inside it. A ring around
+    the record fills as the song plays. The progress line along the notch edge is off by
+    default now; "Progress along the edge" in the tray menu brings it back.
   - Still to do: pick a font.
 
 ## 4. More than one thing at once
