@@ -153,6 +153,9 @@ pub struct Canvas {
     /// The album art is drawn once, on its own, moving between the live notch and the open
     /// panel; the layers leave it out.
     pub shared_art: std::cell::Cell<bool>,
+    /// From the content frame to the window this frame (see `edge.rs`): transforms set while
+    /// drawing are made on top of it.
+    pub base: std::cell::Cell<Matrix3x2>,
     widths: std::cell::RefCell<HashMap<(String, usize), f32>>,
 }
 
@@ -425,9 +428,14 @@ impl App {
         self.canvas.off_x.set(0.0);
         let o = self.body_outline();
         let see = self.see_through.x.clamp(0.0, 1.0);
+        // The outline is drawn in the edge frame and what it shows in the content frame.
+        let (frame, content) = (self.edge().matrix(), self.content_matrix(&o));
+        self.canvas.base.set(content);
+        unsafe { dc.SetTransform(&frame) };
         // The bubble and its bridge go under the notch, so the notch's own edge stays on top.
         self.fill_bubble(&o);
         if o.w >= 1.0 && o.h >= 1.0 && self.begin_body(&o, 1.0 - (1.0 - SEE_THROUGH) * see) {
+            unsafe { dc.SetTransform(&content) };
             self.canvas.alpha.set(1.0);
             self.canvas.hits_on.set(false);
             self.canvas.shared_art.set(self.art_morphs());
@@ -463,6 +471,7 @@ impl App {
                 self.draw_shared_art();
             }
             self.end_body();
+            unsafe { dc.SetTransform(&frame) };
             self.draw_lit_rim(&o, self.reach.lit.x.clamp(0.0, 1.0));
             self.draw_edge_cue(&o, self.reach.cue.x.clamp(0.0, 1.0));
         }
@@ -671,7 +680,7 @@ impl App {
         // The media page is laid out as if unwidened; it moves left as the panel widens.
         let off = if page == Page::Media { off - self.spread() } else { off };
         self.canvas.off_x.set(off);
-        unsafe { self.gfx.dc.SetTransform(&Matrix3x2::translation(off, 0.0)) };
+        unsafe { self.gfx.dc.SetTransform(&(Matrix3x2::translation(off, 0.0) * self.canvas.base.get())) };
         match page {
             Page::Media => self.draw_media(),
             Page::Focus => {
@@ -700,7 +709,7 @@ impl App {
                 self.draw_history();
             }
         }
-        unsafe { self.gfx.dc.SetTransform(&Matrix3x2::identity()) };
+        unsafe { self.gfx.dc.SetTransform(&self.canvas.base.get()) };
         self.canvas.off_x.set(0.0);
         self.canvas.alpha.set(base);
         self.draw_ripple();

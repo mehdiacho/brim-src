@@ -286,10 +286,53 @@ The styles:
 2. Drag the notch along any edge. It turns to face the edge it's on.
 3. In a corner it becomes a floating island, like a punch-hole camera.
 
+**Stage 1, the top edge, built on branch `feat/edge-move` (2026-10-26, not merged yet).** It all
+lives in `edge.rs`.
+- **Move mode:** triple-click an empty spot of the open panel and hold the third press for 2 s,
+  or pick "Move the notch" in the tray menu. The panel closes, and the notch shows the lit rim and
+  the coloured top line. A drag moves it left or right; letting go ends move mode. So does a click
+  without a drag, or 8 s untouched.
+- Near the middle (14 DIPs) it snaps to the middle. It never goes so far that the open panel
+  (with the lyrics column, and a Split bubble's room on the right) would leave the screen.
+- Saved as `notch_x` in settings.txt: the centre's distance from the middle as a fraction of the
+  screen's width, so it keeps its place across resolution and scale changes.
+- Live test: `bench\live\move-test.ps1`.
+
+**Stage 2, the bottom and side edges, built on the same branch (2026-10-26, not merged yet).**
+- In move mode, dragging the notch near another edge moves it there once the pointer is 24 DIPs
+  nearer to that edge than to the current one. The edge is saved as `notch_edge`, and `notch_x`
+  becomes the fraction along that edge.
+- The notch turns to face its edge. On the sides the whole notch turns a quarter, panel included,
+  so its text reads sideways. On the bottom only the outline flips; what it shows stays upright,
+  with the tabs nearest the edge.
+- Two frames, both in `edge.rs`: the edge frame (the outline, the window region, the hover area,
+  the edge push) and the content frame (drawing and clicks). `Edge::matrix` and `content_matrix`
+  turn them into the window.
+- The top edge spans the whole screen as before. The other edges use the work area, so the notch
+  sits beside the taskbar rather than over it.
+- Bubbles (the Split style, and toasts beside the notch) only go with the top edge. Elsewhere
+  toasts show in the notch and Split falls back to Under.
+- `move-test.ps1` now also drags it to the left, right and bottom, opens it on each, restarts on
+  the bottom, and drags it back to the top.
+
+**Stage 3, the floating island in a corner, built on the same branch (2026-10-26, not merged
+yet).**
+- Dragged within 96 DIPs of both sides of a corner of the work area, the notch comes off the
+  edges and floats there, 10 DIPs in from both sides. It leaves the corner once the pointer is
+  24 DIPs further out, onto the nearest edge. Saved as `notch_edge` = `top_left`, `top_right`,
+  `bottom_left` or `bottom_right`.
+- It is rounded all round (no ears), stays upright, and hugs its corner's side, so it opens
+  out of the corner: downwards in the top corners, upwards in the bottom ones, like the top and
+  bottom edges whose frames it uses.
+- It opens when the pointer is pushed against the screen's edge beside it (in line with it), or
+  by hovering as anywhere else.
+- `move-test.ps1` also covers the top-left and bottom-right corners, opening them, and a restart
+  in a corner.
+
 ## 6. More ways to keep out of the way
 
-Built on branch `feat/keep-out-of-way` (2026-10-26, not merged yet). All of it lives in
-`reach.rs`.
+Built on branch `feat/keep-out-of-way` and merged into phase3 (2026-10-26). All of it lives
+in `reach.rs`.
 - **Open on click** (tray → "Open on": Hover / Click, `open_on` in settings.txt). With Click, the
   notch lights up with a faint white rim where it would have opened, and takes clicks there; only
   a click opens it. Where there's something to click beneath, it stays click-through and

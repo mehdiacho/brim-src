@@ -52,11 +52,15 @@ pub struct Settings {
     pub open_on: OpenOn,
     /// Holding Ctrl by itself turns even the open panel see-through and click-through.
     pub peek: bool,
+    /// The edge of the screen the notch is on, and where along it: its centre's distance from the
+    /// edge's middle, as a fraction of the edge's length (0 is the middle).
+    pub notch_edge: crate::edge::Edge,
+    pub notch_x: f32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round, banners: false, toast_style: ToastStyle::Notch, lyrics_view: false, bar_battery: true, bar_percent: false, bar_time: true, bar_date: false, bar_record: true, bar_rim: false, bar_width: 0, together: Together::Stacked, font: Font::SegoeVariable, open_on: OpenOn::Hover, peek: true }
+        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round, banners: false, toast_style: ToastStyle::Notch, lyrics_view: false, bar_battery: true, bar_percent: false, bar_time: true, bar_date: false, bar_record: true, bar_rim: false, bar_width: 0, together: Together::Stacked, font: Font::SegoeVariable, open_on: OpenOn::Hover, peek: true, notch_edge: crate::edge::Edge::Top, notch_x: 0.0 }
     }
 }
 
@@ -98,6 +102,8 @@ impl Settings {
                 "together" => s.together = Together::parse(v),
                 "font" => s.font = Font::parse(v),
                 "open_on" => s.open_on = OpenOn::parse(v),
+                "notch_edge" => s.notch_edge = crate::edge::Edge::parse(v),
+                "notch_x" => s.notch_x = v.parse::<f32>().ok().filter(|x| x.is_finite()).unwrap_or(0.0).clamp(-0.5, 0.5),
                 "peek" => s.peek = on,
                 _ => {}
             }
@@ -112,7 +118,7 @@ impl Settings {
 
     pub fn save(&self) {
         let text = format!(
-            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\ntoast_style={}\nlyrics_view={}\nbar_battery={}\nbar_percent={}\nbar_time={}\nbar_date={}\nbar_record={}\nbar_rim={}\nbar_width={}\ntogether={}\nfont={}\nopen_on={}\npeek={}\n",
+            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\ntoast_style={}\nlyrics_view={}\nbar_battery={}\nbar_percent={}\nbar_time={}\nbar_date={}\nbar_record={}\nbar_rim={}\nbar_width={}\ntogether={}\nfont={}\nopen_on={}\npeek={}\nnotch_edge={}\nnotch_x={}\n",
             self.minimal as u8,
             self.mascot as u8,
             self.auto_download as u8,
@@ -136,7 +142,9 @@ impl Settings {
             self.together.key(),
             self.font.key(),
             self.open_on.key(),
-            self.peek as u8
+            self.peek as u8,
+            self.notch_edge.key(),
+            self.notch_x
         );
         save_text("settings.txt", &text);
     }

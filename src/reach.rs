@@ -27,7 +27,7 @@
 
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -191,26 +191,31 @@ impl App {
     pub fn reach_poll(&mut self) {
         let look = self.reach_step();
         self.see_through.set(look.see as u8 as f32);
+        // In move mode the notch is lit, with the coloured line along its top edge.
+        let moving = self.mover.on;
         let r = &mut self.reach;
-        r.lit.set(look.lit as u8 as f32);
+        r.lit.set((look.lit || moving) as u8 as f32);
         r.aside.set(look.aside as u8 as f32);
-        r.cue.set((look.see && !look.aside && !look.peek) as u8 as f32);
+        r.cue.set((moving || (look.see && !look.aside && !look.peek)) as u8 as f32);
     }
 
     fn reach_step(&mut self) -> Look {
         // A gesture holding the button: never see through it.
-        let gesture = self.drag_over || self.seek.is_some() || self.press.is_some();
-        let solid = self.hover || gesture || self.focused || matches!(self.osd, Some(Osd::Toast | Osd::Prompt | Osd::Update));
-        let Some((x, y, over)) = self.cursor() else {
+        let gesture = self.drag_over || self.seek.is_some() || self.press.is_some() || self.mover.busy();
+        let solid = self.hover || gesture || self.mover.on || self.focused || matches!(self.osd, Some(Osd::Toast | Osd::Prompt | Osd::Update));
+        let (Some((cx, cy, over)), Some((wx, wy))) = (self.cursor(), self.cursor_window()) else {
             self.set_through(true);
             return Look::default();
         };
+        // The hover area and the edge push are in the edge frame; the bubble is in the content.
+        let (x, y) = self.edge().to_frame(wx, wy);
+        let (pushed, island) = (self.pushed(x, y), self.edge().island());
         // The bell waits to be clicked.
-        let solid = solid || (self.bubble.kind == Some(crate::bubble::Kind::Bell) && self.on_bubble(x, y));
+        let solid = solid || (self.bubble.kind == Some(crate::bubble::Kind::Bell) && self.on_bubble(cx, cy));
         let button = left_button_down();
         let now = Instant::now();
         // A click while seeing through goes through too; a press that came first is a gesture.
-        let peek = self.peek_held(now) && over && !gesture && (!button || self.reach.peeking);
+        let peek = self.peek_held(now) && over && !gesture && !self.mover.on && (!button || self.reach.peeking);
         self.reach.peeking = peek;
         let click = self.settings.open_on == OpenOn::Click;
         let fp = self.footprint();
@@ -232,6 +237,10 @@ impl App {
             (r.blocked, r.drag_in, r.probe) = (true, false, None);
             self.set_through(false);
             return Look::default();
+        }
+        // An island's edge push is beside it, off the notch.
+        if island && pushed && !button {
+            return self.reached(click);
         }
         if !near(&fp, x, y) {
             (r.blocked, r.drag_in, r.probe) = (false, false, None);
@@ -288,9 +297,9 @@ impl App {
             self.set_through(true);
             return Look::default();
         }
-        // The pointer can't go past the top edge, so being there means it was pushed there.
-        let edge = y < 0.5;
-        if (edge && !button) || (!self.reach.blocked && beneath == Beneath::Clear) {
+        // The pointer can't go past the screen's edge, so being there (the last pixel, on the right
+        // and bottom) means it was pushed there.
+        if (pushed && !button) || (!self.reach.blocked && beneath == Beneath::Clear) {
             return self.reached(click);
         }
         self.set_through(true);
@@ -321,19 +330,15 @@ impl App {
         now.saturating_duration_since(*self.reach.ctrl.get_or_insert(now)) >= PEEK_AFTER
     }
 
-    /// What's under the window-relative point (x, y), DIPs.
+    /// What's under the edge-frame point (x, y), DIPs.
     ///
     /// Cost: `WindowFromPoint`, `GetAncestor` and `GetClassNameW` are cheap lookups in the window
     /// manager. `WM_NCHITTEST` is a message to the window's own thread, so it takes as long as that
     /// app takes to answer (normally well under a millisecond), at most `PROBE_TIMEOUT_MS`.
     fn beneath(&self, x: f32, y: f32) -> Beneath {
+        let (wx, wy) = self.edge().from_frame(x, y);
+        let pt = self.screen_point(wx, wy);
         unsafe {
-            let mut wr = RECT::default();
-            if GetWindowRect(self.hwnd, &mut wr).is_err() {
-                return Beneath::Something;
-            }
-            let s = self.gfx.scale;
-            let pt = POINT { x: wr.left + (x * s).round() as i32, y: wr.top + (y * s).round() as i32 };
             // Lit for a click, Brim takes clicks and would find itself: look past it for the
             // moment it takes to ask.
             let solid = !self.reach.through;
@@ -467,7 +472,7 @@ mod tests {
 
     #[test]
     fn window_buttons_are_asked_about_from_just_below() {
-        let o = Outline { x: 220.0, w: 200.0, h: 26.0, rx: 13.0, ry: 13.0, e: 0.0 };
+        let o = Outline { x: 220.0, w: 200.0, h: 26.0, rx: 13.0, ry: 13.0, e: 0.0, y: 0.0, top: 0.0 };
         // On it, and a little below it, but not beside it nor far below.
         assert!(near(&o, 320.0, 10.0) && near(&o, 230.0, 26.0 + NEAR));
         assert!(!near(&o, 219.0, 10.0) && !near(&o, 421.0, 10.0) && !near(&o, 320.0, 27.0 + NEAR));

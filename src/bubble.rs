@@ -385,8 +385,9 @@ fn bridge(dc: &ID2D1DeviceContext, o: &Outline, b: &Blob, below: bool) -> Option
 }
 
 impl App {
+    /// Away from the top edge notifications show in the notch.
     pub fn toast_style(&self) -> ToastStyle {
-        self.settings.toast_style
+        if self.edge() == crate::edge::Edge::Top { self.settings.toast_style } else { ToastStyle::Notch }
     }
 
     /// The shown notification is in the bubble rather than the notch.
@@ -506,9 +507,9 @@ impl App {
                 let (dx, dy) = self.toast_offset();
                 self.canvas.off_x.set(dx);
                 self.canvas.off_y.set(dy);
-                unsafe { dc.SetTransform(&Matrix3x2::translation(dx, dy)) };
+                unsafe { dc.SetTransform(&(Matrix3x2::translation(dx, dy) * self.canvas.base.get())) };
                 self.draw_toast();
-                unsafe { dc.SetTransform(&Matrix3x2::identity()) };
+                unsafe { dc.SetTransform(&self.canvas.base.get()) };
                 self.canvas.off_x.set(0.0);
                 self.canvas.off_y.set(0.0);
             }
@@ -531,11 +532,11 @@ impl App {
         let (bx, by) = (x + 7.0, cy);
         let dc = &self.gfx.dc;
         let swing = self.bubble.swing();
-        unsafe { dc.SetTransform(&(Matrix3x2::rotation(swing) * Matrix3x2::translation(bx, by - 6.0))) };
+        unsafe { dc.SetTransform(&(Matrix3x2::rotation(swing) * Matrix3x2::translation(bx, by - 6.0) * self.canvas.base.get())) };
         let hover = self.hot(crate::app::Hit::Bell);
         let fg = if hover { WHITE } else { rgba(255, 255, 255, 0.85) };
         self.icon(Icon::Glyph("\u{EA8F}"), 0.0, 6.0, 7.0, fg);
-        unsafe { dc.SetTransform(&Matrix3x2::identity()) };
+        unsafe { dc.SetTransform(&self.canvas.base.get()) };
         self.text(&label, &fonts.body, crate::util::rect(x + 19.0, 0.0, tw + 2.0, bottom), fg);
         self.hit(crate::app::Hit::Bell, crate::util::rect(b.l, 0.0, b.w, bottom));
     }

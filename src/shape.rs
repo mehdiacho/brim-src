@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::core::{Interface, Result};
 use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::app::{App, Osd, WIN_W};
+use crate::app::{App, Osd};
 use crate::draw::{Align, CX, DIM, GREY, WHITE};
 use crate::util::{rect, rgba, with_alpha};
 
@@ -134,6 +134,10 @@ pub struct Outline {
     pub ry: f32,
     /// Ear radius (0 without ears).
     pub e: f32,
+    /// Where the top side is, and its corners' radius: 0 and 0 on an edge, where it's flat
+    /// against the screen's edge; rounded on an island.
+    pub y: f32,
+    pub top: f32,
 }
 
 impl Outline {
@@ -146,6 +150,8 @@ impl Outline {
             rx: (self.rx - d).max(0.0),
             ry: (self.ry - d).max(0.0),
             e: self.e,
+            y: if self.top > 0.0 { self.y + d } else { self.y },
+            top: (self.top - d).max(0.0),
         }
     }
 
@@ -166,7 +172,7 @@ impl Outline {
 
     /// Whether (px, py) is inside the body (the ears don't count).
     pub fn contains(&self, px: f32, py: f32) -> bool {
-        if px < self.x || px > self.x + self.w || py < 0.0 || py > self.h {
+        if px < self.x || px > self.x + self.w || py < self.y || py > self.h {
             return false;
         }
         let top = self.h - self.ry;
@@ -180,14 +186,17 @@ impl Outline {
         dx * dx + dy * dy <= 1.0
     }
 
-    /// The outline as a path from the top-left (the left ear's tip) round to the top-right.
-    /// Closed along the top, it's the body to fill; open, it's the rim.
+    /// The outline as a path from the top-left (the left ear's tip) round to the top-right, and
+    /// on an island on round its top too. Closed along the top, it's the body to fill; open, it's
+    /// the rim.
     pub fn path(&self, dc: &ID2D1DeviceContext, closed: bool) -> Result<ID2D1PathGeometry> {
-        let Outline { x, w, h, rx, ry, e } = *self;
+        let Outline { x, w, h, rx, ry, e, y, top } = *self;
         let right = x + w;
         let side = (h - ry).max(0.0);
         let attach = self.attach();
-        let xl = self.left_at(attach);
+        // Where the sides start: under the ears, or under an island's top corners.
+        let start = if attach > 0.0 { attach } else { y + top };
+        let xl = self.left_at(start);
         let xr = right - (xl - x);
         let v = |x: f32, y: f32| Vector2 { X: x, Y: y };
         let arc = |p: Vector2, ax: f32, ay: f32, dir| D2D1_ARC_SEGMENT {
@@ -206,9 +215,9 @@ impl Outline {
                 sink.BeginFigure(v(xl - e, 0.0), begin);
                 sink.AddArc(&arc(v(xl, attach), e, e, cw));
             } else {
-                sink.BeginFigure(v(x, 0.0), begin);
+                sink.BeginFigure(v(xl, start), begin);
             }
-            let straight = attach < side;
+            let straight = start < side;
             if straight {
                 sink.AddLine(v(x, side));
             }
@@ -218,12 +227,19 @@ impl Outline {
             }
             if straight {
                 sink.AddArc(&arc(v(right, side), rx, ry, ccw));
-                sink.AddLine(v(xr, attach));
+                sink.AddLine(v(xr, start));
             } else {
-                sink.AddArc(&arc(v(xr, attach), rx, ry, ccw));
+                sink.AddArc(&arc(v(xr, start), rx, ry, ccw));
             }
             if attach > 0.0 {
                 sink.AddArc(&arc(v(xr + e, 0.0), e, e, cw));
+            }
+            if top > 0.0 {
+                sink.AddArc(&arc(v(right - top, y), top, top, ccw));
+                if right - top > x + top {
+                    sink.AddLine(v(x + top, y));
+                }
+                sink.AddArc(&arc(v(x, y + top), top, top, ccw));
             }
             sink.EndFigure(if closed { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
             sink.Close()?;
@@ -306,8 +322,13 @@ impl App {
                 (r + (w * 0.5 - r) * k, r + (h - r) * k)
             }
         };
-        let e = if self.settings.ears { ear_radius(h) } else { 0.0 };
-        Outline { x: (WIN_W - w) / 2.0, w, h, rx, ry, e }
+        // An island has no edge for ears to join, and its top is rounded like its bottom, as far
+        // as its height allows.
+        let edge = self.edge();
+        let island = edge.island();
+        let e = if self.settings.ears && !island { ear_radius(h) } else { 0.0 };
+        let top = if island { rx.min(ry).min(h - ry).max(0.0) } else { 0.0 };
+        Outline { x: edge.outline_x(w), w, h, rx, ry, e, y: 0.0, top }
     }
 
     /// Size to grow towards when the half-sun is chosen, or None to use the pill's.
@@ -558,7 +579,8 @@ impl App {
     pub fn shape_region(&self, hwnd: HWND, o: &Outline, s: f32, bubble: [i32; 9]) -> [i32; 16] {
         let body = [
             (o.x * s).floor() as i32,
-            (-o.ry * s).floor() as i32,
+            // On an edge the top corners sit above the window, so the top is flat.
+            if o.top > 0.0 { 0 } else { (-o.ry * s).floor() as i32 },
             ((o.x + o.w) * s).ceil() as i32 + 1,
             (o.h * s).ceil() as i32 + 1,
             (2.0 * o.rx * s).round() as i32,
@@ -572,16 +594,24 @@ impl App {
             return key;
         }
         let [l, t, r, b, dx, dy, e] = body;
+        // Laid out along the top edge, then turned onto the notch's edge.
+        let edge = self.edge();
+        let at = |rc| edge.rect_px(rc, s);
+        let (dx, dy) = if edge.side() { (dy, dx) } else { (dx, dy) };
         unsafe {
+            let (l, t, r, b) = at((l, t, r, b));
             let hrgn = CreateRoundRectRgn(l, t, r, b, dx.max(1), dy.max(1));
+            let [l, _, r, ..] = body;
             if e > 0 {
                 // Each ear: the square beside the body at the top minus the circle that carves
                 // it. On the half-sun the body has already curved in where the ear meets it.
                 let inner = ((o.left_at(o.attach()) - o.x) * s).round() as i32;
                 for sx in [l + inner - e, r - 1 - inner] {
                     let cx = if sx < l + inner { sx } else { sx + e };
-                    let sq = CreateRectRgn(sx, 0, sx + e, e);
-                    let circle = CreateEllipticRgn(cx - e, 0, cx + e, 2 * e);
+                    let (ql, qt, qr, qb) = at((sx, 0, sx + e, e));
+                    let sq = CreateRectRgn(ql, qt, qr, qb);
+                    let (cl, ct, cr, cb) = at((cx - e, 0, cx + e, 2 * e));
+                    let circle = CreateEllipticRgn(cl, ct, cr, cb);
                     CombineRgn(Some(sq), Some(sq), Some(circle), RGN_DIFF);
                     CombineRgn(Some(hrgn), Some(hrgn), Some(sq), RGN_OR);
                     let _ = DeleteObject(sq.into());
@@ -641,13 +671,13 @@ mod tests {
     #[test]
     fn half_oval_hover_follows_the_curve() {
         // 150 × 50 half oval at x = 245, with rx exactly w/2 (the case that crashed).
-        let o = Outline { x: 245.0, w: 150.0, h: 50.0, rx: 75.0, ry: 50.0, e: 0.0 };
+        let o = Outline { x: 245.0, w: 150.0, h: 50.0, rx: 75.0, ry: 50.0, e: 0.0, y: 0.0, top: 0.0 };
         assert!(o.contains(320.0, 49.0));
         assert!(o.contains(250.0, 5.0));
         assert!(!o.contains(250.0, 45.0));
         assert!(!o.contains(396.0, 1.0));
         // Bounds a float hair apart must not panic.
-        let odd = Outline { x: 245.1, w: 149.99997, h: 50.0, rx: 75.0, ry: 50.0, e: 0.0 };
+        let odd = Outline { x: 245.1, w: 149.99997, h: 50.0, rx: 75.0, ry: 50.0, e: 0.0, y: 0.0, top: 0.0 };
         assert!(odd.contains(320.0, 30.0));
         assert_eq!(o.left_at(0.0), 245.0);
         assert!((o.left_at(50.0) - 320.0).abs() < 1e-3);

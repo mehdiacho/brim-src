@@ -65,7 +65,7 @@ made along the way.
 cd X:\Projects\brim
 Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force   # the exe is locked while it runs
 cargo build --release
-cargo test --release            # 72 tests at 0.4.0, 73 with the width slider, 74 with timer-with-music
+cargo test --release            # 72 tests at 0.4.0, 73 with the width slider, 74 with timer-with-music, 78 with font and keep-out-of-the-way, 79 with moving the notch, 80 with the other edges, 81 with the corner island
 $env:BRIM_LOG='1'; Start-Process target\release\brim.exe; Remove-Item Env:BRIM_LOG
 Get-Content $env:LOCALAPPDATA\Brim\brim.log -Tail 30
 ```
@@ -106,6 +106,7 @@ without the lock. A test that crashes lets go of it by itself. New live scripts 
 | `aside-test.ps1 [-Exe path]` (opens `caption-under.ps1`, a fake title bar with an `HTCLOSE` square) | step aside for window buttons, the hover area beside the notch, open on click; shots in `bench\live\aside\` |
 | `tabs-test.ps1 [-Exe path] [-Baseline [-Pages n,...]]` | the page tabs: hover, one click to Notifications and Shelf, wheel paging, back to Media; `-Baseline` just shoots each page |
 | `width-test.ps1 [-Exe path] [-Widths n,...] [-Pages n,...]` | the width setting: for each width, the resting bar, each page, and Water's settings; shots in `bench\live\width\` |
+| `move-test.ps1 [-Exe path]` | moving the notch: the triple-click hold, a drag along the top, snapping to the middle, the far side, onto the left, right and bottom edges and into two corners, opening there, and the spot kept across a restart; shots in `bench\live\move\` |
 | `together-test.ps1 [-Exe path] [-Styles s,...] [-Shots n]` | timer with music (play music first): for each style, starts the focus timer and shoots the live notch every 2 s; shots in `bench\live\together\` |
 
 | `bar-test.ps1 [-Tag x]` | the collapsed bar under six "Notch bar" combinations, as `bar-sheet.png`; run with and without music |

@@ -48,6 +48,7 @@ pub const ID_TOGETHER: u32 = 23;
 pub const ID_FONT: u32 = 24;
 pub const ID_OPEN_ON: u32 = 25;
 pub const ID_PEEK: u32 = 26;
+pub const ID_MOVE: u32 = 27;
 
 /// Sent as the tray callback's lParam when a balloon is clicked.
 pub const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
@@ -123,6 +124,7 @@ pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, autostart: bool, upda
         toggle(ID_MINIMAL, "\u{E73F}", "Minimal notch", settings.minimal),
         Item::Choice { id: ID_OPEN_ON, icon: "\u{E7C9}", label: "Open on".into(), options: OpenOn::LABELS, index: settings.open_on.index() },
         toggle(ID_PEEK, "\u{E890}", "Hold Ctrl to see through", settings.peek),
+        action(ID_MOVE, "\u{E7C2}", "Move the notch"),
         toggle(ID_BANNERS, "\u{EA8F}", "Hide Windows banners", settings.banners),
         Item::Choice { id: ID_TOAST_STYLE, icon: "\u{E8BD}", label: "New notifications".into(), options: ToastStyle::LABELS, index: settings.toast_style.index() },
         Item::Separator,
