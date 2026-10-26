@@ -60,6 +60,14 @@ dropped later.
   top, so the widest panel is 680 in the 700 window. The resting bar and the live notch only get
   wider: the extra room is shared out between their parts, since they're already as narrow as
   what they hold. The Water settings card keeps its width and takes the room from the gap.
+- **Timer with music (2026-10-26, branch `feat/multi-live`):** "More than one thing at once" for
+  the focus timer and music, in `together.rs`. Tray menu → Notch bar → Timer with music:
+  **Stacked** (the default: a thin row under the music with the timer's ring, phase and clock),
+  **Split** (the timer in its own droplet bubble beside the notch; a notification or the bell takes
+  the bubble first and the timer drops under the music meanwhile) and **Take turns** (8 s each,
+  the timer first, and the timer keeps the notch for its last 10 s). The song's progress no longer
+  runs along the timer's edge, where it read as the countdown. The Sun shape still gives the timer
+  the whole notch. Tested live with `bench\live\together-test.ps1`.
   Tested live with `bench\live\width-test.ps1` at −20, 0 and +60.
 
 
@@ -255,8 +263,9 @@ uses (section 4).
 
 ## 4. More than one thing at once
 
-Music and a running timer share one pill today, and the countdown can be mistaken for the track.
-Pick the style in settings:
+Done for music and the focus timer (see "Timer with music" above). Still open: the Sun shape, and
+any new live activity (a download, a call, a recording) should get a place the same way.
+The styles:
 - **Split:** two bubbles with the droplet animation.
 - **Stacked:** a second, thinner layer under the pill.
 - **Rotate:** they take turns.

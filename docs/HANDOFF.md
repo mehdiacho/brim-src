@@ -65,7 +65,7 @@ made along the way.
 cd X:\Projects\brim
 Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force   # the exe is locked while it runs
 cargo build --release
-cargo test --release            # 72 tests at 0.4.0, 73 with the width slider
+cargo test --release            # 72 tests at 0.4.0, 73 with the width slider, 74 with timer-with-music
 $env:BRIM_LOG='1'; Start-Process target\release\brim.exe; Remove-Item Env:BRIM_LOG
 Get-Content $env:LOCALAPPDATA\Brim\brim.log -Tail 30
 ```
@@ -104,6 +104,7 @@ without the lock. A test that crashes lets go of it by itself. New live scripts 
 | `reach-test.ps1`, `reachtest.ps1`, `see-test.ps1`, `button-under.ps1` | click-through resting notch, edge push, see-through |
 | `tabs-test.ps1 [-Exe path] [-Baseline [-Pages n,...]]` | the page tabs: hover, one click to Notifications and Shelf, wheel paging, back to Media; `-Baseline` just shoots each page |
 | `width-test.ps1 [-Exe path] [-Widths n,...] [-Pages n,...]` | the width setting: for each width, the resting bar, each page, and Water's settings; shots in `bench\live\width\` |
+| `together-test.ps1 [-Exe path] [-Styles s,...] [-Shots n]` | timer with music (play music first): for each style, starts the focus timer and shoots the live notch every 2 s; shots in `bench\live\together\` |
 
 | `bar-test.ps1 [-Tag x]` | the collapsed bar under six "Notch bar" combinations, as `bar-sheet.png`; run with and without music |
 | `looks.ps1`, `shapes.ps1`, `sheet.ps1` | each shape/ears/corners combination, as a contact sheet |
