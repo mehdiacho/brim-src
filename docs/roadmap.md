@@ -203,6 +203,16 @@ uses (section 4).
     Brim remembers it in `lyrics-offsets.txt` (up to 500 songs).
   - Tested live on Spotify with `bench\live\nudge-test.ps1`: +, −, reset, and the shift
     remembered across a restart.
+  - The lyrics view (`sheet.rs`): a button left of the transport controls widens the panel from
+    500 to 620 and splits it. The player narrows into a left column (art 88 → 56), a divider
+    comes in, and the lyrics scroll by on the right, centred on the sung line. That line is bold
+    and white and wraps; the rest are smaller and dimmer and fade towards the top and bottom.
+    A ♪ stands for the wait before the singing and for gaps. A click on a line plays from there.
+    The wheel looks ahead or back and glides back to the sung line 3 s later. The timing chips
+    sit in the column's top corner. One spring drives the whole morph. Remembered as
+    `lyrics_view`. The window is now 700 wide (was 640) to make room.
+  - Tested live with `bench\live\lyrics-view-test.ps1`.
+  - Still to do: the lyric in the live pill, and the resting bar with time, charge and a wave.
 
 ## 4. More than one thing at once
 

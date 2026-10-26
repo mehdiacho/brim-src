@@ -152,7 +152,7 @@ OSD) fade between each other with alpha springs. The window's shape and its clic
 | `notifications.rs` | listener thread (change event when packaged, 3 s poll otherwise), toast XML from `wpndatabase.db`, activation, replies, DND hold |
 | `banners.rs` | turns Windows' own banners off per app while Brim shows them, and restores them |
 | `history.rs` | the Notifications page |
-| `media.rs`, `lyrics.rs` | now playing (GSMTC) and LRCLIB synced lyrics |
+| `media.rs`, `lyrics.rs`, `nudge.rs`, `sheet.rs` | now playing (GSMTC), LRCLIB synced lyrics, the per-song timing nudge, the split lyrics view |
 | `pomodoro.rs`, `water.rs`, `todo.rs`, `shelf.rs`, `chime.rs` | the panel's tools |
 | `mascot.rs`, `fx.rs` | the eyes in the resting notch; ambient light and album-colour effects |
 | `audio.rs`, `power.rs`, `network.rs`, `bluetooth.rs`, `hooks.rs` | sources for the OSD pop-ups |
@@ -224,6 +224,9 @@ From `docs/roadmap.md`, roughly in order:
   `lyrics` and `multi-activity` had uncommitted work, the other five nothing. `feat/lyrics` was
   finished, merged into phase3 and tested live; not released yet. `multi-activity` still has
   ~215 uncommitted lines in `bubble.rs`.
+- 2026-10-26 (`f63c3138`): the split lyrics view is on phase3 and was tested live. It is not
+  pushed or released yet. `WIN_W` is 700 now (was 640), so window DIP coordinates moved by
+  +30; both live tests use the new ones.
 - Live tests that click: a real notification can arrive mid-test and cover the panel. Keep
   `toast_style=bell` while testing and check the panel is showing before each click, as
   `nudge-test.ps1` does. A posted button-down isn't backed by the real button, so a real mouse

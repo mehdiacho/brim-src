@@ -38,7 +38,7 @@ function point($x, $y) {
 # The panel is up when its page dot (white) is there: a notification over it, or a closed panel,
 # must never take a click meant for the chips.
 function panel-up {
-  $p = screen 289 150; $b = New-Object Drawing.Bitmap 18, 8; $g = [Drawing.Graphics]::FromImage($b)
+  $p = screen 319 150; $b = New-Object Drawing.Bitmap 18, 8; $g = [Drawing.Graphics]::FromImage($b)
   $g.CopyFromScreen($p[0], $p[1], 0, 0, $b.Size); $g.Dispose()
   $lit = 0; for ($x = 0; $x -lt 18; $x++) { for ($y = 0; $y -lt 8; $y++) { $c = $b.GetPixel($x, $y); if ($c.R -gt 200 -and $c.G -gt 200 -and $c.B -gt 200) { $lit++ } } }
   $b.Dispose(); $lit -ge 6
@@ -70,29 +70,30 @@ function start-brim {
   $env:BRIM_LOG = '1'; Start-Process $Exe; Remove-Item Env:BRIM_LOG
   Start-Sleep -Seconds 6
 }
-# Chip centres on the lyric row (DIPs): − at 454, the shift at 490, + at 526; the line itself at 300.
+# Chip centres on the lyric row (DIPs, window 700 wide): − at 484, the shift at 520, + at 556; the
+# line itself at 330.
 $Y = 89
-function open-on-line { $cx = ((wrect).R - (wrect).L) / $scale / 2; point $cx 12; Start-Sleep -Milliseconds 400; point $cx 14; Start-Sleep -Seconds 1.5; point 300 88; Start-Sleep -Milliseconds 600 }
+function open-on-line { $cx = ((wrect).R - (wrect).L) / $scale / 2; point $cx 12; Start-Sleep -Milliseconds 400; point $cx 14; Start-Sleep -Seconds 1.5; point 330 88; Start-Sleep -Milliseconds 600 }
 $cursor = New-Object H+POINT; [H]::GetCursorPos([ref]$cursor) | Out-Null
 Copy-Item $settings $backup -Force
 if ($hadOffsets) { Copy-Item $offsets $offBackup -Force }
 try {
   Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 400
-  # Media page; new notifications wait under a bell instead of covering the panel.
-  ((Get-Content $settings) | Where-Object { $_ -notlike 'page=*' -and $_ -notlike 'toast_style=*' }) + 'page=0' + 'toast_style=bell' | Set-Content $settings
+  # Media page, unsplit; new notifications wait under a bell instead of covering the panel.
+  ((Get-Content $settings) | Where-Object { $_ -notlike 'page=*' -and $_ -notlike 'toast_style=*' -and $_ -notlike 'lyrics_view=*' }) + 'page=0' + 'toast_style=bell' + 'lyrics_view=0' | Set-Content $settings
   if ($hadOffsets) { Remove-Item $offsets }
   start-brim
   $cx = ((wrect).R - (wrect).L) / $scale / 2
   point $cx 12; Start-Sleep -Milliseconds 400; point $cx 14; Start-Sleep -Seconds 1.5
   shot '1-open'
-  point 300 88; Start-Sleep -Milliseconds 600; shot '2-chips'
-  click 526 $Y; click 526 $Y; Start-Sleep -Milliseconds 200; shot '3-later'; offsets
-  click 454 $Y; click 454 $Y; click 454 $Y; Start-Sleep -Milliseconds 200; shot '4-earlier'; offsets
-  click 490 $Y; Start-Sleep -Milliseconds 200; shot '5-reset'; offsets
+  point 330 88; Start-Sleep -Milliseconds 600; shot '2-chips'
+  click 556 $Y; click 556 $Y; Start-Sleep -Milliseconds 200; shot '3-later'; offsets
+  click 484 $Y; click 484 $Y; click 484 $Y; Start-Sleep -Milliseconds 200; shot '4-earlier'; offsets
+  click 520 $Y; Start-Sleep -Milliseconds 200; shot '5-reset'; offsets
   Start-Sleep -Seconds 2; shot '6-dimmed'
-  click 526 $Y; click 526 $Y; offsets
+  click 556 $Y; click 556 $Y; offsets
   start-brim; open-on-line; shot '7-remembered'
-  click 490 $Y; offsets
+  click 520 $Y; offsets
 } finally {
   [H]::SetCursorPos($cursor.X, $cursor.Y) | Out-Null
   Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force
