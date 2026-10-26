@@ -315,7 +315,19 @@ lives in `edge.rs`.
 - `move-test.ps1` now also drags it to the left, right and bottom, opens it on each, restarts on
   the bottom, and drags it back to the top.
 
-Still to do: the floating island in a corner (stage 3).
+**Stage 3, the floating island in a corner, built on the same branch (2026-10-26, not merged
+yet).**
+- Dragged within 96 DIPs of both sides of a corner of the work area, the notch comes off the
+  edges and floats there, 10 DIPs in from both sides. It leaves the corner once the pointer is
+  24 DIPs further out, onto the nearest edge. Saved as `notch_edge` = `top_left`, `top_right`,
+  `bottom_left` or `bottom_right`.
+- It is rounded all round (no ears), stays upright, and hugs its corner's side, so it opens
+  out of the corner: downwards in the top corners, upwards in the bottom ones, like the top and
+  bottom edges whose frames it uses.
+- It opens when the pointer is pushed against the screen's edge beside it (in line with it), or
+  by hovering as anywhere else.
+- `move-test.ps1` also covers the top-left and bottom-right corners, opening them, and a restart
+  in a corner.
 
 ## 6. More ways to keep out of the way
 

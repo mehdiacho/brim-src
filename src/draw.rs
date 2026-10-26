@@ -429,7 +429,7 @@ impl App {
         let o = self.body_outline();
         let see = self.see_through.x.clamp(0.0, 1.0);
         // The outline is drawn in the edge frame and what it shows in the content frame.
-        let (frame, content) = (self.edge().matrix(), self.content_matrix(o.h));
+        let (frame, content) = (self.edge().matrix(), self.content_matrix(&o));
         self.canvas.base.set(content);
         unsafe { dc.SetTransform(&frame) };
         // The bubble and its bridge go under the notch, so the notch's own edge stays on top.

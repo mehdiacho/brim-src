@@ -17,6 +17,10 @@
 //! - The content frame, where what the notch shows is drawn and its buttons are hit. It is the
 //!   edge frame, except on the bottom edge, where y runs down from the notch's free side.
 //!
+//! Dragged into a corner, it comes off the edges and becomes a floating island: rounded all
+//! round, a little way in from both sides, upright, and growing out of its corner when it opens.
+//! Pushing the pointer against the screen's edge beside it opens it, as on an edge.
+//!
 //! The spot is kept as the edge and a fraction of that edge's length from its middle, so it stays
 //! in the same place across resolution and scale changes. The open panel always fits on the
 //! screen. Bubbles beside the notch only go with the top edge; elsewhere notifications and the
@@ -33,6 +37,7 @@ use windows_numerics::Matrix3x2;
 
 use crate::app::{App, WIN_H, WIN_W};
 use crate::draw::CX;
+use crate::shape::Outline;
 
 /// How long the third press of the triple click is held before move mode starts.
 const HOLD: Duration = Duration::from_millis(2000);
@@ -48,8 +53,12 @@ const MARGIN: f32 = 8.0;
 const SWITCH: f32 = 24.0;
 /// How often the hold and the idle time are checked, ms.
 pub const CHECK_MS: u32 = 100;
+/// How far the island floats in from the screen's sides, DIPs.
+pub const GAP: f32 = 10.0;
+/// Within this many DIPs of both sides of a corner, a drag makes the notch an island there.
+const CORNER: f32 = 96.0;
 
-/// The edge of the screen the notch is on.
+/// Where on the screen the notch is: on one of its edges, or floating in one of its corners.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Edge {
     #[default]
@@ -57,16 +66,17 @@ pub enum Edge {
     Bottom,
     Left,
     Right,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
 }
 
 impl Edge {
+    pub const ALL: [Edge; 8] = [Self::Top, Self::Bottom, Self::Left, Self::Right, Self::TopLeft, Self::TopRight, Self::BottomLeft, Self::BottomRight];
+
     pub fn parse(s: &str) -> Self {
-        match s {
-            "bottom" => Self::Bottom,
-            "left" => Self::Left,
-            "right" => Self::Right,
-            _ => Self::Top,
-        }
+        Self::ALL.into_iter().find(|e| e.key() == s).unwrap_or_default()
     }
 
     pub fn key(self) -> &'static str {
@@ -75,6 +85,10 @@ impl Edge {
             Self::Bottom => "bottom",
             Self::Left => "left",
             Self::Right => "right",
+            Self::TopLeft => "top_left",
+            Self::TopRight => "top_right",
+            Self::BottomLeft => "bottom_left",
+            Self::BottomRight => "bottom_right",
         }
     }
 
@@ -83,45 +97,70 @@ impl Edge {
         matches!(self, Self::Left | Self::Right)
     }
 
+    /// A corner, where the notch floats as an island.
+    pub fn island(self) -> bool {
+        matches!(self, Self::TopLeft | Self::TopRight | Self::BottomLeft | Self::BottomRight)
+    }
+
+    /// The edge whose frame this uses: an island is laid out like the notch on the top or bottom
+    /// edge it's nearest.
+    pub fn base(self) -> Self {
+        match self {
+            Self::TopLeft | Self::TopRight => Self::Top,
+            Self::BottomLeft | Self::BottomRight => Self::Bottom,
+            e => e,
+        }
+    }
+
+    /// Where the outline's left side sits in the window for width `w`, DIPs: in the middle, or
+    /// against the corner's side for an island, so it grows out of the corner.
+    pub fn outline_x(self, w: f32) -> f32 {
+        match self {
+            Self::TopLeft | Self::BottomLeft => 0.0,
+            Self::TopRight | Self::BottomRight => WIN_W - w,
+            _ => (WIN_W - w) / 2.0,
+        }
+    }
+
     /// From the edge frame to the window, DIPs.
     pub fn matrix(self) -> Matrix3x2 {
         let m = |m11, m12, m21, m22, m31, m32| Matrix3x2 { M11: m11, M12: m12, M21: m21, M22: m22, M31: m31, M32: m32 };
-        match self {
-            Self::Top => Matrix3x2::identity(),
+        match self.base() {
             Self::Bottom => m(1.0, 0.0, 0.0, -1.0, 0.0, WIN_H),
             Self::Left => m(0.0, -1.0, 1.0, 0.0, 0.0, WIN_W),
             Self::Right => m(0.0, 1.0, -1.0, 0.0, WIN_H, 0.0),
+            _ => Matrix3x2::identity(),
         }
     }
 
     /// A window point (DIPs) in the edge frame.
     pub fn to_frame(self, x: f32, y: f32) -> (f32, f32) {
-        match self {
-            Self::Top => (x, y),
+        match self.base() {
             Self::Bottom => (x, WIN_H - y),
             Self::Left => (WIN_W - y, x),
             Self::Right => (y, WIN_H - x),
+            _ => (x, y),
         }
     }
 
     /// An edge-frame point in the window, DIPs.
     pub fn from_frame(self, a: f32, d: f32) -> (f32, f32) {
-        match self {
-            Self::Top => (a, d),
+        match self.base() {
             Self::Bottom => (a, WIN_H - d),
             Self::Left => (d, WIN_W - a),
             Self::Right => (WIN_H - d, a),
+            _ => (a, d),
         }
     }
 
     /// An edge-frame rectangle (left, top, right, bottom) in window pixels, at scale `s`.
     pub fn rect_px(self, (l, t, r, b): (i32, i32, i32, i32), s: f32) -> (i32, i32, i32, i32) {
         let (w, h) = ((WIN_W * s).round() as i32, (WIN_H * s).round() as i32);
-        match self {
-            Self::Top => (l, t, r, b),
+        match self.base() {
             Self::Bottom => (l, h - b, r, h - t),
             Self::Left => (t, w - r, b, w - l),
             Self::Right => (h - b, l, h - t, r),
+            _ => (l, t, r, b),
         }
     }
 
@@ -172,7 +211,7 @@ pub fn primary_monitor() -> (RECT, RECT, f32) {
 }
 
 /// The rectangle the notch sits on the edge of: the whole screen at the top, as before, and the
-/// work area elsewhere, so it sits beside the taskbar rather than over it.
+/// work area elsewhere (corners included), so it sits beside the taskbar rather than over it.
 fn area(edge: Edge, mon: &RECT, work: &RECT) -> RECT {
     if edge == Edge::Top { *mon } else { *work }
 }
@@ -202,6 +241,19 @@ fn fraction(lo: i32, hi: i32, x: i32) -> f32 {
     ((x - lo) as f32 - len / 2.0) / len
 }
 
+/// The corner of `r` the point `p` is within `reach` pixels of both sides of, if any.
+fn corner_at(p: POINT, r: &RECT, reach: i32) -> Option<Edge> {
+    let (left, top) = (p.x - r.left < r.right - p.x, p.y - r.top < r.bottom - p.y);
+    let dx = if left { p.x - r.left } else { r.right - p.x };
+    let dy = if top { p.y - r.top } else { r.bottom - p.y };
+    (dx < reach && dy < reach).then_some(match (top, left) {
+        (true, true) => Edge::TopLeft,
+        (true, false) => Edge::TopRight,
+        (false, true) => Edge::BottomLeft,
+        (false, false) => Edge::BottomRight,
+    })
+}
+
 /// Window rectangle in pixels and the scale: on `edge`, with the notch's centre `frac` of the
 /// edge's length from its middle. On the top edge it reaches `extra` DIPs further right (room for
 /// the Split bubble).
@@ -213,11 +265,16 @@ pub fn placement(edge: Edge, frac: f32, extra: f32) -> (i32, i32, i32, i32, f32)
     let c = centre(lo, hi, s, extra, frac);
     let (w, h) = ((WIN_W * s).round() as i32, (WIN_H * s).round() as i32);
     let start = c - (CX * s).round() as i32;
+    let g = (GAP * s).round() as i32;
     match edge {
         Edge::Top => (start, r.top, w + (extra * s).round() as i32, h, s),
         Edge::Bottom => (start, r.bottom - h, w, h, s),
         Edge::Left => (r.left, start, h, w, s),
         Edge::Right => (r.right - h, start, h, w, s),
+        Edge::TopLeft => (r.left + g, r.top + g, w, h, s),
+        Edge::TopRight => (r.right - g - w, r.top + g, w, h, s),
+        Edge::BottomLeft => (r.left + g, r.bottom - g - h, w, h, s),
+        Edge::BottomRight => (r.right - g - w, r.bottom - g - h, w, h, s),
     }
 }
 
@@ -226,21 +283,37 @@ impl App {
         self.settings.notch_edge
     }
 
-    /// From the content frame to the window, DIPs: on the bottom edge the content sits upright
-    /// against the notch's free side, `h` DIPs from the edge.
-    pub fn content_matrix(&self, h: f32) -> Matrix3x2 {
-        match self.edge() {
-            Edge::Bottom => Matrix3x2::translation(0.0, WIN_H - h),
-            e => e.matrix(),
+    /// From the content frame to the window, DIPs, for the outline `o`: on the bottom edge the
+    /// content sits upright against the notch's free side, and on an island it moves along with
+    /// the outline into its corner.
+    pub fn content_matrix(&self, o: &Outline) -> Matrix3x2 {
+        let slide = Matrix3x2::translation(slide(o), 0.0);
+        match self.edge().base() {
+            Edge::Bottom => slide * Matrix3x2::translation(0.0, WIN_H - o.h),
+            e => slide * e.matrix(),
         }
     }
 
     /// A window point (DIPs) in the content frame.
     pub fn to_content(&self, x: f32, y: f32) -> (f32, f32) {
-        match self.edge() {
-            Edge::Bottom => (x, y - (WIN_H - self.body_outline().h)),
+        let o = self.body_outline();
+        match self.edge().base() {
+            Edge::Bottom => (x - slide(&o), y - (WIN_H - o.h)),
+            Edge::Top => (x - slide(&o), y),
             e => e.to_frame(x, y),
         }
+    }
+
+    /// Whether the pointer at the edge-frame point (x, y), DIPs, is pushed against the screen's
+    /// edge on the notch: on the notch's own first pixel row, or for an island, at the screen's
+    /// edge beside it.
+    pub fn pushed(&self, x: f32, y: f32) -> bool {
+        let s = self.gfx.scale;
+        if !self.edge().island() {
+            return y * s < 1.5;
+        }
+        let o = self.footprint();
+        x >= o.x && x <= o.x + o.w && (y * s + (GAP * s).round()).abs() < 1.5
     }
 
     /// Start move mode: the panel closes and the notch lights up, waiting to be dragged.
@@ -319,32 +392,41 @@ impl App {
         let Some((grab, _)) = self.mover.grab else { return false };
         let p = self.screen_point(wx, wy);
         let (mon, work, s) = primary_monitor();
-        // The nearest edge, once it's clearly nearer than the one the notch is on.
+        // Into a corner: an island. Out of one, or along the edges: the nearest edge, once it's
+        // clearly nearer than the one the notch is on.
         let was = self.edge();
         let gap = |e: Edge| {
             let r = area(e, &mon, &work);
             match e {
-                Edge::Top => p.y - r.top,
                 Edge::Bottom => r.bottom - p.y,
                 Edge::Left => p.x - r.left,
                 Edge::Right => r.right - p.x,
+                _ => p.y - r.top,
             }
         };
         let near = [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right].into_iter().min_by_key(|&e| gap(e)).unwrap_or(was);
-        let edge = if gap(near) + ((SWITCH * s) as i32) < gap(was) { near } else { was };
+        let reach = ((CORNER + if was.island() { SWITCH } else { 0.0 }) * s) as i32;
+        let edge = match corner_at(p, &work, reach) {
+            Some(c) => c,
+            None if was.island() => near,
+            None if gap(near) + ((SWITCH * s) as i32) < gap(was) => near,
+            None => was,
+        };
         // Along a new edge the notch centres on the pointer.
         let grab = if edge == was { grab } else { 0 };
-        let (lo, hi) = ends(edge, &area(edge, &mon, &work));
         let extra = self.settings.extra_width();
-        let want = edge.along(p) + grab;
-        let c = centre(lo, hi, s, if edge == Edge::Top { extra } else { 0.0 }, fraction(lo, hi, want));
-        self.settings.notch_x = fraction(lo, hi, c);
+        if !edge.island() {
+            let (lo, hi) = ends(edge, &area(edge, &mon, &work));
+            let want = edge.along(p) + grab;
+            let c = centre(lo, hi, s, if edge == Edge::Top { extra } else { 0.0 }, fraction(lo, hi, want));
+            self.settings.notch_x = fraction(lo, hi, c);
+        }
         self.mover.grab = Some((grab, true));
         self.mover.touched = Some(Instant::now());
         if edge != was {
             self.settings.notch_edge = edge;
             self.place();
-            crate::util::log(format!("notch to the {} edge", edge.key()));
+            crate::util::log(format!("notch to {}", edge.key()));
         } else {
             let (x, y, ..) = placement(edge, self.settings.notch_x, extra);
             unsafe {
@@ -421,6 +503,12 @@ impl App {
     }
 }
 
+/// How far the outline `o` sits from the middle of the window, DIPs: on an island, how far it has
+/// moved into its corner.
+fn slide(o: &Outline) -> f32 {
+    o.x - (WIN_W - o.w) / 2.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -439,9 +527,31 @@ mod tests {
     }
 
     #[test]
+    fn corners_make_islands() {
+        let r = RECT { left: 72, top: 0, right: 2560, bottom: 1600 };
+        let at = |x, y| corner_at(POINT { x, y }, &r, 144);
+        assert_eq!(at(100, 20), Some(Edge::TopLeft));
+        assert_eq!(at(2550, 100), Some(Edge::TopRight));
+        assert_eq!(at(80, 1590), Some(Edge::BottomLeft));
+        assert_eq!(at(2500, 1500), Some(Edge::BottomRight));
+        // Near only one side, or in the middle: no corner.
+        assert_eq!(at(1300, 5), None);
+        assert_eq!(at(80, 800), None);
+        assert_eq!(at(400, 400), None);
+        // An island hugs its corner's side; on an edge the outline stays in the middle.
+        assert_eq!(Edge::TopLeft.outline_x(200.0), 0.0);
+        assert_eq!(Edge::BottomRight.outline_x(200.0), WIN_W - 200.0);
+        assert_eq!(Edge::Top.outline_x(200.0), (WIN_W - 200.0) / 2.0);
+        assert_eq!(Edge::TopRight.base(), Edge::Top);
+        assert_eq!(Edge::BottomLeft.base(), Edge::Bottom);
+    }
+
+    #[test]
     fn frames_round_trip() {
-        for e in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+        for e in Edge::ALL {
             assert_eq!(Edge::parse(e.key()), e);
+        }
+        for e in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
             let (x, y) = e.from_frame(123.0, 17.0);
             assert_eq!(e.to_frame(x, y), (123.0, 17.0));
             // The matrix agrees with from_frame.

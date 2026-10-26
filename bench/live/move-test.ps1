@@ -5,6 +5,8 @@
 #   it. Near the middle it snaps there; far to the side, the open panel still fits.
 # - Dragging to the left, right and bottom edges moves the notch there, turned to face the edge,
 #   and it opens there. The open panel on a side is turned too; on the bottom it grows upwards.
+# - Dragged into a corner it becomes an island: a little way in from both sides, rounded all
+#   round, opening out of its corner when the pointer is pushed against the screen's edge beside it.
 # - A restart puts the notch back where it was left. Dragging back to the top puts it back.
 # - A short triple click (let go before 2 s) doesn't start it.
 # The cursor is only moved; clicks and drags are posted only to BrimWindow. Restores settings.txt.
@@ -47,7 +49,7 @@ function depth {
   $w = win; $r = rgn
   switch (saved 'notch_edge') {
     'left' { [Math]::Max(0, $r.r) } 'right' { [Math]::Max(0, ($w.r - $w.l) - $r.l) }
-    'bottom' { [Math]::Max(0, ($w.b - $w.t) - $r.t) } default { [Math]::Max(0, $r.b) }
+    { $_ -like 'bottom*' } { [Math]::Max(0, ($w.b - $w.t) - $r.t) } default { [Math]::Max(0, $r.b) }
   }
 }
 $s = 1.5
@@ -80,14 +82,26 @@ function away { [M]::SetCursorPos([int]($monW / 2), [int]($monH / 2)) | Out-Null
 function triple($hold) {
   $edge = saved 'notch_edge'; if (-not $edge) { $edge = 'top' }
   push $edge; Start-Sleep -Milliseconds 900
-  $p = spot 120 158 $edge; $script:px = $p[0]; $script:py = $p[1]
+  $p = spot 120 158 $edge
+  if ($edge -like '*_*') {
+    # An island has moved into its corner, so the open panel's content has moved with it.
+    $r = rgn; $wd = ($r.r - $r.l) / $s
+    $p = @(($r.l + (120 - (700 - $wd) / 2) * $s), $(if ($edge -like 'bottom*') { $r.t + 158 * $s } else { 158 * $s }))
+  }
+  $script:px = [int]$p[0]; $script:py = [int]$p[1]
   post 0x0201 1 $px $py; post 0x0202 0 $px $py; Start-Sleep -Milliseconds 120
   post 0x0201 1 $px $py; post 0x0202 0 $px $py; Start-Sleep -Milliseconds 120
   post 0x0201 1 $px $py; Start-Sleep -Milliseconds $hold
 }
 # The pointer on the notch's middle, against its edge (the window's last pixel that way).
+# An island's edge push is at the screen's edge beside it.
 function push($edge) {
   $w = win; $c = spot 350 0.3 $edge -rim
+  if ($edge -like '*_*') {
+    $x = if ($edge -like '*left') { $w.l + 30 } else { $w.r - 30 }
+    $y = if ($edge -like 'top*') { $scr.Bounds.Top } else { $scr.Bounds.Bottom - 1 }
+    [M]::SetCursorPos($x, $y) | Out-Null; return
+  }
   [M]::SetCursorPos($w.l + [int][Math]::Floor($c[0]), $w.t + [int][Math]::Floor($c[1])) | Out-Null
 }
 # Drag (still holding the third press) by $dx DIPs, and let go.
@@ -140,7 +154,7 @@ try {
 
   "Far to the right of the top:"
   triple 2500
-  drag_to ($monW - 60) 20
+  drag_to ($monW - 300) 20
   $w3 = win; $c = $w3.l + 350 * $s; $room = $monW - $c
   "  notch centre at $c, $room px from the right edge"
   check "the open panel still fits ($room px >= half the panel)" ($room -ge 250 * $s)
@@ -192,6 +206,43 @@ try {
   launch
   $w = win
   check "it comes back on the bottom where it was left ($($w.l),$($w.t) vs $($wb.l),$($wb.t))" (($w.l -eq $wb.l) -and ($w.t -eq $wb.t))
+
+  "Into the top-left corner:"
+  $g = [int][Math]::Round(10 * $s)
+  triple 2500
+  drag_to ($work.Left + 40) ($work.Top + 40)
+  $w = win; $r = rgn
+  shot 'm8-top-left-rest'
+  check "notch_edge saved as $(saved 'notch_edge')" ((saved 'notch_edge') -eq 'top_left')
+  check "the window floats $g px in from the corner ($($w.l),$($w.t) vs $($work.Left + $g),$($work.Top + $g))" (($w.l -eq $work.Left + $g) -and ($w.t -eq $work.Top + $g) -and ($w.r - $w.l -eq [int](700 * $s)))
+  check "the island hugs the window's left, rounded on top too (region $($r.l),$($r.t))" (($r.l -eq 0) -and ($r.t -eq 0))
+  push 'top_left'; Start-Sleep -Milliseconds 1200
+  $r = rgn
+  shot 'm9-top-left-open'
+  check "pushed against the screen's top beside it, it opens ($(depth) px)" ((depth) -gt 200)
+  check "it grows out of the corner (region left $($r.l))" ($r.l -eq 0)
+  away
+  check "and closes again ($(depth) px)" ((depth) -lt 60)
+
+  "Into the bottom-right corner:"
+  triple 2500
+  drag_to ($work.Right - 40) ($work.Bottom - 40)
+  $w = win
+  shot 'm10-bottom-right-rest'
+  check "notch_edge saved as $(saved 'notch_edge')" ((saved 'notch_edge') -eq 'bottom_right')
+  check "the window floats $g px in from the corner ($($w.r),$($w.b) vs $($work.Right - $g),$($work.Bottom - $g))" (($w.r -eq $work.Right - $g) -and ($w.b -eq $work.Bottom - $g))
+  push 'bottom_right'; Start-Sleep -Milliseconds 1200
+  $r = rgn
+  shot 'm11-bottom-right-open'
+  check "pushed against the screen's bottom beside it, it opens upwards ($(depth) px)" ((depth) -gt 200)
+  check "it grows out of the corner (region right $($r.r) of $($w.r - $w.l))" ([Math]::Abs($r.r - ($w.r - $w.l)) -le 2)
+  away
+  $wc = win
+
+  "Restart in a corner:"
+  launch
+  $w = win
+  check "it comes back in the bottom-right corner ($($w.l),$($w.t) vs $($wc.l),$($wc.t))" (($w.l -eq $wc.l) -and ($w.t -eq $wc.t))
 
   "Back to the top:"
   triple 2500
