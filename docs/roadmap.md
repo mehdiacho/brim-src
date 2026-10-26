@@ -193,9 +193,16 @@ uses (section 4).
 - **Spotify's own lyrics** (Musixmatch, through a private endpoint that needs your Spotify login
   cookie) are ruled out: it goes against Spotify's terms and breaks whenever Spotify changes it.
 - **Timing:** it already follows Spotify's real playback position. When lyrics drift, the LRCLIB
-  file was timed against a different release of the song. Fixes:
-  - In the search fallback, pick the result whose duration is closest.
-  - Add a per-song nudge that Brim remembers.
+  file was timed against a different release of the song.
+- **Done (2026-10-26):**
+  - The search fallback picks the synced result whose length is closest to the track's. For
+    "Bohemian Rhapsody" from the film soundtrack (317 s), the first synced result was a 351 s
+    Greatest Hits copy; now the 317 s one wins.
+  - A per-song nudge: with the pointer on the lyric line, − and + chips fade in and shift that
+    song's lines a quarter second earlier or later (up to 10 s). A click on the shift resets it.
+    Brim remembers it in `lyrics-offsets.txt` (up to 500 songs).
+  - Tested live on Spotify with `bench\live\nudge-test.ps1`: +, −, reset, and the shift
+    remembered across a restart.
 
 ## 4. More than one thing at once
 

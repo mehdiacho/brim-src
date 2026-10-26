@@ -167,7 +167,7 @@ git worktree off `478261b` (Version 0.3.0):
 
 | Branch | Worktree | What |
 |---|---|---|
-| `feat/lyrics` | `X:\Projects\brim-wt\lyrics` | §3: closest-duration LRCLIB match, per-song timing nudge |
+| ~~`feat/lyrics`~~ | merged 2026-10-26, worktree removed | §3: closest-duration LRCLIB match, per-song timing nudge |
 | `feat/out-of-way` | `X:\Projects\brim-wt\out-of-way` | §6: open on click, step aside for window buttons, hold Ctrl to see through, tight hover area |
 | `feat/notif-extras` | `X:\Projects\brim-wt\notif-extras` | §2 leftovers: remove from Windows' centre when acted on; priority apps under DND |
 | `feat/multi-activity` | `X:\Projects\brim-wt\multi-activity` | §4: music + timer as Split / Stacked / Rotate |
@@ -220,3 +220,11 @@ From `docs/roadmap.md`, roughly in order:
 ## Live status
 
 - 2026-10-24: 0.3.0 released. The seven branches above have started.
+- 2026-10-26 (`f63c3138`): the batch's session ended almost at once. No branch had commits;
+  `lyrics` and `multi-activity` had uncommitted work, the other five nothing. `feat/lyrics` was
+  finished, merged into phase3 and tested live; not released yet. `multi-activity` still has
+  ~215 uncommitted lines in `bubble.rs`.
+- Live tests that click: a real notification can arrive mid-test and cover the panel. Keep
+  `toast_style=bell` while testing and check the panel is showing before each click, as
+  `nudge-test.ps1` does. A posted button-down isn't backed by the real button, so a real mouse
+  move before the button-up makes Brim drop the press; post down and up back to back.
