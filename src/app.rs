@@ -95,8 +95,6 @@ pub const WIN_H: f32 = 190.0;
 
 pub const SIZE_IDLE: (f32, f32) = (112.0, 14.0);
 pub const SIZE_LIVE: (f32, f32) = (200.0, 26.0);
-/// How much wider the bar gets to fit the date beside the time.
-pub const BAR_DATE_W: f32 = 64.0;
 /// The live notch while it shows the sung line (the lyrics view is on).
 pub const SIZE_LYRIC: (f32, f32) = (360.0, 26.0);
 pub const SIZE_EXPANDED: (f32, f32) = (500.0, 164.0);
@@ -634,15 +632,14 @@ impl App {
         self.aim_bubble();
     }
 
-    /// The bar's size for what it is set to show (wider with the date), or `None` when it shows
-    /// nothing. `music` is whether the record can be on it.
+    /// The bar's size for what it is set to show, just wide enough to hold it, or `None` when it
+    /// shows nothing. `music` is whether the record can be on it.
     pub fn bar_size(&self, music: bool) -> Option<(f32, f32)> {
-        let s = &self.settings;
-        let battery = s.bar_battery && self.battery.is_some();
-        if !(battery || s.bar_time || s.bar_date || (music && s.bar_record)) {
-            return None;
-        }
-        Some((SIZE_LIVE.0 + if s.bar_date { BAR_DATE_W } else { 0.0 }, SIZE_LIVE.1))
+        let parts = self.bar_parts(music);
+        let (first, last) = (parts.first()?.0, parts.last()?.0);
+        let pad = |p| if p == crate::draw::BarPart::Record { crate::draw::RECORD_PAD } else { crate::draw::BAR_PAD };
+        let inner: f32 = parts.iter().map(|p| p.1).sum::<f32>() + crate::draw::BAR_GAP * (parts.len() - 1) as f32;
+        Some(((pad(first) + inner + pad(last)).max(crate::draw::BAR_MIN_W), SIZE_LIVE.1))
     }
 
     /// The open panel's width: wider while the Media page is split for the lyrics.
@@ -818,11 +815,16 @@ impl App {
 
     fn on_power_status(&mut self) {
         let now = power::battery();
+        if self.settings.bar_percent && now.map(|b| b.percent) != self.battery.map(|b| b.percent) {
+            self.dirty = true;
+        }
         let (Some(prev), Some(cur)) = (self.battery, now) else {
             self.battery = now;
+            self.retarget();
             return;
         };
         self.battery = now;
+        self.retarget();
         let pct = format!("{}%", cur.percent);
         let icon = battery_glyph(cur);
         match power::alert(prev, cur) {
@@ -1178,6 +1180,8 @@ impl App {
         if clock != self.clock {
             self.clock = clock;
             self.dirty = true;
+            // The bar fits the time snugly, so it follows it from 9:59 to 10:00.
+            self.retarget();
         }
         let idx = match (&self.media, &self.lyrics) {
             (Some(m), Some(l)) => l.line_at(m.position_now()),
@@ -1793,11 +1797,12 @@ impl App {
                 s.save();
                 self.retarget();
             }
-            tray::ID_BAR_BATTERY | tray::ID_BAR_CLOCK | tray::ID_BAR_RECORD => {
+            tray::ID_BAR_BATTERY | tray::ID_BAR_CLOCK | tray::ID_BAR_RECORD | tray::ID_BAR_RIM => {
                 let s = &mut self.settings;
                 match cmd {
                     tray::ID_BAR_BATTERY => s.next_bar_battery(),
                     tray::ID_BAR_CLOCK => s.next_bar_clock(),
+                    tray::ID_BAR_RIM => s.bar_rim = !s.bar_rim,
                     _ => s.bar_record = !s.bar_record,
                 }
                 s.save();

@@ -44,15 +44,34 @@ pub const CL: f32 = EL + PAD;
 pub const CR: f32 = ER - PAD;
 /// Vertical centre of the page arrows.
 pub const MID_Y: f32 = 90.0;
-/// The record at the live notch's right end, and the art on it.
-const DISC_R: f32 = 10.5;
-const LABEL_R: f32 = 7.0;
+/// The record at the bar's right end, the art on it, and the ring round it that fills up as the
+/// song plays.
+const DISC_R: f32 = 8.5;
+const LABEL_R: f32 = 6.0;
+const RING_R: f32 = 11.0;
+/// The bar's parts sit `BAR_GAP` apart, `BAR_PAD` in from its ends (`RECORD_PAD` beside the
+/// record, which sits in the rounded end).
+pub const BAR_GAP: f32 = 8.0;
+pub const BAR_PAD: f32 = 12.0;
+pub const RECORD_PAD: f32 = 2.0;
+pub const BAR_MIN_W: f32 = 72.0;
+/// The battery's body, without its nub.
+const BATTERY_W: f32 = 22.0;
+const BATTERY_H: f32 = 12.0;
 /// Room for the times either side of the progress line.
 const TIME_W: f32 = 40.0;
 
 /// Middle of the record at the right end of a bar `w` wide.
 fn record_centre(w: f32) -> (f32, f32) {
-    (CX + w / 2.0 - 7.0 - DISC_R, SIZE_LIVE.1 / 2.0)
+    (CX + w / 2.0 - RECORD_PAD - RING_R - 1.0, SIZE_LIVE.1 / 2.0)
+}
+
+/// What the collapsed bar can show, left to right.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum BarPart {
+    Battery,
+    Clock,
+    Record,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -462,7 +481,9 @@ impl App {
             return self.draw_live_sun(!shared);
         }
         let p = &self.pomodoro;
-        self.draw_progress_rim();
+        if self.settings.bar_rim || p.running() {
+            self.draw_progress_rim();
+        }
         if p.running() {
             // The focus timer: its ring on the left and its clock on the right.
             let (w, h) = SIZE_LIVE;
@@ -485,30 +506,68 @@ impl App {
     /// turning at the right end with the art as its label. Each part can be turned off.
     fn draw_bar(&self, music: bool) {
         let Some((w, h)) = self.bar_size(music) else { return };
-        let s = &self.settings;
-        let left = CX - w / 2.0;
+        let parts = self.bar_parts(music);
         let fonts = &self.gfx.fonts;
-        let time = if s.bar_time { self.clock.0.as_str() } else { "" };
-        let date = if s.bar_date { self.clock.1.as_str() } else { "" };
-        let tw = if time.is_empty() { 0.0 } else { self.width(time, &fonts.osd) };
-        let dw = if date.is_empty() { 0.0 } else { self.width(date, &fonts.body) };
-        let gap = if tw > 0.0 && dw > 0.0 { 6.0 } else { 0.0 };
-        let x = CX - (dw + gap + tw) / 2.0;
-        self.text(date, &fonts.body, rect(x, 0.0, dw + 2.0, h), GREY);
-        self.text(time, &fonts.osd, rect(x + dw + gap, 0.0, tw + 2.0, h), WHITE);
-        if s.bar_battery {
-            self.draw_battery(left + 17.0, h / 2.0, 17.0);
-            if let Some(b) = self.battery.filter(|_| s.bar_percent) {
-                self.text_at(&format!("{}%", b.percent), &fonts.body, rect(left + 39.0, 0.0, 40.0, h), GREY, Align::Left);
+        let first = parts[0].0;
+        let mut x = CX - w / 2.0 + if first == BarPart::Record { RECORD_PAD } else { BAR_PAD };
+        for (part, pw) in parts {
+            match part {
+                BarPart::Battery => {
+                    self.draw_battery(x, h / 2.0, BATTERY_W);
+                    if let Some(b) = self.battery.filter(|_| self.settings.bar_percent) {
+                        let bx = x + BATTERY_W + 2.0 + 4.0;
+                        self.text(&format!("{}%", b.percent), &fonts.body, rect(bx, 0.0, x + pw - bx + 2.0, h), WHITE);
+                    }
+                }
+                BarPart::Clock => {
+                    let (time, date) = self.bar_clock();
+                    let dw = if date.is_empty() { 0.0 } else { self.width(date, &fonts.body) + 5.0 };
+                    self.text(date, &fonts.body, rect(x, 0.0, dw + 2.0, h), GREY);
+                    self.text(time, &fonts.osd, rect(x + dw, 0.0, pw - dw + 2.0, h), WHITE);
+                }
+                BarPart::Record => self.draw_record(w),
             }
+            x += pw + BAR_GAP;
         }
-        if !(music && s.bar_record) {
-            return;
+    }
+
+    /// The bar's time and date as set to show them (either may be empty).
+    fn bar_clock(&self) -> (&str, &str) {
+        let s = &self.settings;
+        (if s.bar_time { self.clock.0.as_str() } else { "" }, if s.bar_date { self.clock.1.as_str() } else { "" })
+    }
+
+    /// The parts the bar shows and how wide each is; the record only with `music`.
+    pub fn bar_parts(&self, music: bool) -> Vec<(BarPart, f32)> {
+        let s = &self.settings;
+        let fonts = &self.gfx.fonts;
+        let mut parts = Vec::new();
+        if let Some(b) = self.battery.filter(|_| s.bar_battery) {
+            let pct = if s.bar_percent { 4.0 + self.width(&format!("{}%", b.percent), &fonts.body) } else { 0.0 };
+            parts.push((BarPart::Battery, BATTERY_W + 2.0 + pct));
         }
+        let (time, date) = self.bar_clock();
+        if !time.is_empty() || !date.is_empty() {
+            let tw = if time.is_empty() { 0.0 } else { self.width(time, &fonts.osd) };
+            let dw = if date.is_empty() { 0.0 } else { self.width(date, &fonts.body) + if time.is_empty() { 0.0 } else { 5.0 } };
+            parts.push((BarPart::Clock, tw + dw));
+        }
+        if music && s.bar_record {
+            parts.push((BarPart::Record, 2.0 * (RING_R + 1.0)));
+        }
+        parts
+    }
+
+    /// The record at the right end of a bar `w` wide: the art turning as its label, and a ring
+    /// round it that fills up as the song plays.
+    fn draw_record(&self, w: f32) {
         let (cx, cy) = record_centre(w);
+        self.ring(cx, cy, RING_R, 2.0, FAINT);
+        if self.media.as_ref().is_some_and(|m| m.duration > 0.0) {
+            self.arc(cx, cy, RING_R, self.ambient.progress.x.clamp(0.0, 1.0), 2.0, self.accent);
+        }
         self.circle(cx, cy, DISC_R, rgba(24, 24, 27, 1.0));
         self.ring(cx, cy, DISC_R - 0.5, 0.8, rgba(255, 255, 255, 0.16));
-        self.ring(cx, cy, DISC_R - 2.2, 0.6, rgba(255, 255, 255, 0.07));
         if !self.canvas.shared_art.get() {
             let (r, radius) = self.live_art();
             self.art_turned(r, radius, self.disc);
@@ -627,14 +686,15 @@ impl App {
         let right = CR + self.spread();
         self.text(&time, &fonts.osd, rect(right - tw, 8.0, tw + 2.0, 24.0), WHITE);
         self.text(&date, &fonts.body, rect(right - tw - 8.0 - dw, 8.0, dw + 2.0, 24.0), GREY);
-        self.draw_battery(right - tw - 8.0 - dw - 34.0, 20.0, 20.0);
+        self.draw_battery(right - tw - 8.0 - dw - 12.0 - BATTERY_W - 2.0, 20.0, BATTERY_W);
     }
 
-    /// Battery: a capsule filled to the charge level, green with a bolt beside it while charging
-    /// and red when low. `x` is its left edge, `cy` its middle and `w` its width.
+    /// Battery, after Windows 11's: a thin outline filled to the charge level (green while
+    /// charging, red when low) with a white bolt over it while charging. `x` is its left edge,
+    /// `cy` its middle and `w` its body's width; the nub adds 2 more.
     fn draw_battery(&self, x: f32, cy: f32, w: f32) {
         let Some(battery) = self.battery else { return };
-        let h = (w * 0.52).round();
+        let h = (w * BATTERY_H / BATTERY_W).round();
         let colour = if battery.ac {
             GREEN
         } else if battery.percent <= crate::power::LOW {
@@ -642,13 +702,22 @@ impl App {
         } else {
             WHITE
         };
-        let edge = rgba(255, 255, 255, 0.42);
-        self.outline(rect(x, cy - h / 2.0, w, h), h * 0.34, edge, 1.1);
-        self.fill(rect(x + w + 1.2, cy - h * 0.18, 1.6, h * 0.36), 0.8, edge);
-        let level = (battery.percent as f32 / 100.0).clamp(0.1, 1.0);
-        self.fill(rect(x + 2.2, cy - h / 2.0 + 2.2, (w - 4.4) * level, h - 4.4), (h - 4.4) * 0.3, colour);
+        let edge = rgba(255, 255, 255, 0.55);
+        let top = cy - h / 2.0;
+        self.outline(rect(x + 0.5, top + 0.5, w - 1.0, h - 1.0), 3.0, edge, 1.0);
+        self.fill(rect(x + w + 0.5, cy - h * 0.17, 1.5, h * 0.34), 0.7, edge);
+        let level = (battery.percent as f32 / 100.0).clamp(0.08, 1.0);
+        self.fill(rect(x + 2.0, top + 2.0, (w - 4.0) * level, h - 4.0), 1.6, colour);
         if battery.ac {
-            self.icon(Icon::Glyph("\u{E945}"), x - 6.5, cy, 5.0, colour);
+            // Solid white, cut out of the fill by a dark edge so it reads on green.
+            let (bw, bh) = (h * 0.72, h + 2.0);
+            let Ok(g) = bolt_geometry(&self.gfx.dc, x + w / 2.0 - bw / 2.0, cy - bh / 2.0, bw, bh) else { return };
+            unsafe {
+                self.brush.SetColor(&self.a(rgba(0, 0, 0, 0.9)));
+                self.gfx.dc.DrawGeometry(&g, &self.brush, 1.6, None);
+                self.brush.SetColor(&self.a(WHITE));
+                self.gfx.dc.FillGeometry(&g, &self.brush, None);
+            }
         }
     }
 
@@ -921,6 +990,20 @@ pub fn reply_text_left() -> f32 {
 }
 
 /// Clockwise arc from twelve o'clock covering `frac` of a circle.
+/// A lightning bolt filling the box at (x, y), `w` by `h`.
+fn bolt_geometry(dc: &ID2D1DeviceContext, x: f32, y: f32, w: f32, h: f32) -> Result<ID2D1PathGeometry> {
+    let p = |u: f32, v: f32| Vector2 { X: x + u * w, Y: y + v * h };
+    unsafe {
+        let geometry = dc.GetFactory()?.CreatePathGeometry()?;
+        let sink = geometry.Open()?;
+        sink.BeginFigure(p(0.62, 0.0), D2D1_FIGURE_BEGIN_FILLED);
+        sink.AddLines(&[p(0.05, 0.58), p(0.45, 0.58), p(0.36, 1.0), p(0.95, 0.40), p(0.55, 0.40)]);
+        sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+        sink.Close()?;
+        Ok(geometry)
+    }
+}
+
 fn arc_geometry(dc: &ID2D1DeviceContext, c: Vector2, r: f32, frac: f32) -> Result<ID2D1PathGeometry> {
     let sweep = (frac * 360.0).clamp(0.1, 359.9).to_radians();
     unsafe {

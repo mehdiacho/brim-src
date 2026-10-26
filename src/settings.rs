@@ -35,11 +35,14 @@ pub struct Settings {
     pub bar_time: bool,
     pub bar_date: bool,
     pub bar_record: bool,
+    /// The song's progress also runs along the live notch's edge (the record's ring shows it
+    /// anyway).
+    pub bar_rim: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round, banners: false, toast_style: ToastStyle::Notch, lyrics_view: false, bar_battery: true, bar_percent: false, bar_time: true, bar_date: false, bar_record: true }
+        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round, banners: false, toast_style: ToastStyle::Notch, lyrics_view: false, bar_battery: true, bar_percent: false, bar_time: true, bar_date: false, bar_record: true, bar_rim: false }
     }
 }
 
@@ -76,6 +79,7 @@ impl Settings {
                 "bar_time" => s.bar_time = on,
                 "bar_date" => s.bar_date = on,
                 "bar_record" => s.bar_record = on,
+                "bar_rim" => s.bar_rim = on,
                 _ => {}
             }
         }
@@ -84,7 +88,7 @@ impl Settings {
 
     pub fn save(&self) {
         let text = format!(
-            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\ntoast_style={}\nlyrics_view={}\nbar_battery={}\nbar_percent={}\nbar_time={}\nbar_date={}\nbar_record={}\n",
+            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\ntoast_style={}\nlyrics_view={}\nbar_battery={}\nbar_percent={}\nbar_time={}\nbar_date={}\nbar_record={}\nbar_rim={}\n",
             self.minimal as u8,
             self.mascot as u8,
             self.auto_download as u8,
@@ -102,7 +106,8 @@ impl Settings {
             self.bar_percent as u8,
             self.bar_time as u8,
             self.bar_date as u8,
-            self.bar_record as u8
+            self.bar_record as u8,
+            self.bar_rim as u8
         );
         save_text("settings.txt", &text);
     }

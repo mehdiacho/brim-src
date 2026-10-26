@@ -39,6 +39,7 @@ pub const ID_TOAST_STYLE: u32 = 17;
 pub const ID_BAR_BATTERY: u32 = 18;
 pub const ID_BAR_CLOCK: u32 = 19;
 pub const ID_BAR_RECORD: u32 = 20;
+pub const ID_BAR_RIM: u32 = 21;
 
 /// Sent as the tray callback's lParam when a balloon is clicked.
 pub const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
@@ -124,6 +125,7 @@ pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, autostart: bool, upda
         Item::Choice { id: ID_BAR_BATTERY, icon: "\u{E83F}", label: "Battery".into(), options: BAR_BATTERY_LABELS, index: settings.bar_battery_index() },
         Item::Choice { id: ID_BAR_CLOCK, icon: "\u{E823}", label: "Clock".into(), options: BAR_CLOCK_LABELS, index: settings.bar_clock_index() },
         toggle(ID_BAR_RECORD, "\u{E8D6}", "Record with music", settings.bar_record),
+        toggle(ID_BAR_RIM, "\u{E9D2}", "Progress along the edge", settings.bar_rim),
         Item::Separator,
         Item::Label("Updates"),
         Item::Action { id: ID_CHECK, icon: "\u{E895}", label: "Check for updates".into(), accent: false, enabled: true, stay: true },
