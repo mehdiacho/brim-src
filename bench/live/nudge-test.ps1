@@ -18,6 +18,7 @@ public static class H {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, IntPtr e);
 }
 '@
 [H]::SetProcessDPIAware() | Out-Null
@@ -34,6 +35,9 @@ function screen($x, $y) { $r = wrect; @(($r.L + [int]($x * $scale)), ($r.T + [in
 function point($x, $y) {
   $p = screen $x $y; [H]::SetCursorPos($p[0], $p[1]) | Out-Null
   [H]::PostMessageW((brim), 0x0200, [IntPtr]0, (lpar $x $y)) | Out-Null   # WM_MOUSEMOVE
+  # A real move of no distance, onto Brim where the cursor now is: posted messages aren't input,
+  # and Brim closes the panel after 10 s without any.
+  [H]::mouse_event(1, 0, 0, 0, [IntPtr]::Zero)   # MOUSEEVENTF_MOVE
 }
 # The panel is up when its page dot (white) is there: a notification over it, or a closed panel,
 # must never take a click meant for the chips.

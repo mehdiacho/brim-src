@@ -1,10 +1,11 @@
 # The split lyrics view, on whatever is playing now (best with a song that has synced lyrics on
 # LRCLIB). Backs up settings.txt and opens Brim on the Media page with the view off and new
 # notifications under a bell, so none can cover the panel; no click is sent unless the panel is
-# showing. Then: open the panel, click the lyrics button (the panel widens and splits), watch the
-# lines scroll, put the pointer on the column (the timing chips come in), wheel two notches ahead
-# and wait for it to glide back, click the next line (the song jumps there), and click the button
-# again to put the panel back. Messages go to Brim's window only; the cursor is put back where it
+# showing. Then: shoot the live notch (clock and record), open the panel, click the lyrics button
+# in its corner (the panel widens and splits), watch the lines scroll, put the pointer on the
+# column (the timing chips come in), wheel two notches ahead and wait for it to glide back, click
+# the next line (the song jumps there), let the panel close (the live notch shows the sung line),
+# and open it again to click the button and put the panel back. Messages go to Brim's window only; the cursor is put back where it
 # was, and settings.txt is restored.
 param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe')
 $ErrorActionPreference = 'Stop'
@@ -20,6 +21,7 @@ public static class H {
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, IntPtr e);
 }
 '@
 [H]::SetProcessDPIAware() | Out-Null
@@ -36,6 +38,9 @@ function screen($x, $y) { $r = wrect; @(($r.L + [int]($x * $scale)), ($r.T + [in
 function point($x, $y) {
   $p = screen $x $y; [H]::SetCursorPos($p[0], $p[1]) | Out-Null
   [H]::PostMessageW((brim), 0x0200, [IntPtr]0, (lpar $x $y)) | Out-Null   # WM_MOUSEMOVE
+  # A real move of no distance, onto Brim where the cursor now is: posted messages aren't input,
+  # and Brim closes the panel after 10 s without any.
+  [H]::mouse_event(1, 0, 0, 0, [IntPtr]::Zero)   # MOUSEEVENTF_MOVE
 }
 # The panel is up when the Media page's dot (white, the first) is there: a notification over it,
 # or a closed panel, must never take a click.
@@ -81,23 +86,27 @@ function start-brim {
   $env:BRIM_LOG = '1'; Start-Process $Exe; Remove-Item Env:BRIM_LOG
   Start-Sleep -Seconds 6
 }
-# Window DIPs (700 wide, centre 350). Unsplit, the lyrics button is at 310; split, at 121, and the
-# lyrics column runs 352-624 with its middle at y 93 and the chips at its top right.
+# Window DIPs (700 wide, centre 350). The lyrics button is in the panel's bottom-right corner: at
+# 581,145 unsplit and 641,145 split. The lyrics column runs 352-624 with its middle at y 93 and
+# the chips at its top right.
 $cursor = New-Object H+POINT; [H]::GetCursorPos([ref]$cursor) | Out-Null
 Copy-Item $settings $backup -Force
 try {
   Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 400
   ((Get-Content $settings) | Where-Object { $_ -notlike 'page=*' -and $_ -notlike 'toast_style=*' -and $_ -notlike 'lyrics_view=*' }) + 'page=0' + 'toast_style=bell' + 'lyrics_view=0' | Set-Content $settings
   start-brim
+  point 20 186; Start-Sleep -Seconds 1.5; shot '0-live'
   point 350 12; Start-Sleep -Milliseconds 400; point 350 14; Start-Sleep -Seconds 1.5
-  point 310 129; Start-Sleep -Milliseconds 400; shot '1-unsplit'
-  toggle 310 129; Start-Sleep -Milliseconds 150; shot '2-morph'
+  point 470 60; Start-Sleep -Milliseconds 400; shot '1-unsplit'
+  toggle 581 145; Start-Sleep -Milliseconds 150; shot '2-morph'
   Start-Sleep -Seconds 1.2; shot '3-split'
   point 480 93; Start-Sleep -Seconds 3; shot '4-chips-scrolled'
   wheel 480 93 -2; Start-Sleep -Milliseconds 500; shot '5-browsed'
   Start-Sleep -Seconds 3.5; shot '6-glided-back'
   press 480 127; Start-Sleep -Milliseconds 800; shot '7-seeked'
-  toggle 121 129; Start-Sleep -Seconds 1.2; shot '8-unsplit-again'
+  point 20 186; Start-Sleep -Seconds 2; shot '8-lyric-pill'
+  point 350 12; Start-Sleep -Milliseconds 400; point 350 14; Start-Sleep -Seconds 1.5
+  toggle 641 145; Start-Sleep -Seconds 1.2; shot '9-unsplit-again'
 } finally {
   [H]::SetCursorPos($cursor.X, $cursor.Y) | Out-Null
   Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force

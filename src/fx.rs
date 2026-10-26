@@ -164,8 +164,9 @@ impl App {
         self.canvas.alpha.set(base);
     }
 
-    /// The album's colour washing up through the lower four-fifths of the open panel, spread
-    /// wide and brightest in the middle, breathing gently while it plays.
+    /// The album's colour washing up through the bottom of the open panel, spread wide and
+    /// brightest in the middle, breathing gently while it plays. It stays low under the player
+    /// and rises to four-fifths of the panel while it's split for the lyrics.
     pub fn draw_media_wash(&self) {
         let mut k = self.ambient.media.x.clamp(0.0, 1.0) * self.canvas.alpha.get();
         if k < 0.01 {
@@ -175,15 +176,33 @@ impl App {
             k *= 0.93 + 0.07 * (self.start.elapsed().as_secs_f32() * 0.8).sin();
         }
         let (x, w, h, _) = self.pill();
+        let f = self.sheet.t.x.clamp(0.0, 1.0);
+        let lerp = |a: f32, b: f32| a + (b - a) * f;
         self.with_aura(|spread, wash| unsafe {
-            wash.SetStartPoint(Vector2 { X: 0.0, Y: 0.2 * h });
+            wash.SetStartPoint(Vector2 { X: 0.0, Y: lerp(0.62, 0.2) * h });
             wash.SetEndPoint(Vector2 { X: 0.0, Y: h });
             wash.SetOpacity(k * 0.75);
             self.gfx.dc.FillRectangle(&rect(x, 0.0, w, h), wash);
             spread.SetCenter(Vector2 { X: x + w / 2.0, Y: 1.05 * h });
             spread.SetRadiusX(0.62 * w);
-            spread.SetRadiusY(0.95 * h);
+            spread.SetRadiusY(lerp(0.5, 0.95) * h);
             spread.SetOpacity(k * 0.8);
+            self.gfx.dc.FillRectangle(&rect(x, 0.0, w, h), spread);
+        });
+    }
+
+    /// The album's colour glowing up from under the sung line in the live notch.
+    pub fn draw_lyric_glow(&self) {
+        let k = self.ambient.media.x.clamp(0.0, 1.0) * self.canvas.alpha.get();
+        if k < 0.01 {
+            return;
+        }
+        let (x, w, h, _) = self.pill();
+        self.with_aura(|spread, _| unsafe {
+            spread.SetCenter(Vector2 { X: x + w / 2.0, Y: 1.1 * h });
+            spread.SetRadiusX(0.62 * w);
+            spread.SetRadiusY(1.4 * h);
+            spread.SetOpacity(k);
             self.gfx.dc.FillRectangle(&rect(x, 0.0, w, h), spread);
         });
     }

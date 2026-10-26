@@ -13,7 +13,7 @@ use windows::Win32::Graphics::DirectWrite::*;
 use windows::core::{Interface, Result};
 use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::app::{App, Hit, Osd, PAGES, Page, SIZE_EXPANDED, SIZE_LIVE, SIZE_OSD, SIZE_PROMPT, SIZE_TOAST, WIN_W};
+use crate::app::{App, Hit, Osd, PAGES, Page, SIZE_EXPANDED, SIZE_LIVE, SIZE_LYRIC, SIZE_OSD, SIZE_PROMPT, SIZE_TOAST, WIN_W};
 use crate::media::ART_PX;
 use crate::shape::{SEE_THROUGH, SUN_ART, SUN_ART_RADIUS, SUN_LIVE, Shape};
 use crate::util::{contains, mmss, rect, rgba, utf16, with_alpha};
@@ -44,6 +44,17 @@ pub const CL: f32 = EL + PAD;
 pub const CR: f32 = ER - PAD;
 /// Vertical centre of the page arrows.
 pub const MID_Y: f32 = 90.0;
+/// The record at the live notch's right end, and the art on it.
+const DISC_R: f32 = 10.5;
+const LABEL_R: f32 = 7.0;
+/// Room for the times either side of the progress line.
+const TIME_W: f32 = 40.0;
+
+/// Middle of the record in the live notch.
+fn record_centre() -> (f32, f32) {
+    let (w, h) = SIZE_LIVE;
+    (CX + w / 2.0 - 7.0 - DISC_R, h / 2.0)
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Align {
@@ -313,14 +324,22 @@ impl App {
     }
 
     pub fn art(&self, r: D2D_RECT_F, radius: f32) {
+        self.art_turned(r, radius, 0.0);
+    }
+
+    /// The album art turned by `angle` radians about its middle (the record's label).
+    fn art_turned(&self, r: D2D_RECT_F, radius: f32, angle: f32) {
         let Some(brush) = &self.art else {
             self.fill(r, radius, DIM);
             self.text_at("\u{E8D6}", &self.gfx.fonts.icon, r, GREY, Align::Centre);
             return;
         };
         let k = (r.right - r.left) / ART_PX as f32;
+        let (sin, cos) = angle.sin_cos();
+        let (hw, hh) = ((r.right - r.left) / 2.0, (r.bottom - r.top) / 2.0);
+        let (dx, dy) = (-hw * cos + hh * sin + r.left + hw, -hw * sin - hh * cos + r.top + hh);
         unsafe {
-            brush.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: r.left, M32: r.top });
+            brush.SetTransform(&Matrix3x2 { M11: k * cos, M12: k * sin, M21: -k * sin, M22: k * cos, M31: dx, M32: dy });
             brush.SetOpacity(self.canvas.alpha.get());
             let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
             self.gfx.dc.FillRoundedRectangle(&rr, brush);
@@ -352,6 +371,8 @@ impl App {
                 self.draw_idle_glow(self.mascot.glow.x);
                 if self.mascot_shown() {
                     self.draw_mascot();
+                } else if !self.settings.minimal && self.shape() != Shape::Sun {
+                    self.draw_bar(false);
                 }
             }
             if self.a_live.x > 0.01 {
@@ -399,6 +420,7 @@ impl App {
             && self.a_osd.x < 0.01
             && PAGES[self.page] == Page::Media
             && self.page_t.x > 0.99
+            && !self.lyric_pill()
     }
 
     /// Album art on the live notch: (rect, corner radius).
@@ -406,8 +428,8 @@ impl App {
         if self.shape() == Shape::Sun {
             return (SUN_ART, SUN_ART_RADIUS);
         }
-        let (w, h) = SIZE_LIVE;
-        (rect(CX - w / 2.0 + 5.0, 4.0, h - 8.0, h - 8.0), 4.0)
+        let (cx, cy) = record_centre();
+        (rect(cx - LABEL_R, cy - LABEL_R, 2.0 * LABEL_R, 2.0 * LABEL_R), LABEL_R)
     }
 
     /// The art on its way between the live notch and the open panel, following the notch's
@@ -422,7 +444,13 @@ impl App {
         let lerp = |a: f32, b: f32| a + (b - a) * k;
         let r = D2D_RECT_F { left: lerp(from.left, to.left), top: lerp(from.top, to.top), right: lerp(from.right, to.right), bottom: lerp(from.bottom, to.bottom) };
         self.canvas.alpha.set((self.a_live.x + self.a_exp.x).min(1.0));
-        self.art(r, lerp(r0, 12.0));
+        // Off the record, the label turns back upright as it grows.
+        let record = self.shape() != Shape::Sun;
+        let turn = if self.disc > std::f32::consts::PI { self.disc - std::f32::consts::TAU } else { self.disc };
+        self.art_turned(r, lerp(r0, 12.0), if record { turn * (1.0 - k) } else { 0.0 });
+        if record && k < 1.0 {
+            self.circle((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0, 1.4 * (1.0 - k), rgba(0, 0, 0, 1.0));
+        }
         self.canvas.alpha.set(1.0);
     }
 
@@ -432,42 +460,60 @@ impl App {
             self.draw_progress_rim();
             return self.draw_live_sun(!shared);
         }
-        let (w, h) = SIZE_LIVE;
-        let left = CX - w / 2.0;
         let p = &self.pomodoro;
         self.draw_progress_rim();
-        if self.media.is_some() {
-            if !shared {
-                let (r, radius) = self.live_art();
-                self.art(r, radius);
-            }
-        } else if p.running() {
+        if p.running() {
+            // The focus timer: its ring on the left and its clock on the right.
+            let (w, h) = SIZE_LIVE;
+            let left = CX - w / 2.0;
             let c = p.mode.color();
             self.ring(left + 14.0, h / 2.0, 6.5, 2.5, with_alpha(c, 0.25));
             self.arc(left + 14.0, h / 2.0, 6.5, p.fraction(), 2.5, c);
-        }
-
-        if p.running() {
             let fonts = &self.gfx.fonts;
-            self.text_at(&p.clock(), &fonts.osd, rect(left + w - 70.0, 0.0, 60.0, h), p.mode.color(), Align::Right);
+            self.text_at(&p.clock(), &fonts.osd, rect(left + w - 70.0, 0.0, 60.0, h), c, Align::Right);
             return;
         }
-        // Four equaliser bars, animated while playing.
-        let playing = self.media.as_ref().is_some_and(|m| m.playing);
-        let t = self.start.elapsed().as_secs_f32();
-        let (bw, gap, max, min) = (3.0, 2.5, 12.0, 3.0);
-        let right = left + w - 9.0;
-        for i in 0..4 {
-            let level = if playing {
-                let f = [7.3, 9.1, 6.2, 8.4][i];
-                let p = [0.0, 1.7, 3.1, 4.6][i];
-                0.5 + 0.5 * (t * f + p).sin() * (t * f * 0.37 + p).cos()
-            } else {
-                0.0
-            };
-            let bh = min + (max - min) * level.abs();
-            let bx = right - (4 - i) as f32 * (bw + gap) + gap;
-            self.fill(rect(bx, (h - bh) / 2.0, bw, bh), 1.5, self.accent);
+        if self.lyric_pill() {
+            return self.draw_lyric_pill();
+        }
+        self.draw_bar(self.media.is_some());
+    }
+
+    /// The resting bar, and the live notch while music plays: the battery on the left, the time
+    /// in the middle and, with music, a record turning at the right end with the art as its label.
+    fn draw_bar(&self, record: bool) {
+        let (w, h) = SIZE_LIVE;
+        let fonts = &self.gfx.fonts;
+        self.text_at(&self.clock.0, &fonts.osd, rect(CX - 40.0, 0.0, 80.0, h), WHITE, Align::Centre);
+        self.draw_battery(CX - w / 2.0 + 17.0, h / 2.0, 17.0);
+        if !record {
+            return;
+        }
+        let (cx, cy) = record_centre();
+        self.circle(cx, cy, DISC_R, rgba(24, 24, 27, 1.0));
+        self.ring(cx, cy, DISC_R - 0.5, 0.8, rgba(255, 255, 255, 0.16));
+        self.ring(cx, cy, DISC_R - 2.2, 0.6, rgba(255, 255, 255, 0.07));
+        if !self.canvas.shared_art.get() {
+            let (r, radius) = self.live_art();
+            self.art_turned(r, radius, self.disc);
+            self.circle(cx, cy, 1.4, rgba(0, 0, 0, 1.0));
+        }
+    }
+
+    /// The live notch with the lyrics view on: a note and the sung line over the album's glow,
+    /// or the song's title in the gaps.
+    fn draw_lyric_pill(&self) {
+        let (w, h) = SIZE_LYRIC;
+        let left = CX - w / 2.0;
+        self.draw_lyric_glow();
+        let Some(m) = &self.media else { return };
+        let fonts = &self.gfx.fonts;
+        let line = self.lyrics.as_ref().and_then(|l| l.line_at(m.position_now() + 0.25).map(|i| l.lines[i].1.as_str()));
+        self.text_at("\u{266A}", &fonts.osd, rect(left + 12.0, 0.0, 16.0, h), WHITE, Align::Centre);
+        let r = rect(left + 34.0, 0.0, w - 34.0 - 18.0, h);
+        match line {
+            Some("") | None => self.text(&m.title, &fonts.body, r, GREY),
+            Some(line) => self.text(line, &fonts.osd, r, WHITE),
         }
     }
 
@@ -565,19 +611,14 @@ impl App {
         let right = CR + self.spread();
         self.text(&time, &fonts.osd, rect(right - tw, 8.0, tw + 2.0, 24.0), WHITE);
         self.text(&date, &fonts.body, rect(right - tw - 8.0 - dw, 8.0, dw + 2.0, 24.0), GREY);
-        self.draw_battery(right - tw - 8.0 - dw - 26.0, 11.0, 18.0);
+        self.draw_battery(right - tw - 8.0 - dw - 34.0, 20.0, 20.0);
     }
 
-    /// Battery ring: an arc for the charge level, with a bolt while charging.
-    fn draw_battery(&mut self, x: f32, y: f32, size: f32) {
+    /// Battery: a capsule filled to the charge level, green with a bolt beside it while charging
+    /// and red when low. `x` is its left edge, `cy` its middle and `w` its width.
+    fn draw_battery(&self, x: f32, cy: f32, w: f32) {
         let Some(battery) = self.battery else { return };
-        let r = size / 2.0 - 1.5;
-        let c = Vector2 { X: x + size / 2.0, Y: y + size / 2.0 };
-        if self.battery_ring.as_ref().is_none_or(|(b, _)| *b != battery) {
-            // Around the origin, so it follows the header when the panel widens.
-            let origin = Vector2 { X: 0.0, Y: 0.0 };
-            self.battery_ring = arc_geometry(&self.gfx.dc, origin, r, battery.percent as f32 / 100.0).ok().map(|g| (battery, g));
-        }
+        let h = (w * 0.52).round();
         let colour = if battery.ac {
             GREEN
         } else if battery.percent <= crate::power::LOW {
@@ -585,20 +626,13 @@ impl App {
         } else {
             WHITE
         };
-        self.ring(c.X, c.Y, r, 2.0, DIM);
-        if let Some((_, g)) = &self.battery_ring {
-            unsafe {
-                let dc = &self.gfx.dc;
-                let mut was = Matrix3x2::default();
-                dc.GetTransform(&mut was);
-                dc.SetTransform(&Matrix3x2 { M31: was.M31 + c.X, M32: was.M32 + c.Y, ..was });
-                self.brush.SetColor(&self.a(colour));
-                dc.DrawGeometry(g, &self.brush, 2.0, None);
-                dc.SetTransform(&was);
-            }
-        }
+        let edge = rgba(255, 255, 255, 0.42);
+        self.outline(rect(x, cy - h / 2.0, w, h), h * 0.34, edge, 1.1);
+        self.fill(rect(x + w + 1.2, cy - h * 0.18, 1.6, h * 0.36), 0.8, edge);
+        let level = (battery.percent as f32 / 100.0).clamp(0.1, 1.0);
+        self.fill(rect(x + 2.2, cy - h / 2.0 + 2.2, (w - 4.4) * level, h - 4.4), (h - 4.4) * 0.3, colour);
         if battery.ac {
-            self.icon(Icon::Glyph("\u{E945}"), c.X, c.Y, 5.0, colour);
+            self.icon(Icon::Glyph("\u{E945}"), x - 6.5, cy, 5.0, colour);
         }
     }
 
@@ -654,27 +688,30 @@ impl App {
         }
         self.canvas.alpha.set(base);
 
-        // Progress, draggable to seek. The bar glides to a clicked point; the track jumps. Split,
-        // it runs under the art too.
+        // Progress, draggable to seek: a thin line in the album's colour with a knob at its head,
+        // between the time gone and the time left. The knob glides to a clicked point; the track
+        // jumps. Split, it runs under the art too.
         let bx = tx + (CL - tx) * f;
         let bw = right - bx;
+        let (lx, lw) = (bx + TIME_W, bw - 2.0 * TIME_W);
         let frac = self.ambient.progress.x.clamp(0.0, 1.0);
-        let thick = if self.hot(Hit::Seek) || self.seek.is_some() { 6.0 } else { 4.0 };
-        let py = 106.0 - thick / 2.0;
-        self.fill(rect(bx, py, bw, thick), thick / 2.0, DIM);
-        self.fill(rect(bx, py, (bw * frac).max(thick), thick), thick / 2.0, WHITE);
+        let hot = self.hot(Hit::Seek) || self.seek.is_some();
+        let (thick, knob) = if hot { (4.0, 6.0) } else { (3.0, 4.5) };
+        let py = 106.0;
+        self.fill(rect(lx, py - thick / 2.0, lw, thick), thick / 2.0, DIM);
+        let head = lx + lw * frac;
+        self.fill(rect(lx, py - thick / 2.0, (head - lx).max(thick), thick), thick / 2.0, self.accent);
+        self.text_at(&mmss(pos), &fonts.small, rect(bx, py - 8.0, TIME_W - 8.0, 16.0), GREY, Align::Left);
         if media.duration > 0.0 {
-            self.hit(Hit::Seek, rect(bx, 96.0, bw, 20.0));
+            self.circle(head, py, knob, WHITE);
+            self.hit(Hit::Seek, rect(lx - 6.0, 96.0, lw + 12.0, 20.0));
             // In window coordinates, for reading the pointer against.
-            self.seek_bar = (bx + self.canvas.off_x.get(), bw);
-        }
-        self.text(&mmss(pos), &fonts.small, rect(bx, 116.0, 60.0, 16.0), GREY);
-        if media.duration > 0.0 {
+            self.seek_bar = (lx + self.canvas.off_x.get(), lw);
             let rest = format!("-{}", mmss(media.duration - pos));
-            self.text_at(&rest, &fonts.small, rect(right - 60.0, 116.0, 60.0, 16.0), GREY, Align::Right);
+            self.text_at(&rest, &fonts.small, rect(right - TIME_W + 8.0, py - 8.0, TIME_W - 8.0, 16.0), GREY, Align::Right);
         }
 
-        // Transport controls, with the lyrics button on their left.
+        // Transport controls, under the middle of the progress line.
         let mid = bx + bw / 2.0;
         let gap = lerp(46.0, 40.0);
         let cy = 129.0;
@@ -690,22 +727,14 @@ impl App {
             self.text_at(glyph, &self.gfx.fonts.icon_large, rect(c.0 - 18.0, c.1 - 15.0, 36.0, 30.0), WHITE, Align::Centre);
             self.hit(hit, rect(c.0 - 18.0, c.1 - 15.0, 36.0, 30.0));
         }
-        let lx = mid - 2.0 * gap;
-        let on = self.settings.lyrics_view;
-        let hot = self.hot(Hit::LyricsView);
-        if on || hot {
-            let a = match (on, hot) {
-                (true, true) => 0.3,
-                (true, false) => 0.2,
-                _ => 0.14,
-            };
-            self.circle(lx, cy, 13.0, rgba(255, 255, 255, a));
-        }
-        let r = rect(lx - 14.0, cy - 14.0, 28.0, 28.0);
-        self.text_at(LYRICS_GLYPH, &self.gfx.fonts.icon, r, if on { WHITE } else { GREY }, Align::Centre);
-        self.hit(Hit::LyricsView, r);
 
         self.draw_sheet(f);
+
+        // The lyrics view's switch, in the panel's bottom-right corner, last so it's on top of
+        // the lyrics.
+        let fill = if self.settings.lyrics_view { with_alpha(self.accent, 0.5) } else { CHIP };
+        let corner = ER + 2.0 * self.spread() - 19.0;
+        self.round_button(Hit::LyricsView, corner, SIZE_EXPANDED.1 - 19.0, 11.0, LYRICS_GLYPH, fill);
     }
 
     fn draw_track_title(&mut self, title: &str, x: f32, y: f32, avail: f32) {

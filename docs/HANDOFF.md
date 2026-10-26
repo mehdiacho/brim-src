@@ -224,6 +224,9 @@ From `docs/roadmap.md`, roughly in order:
   `lyrics` and `multi-activity` had uncommitted work, the other five nothing. `feat/lyrics` was
   finished, merged into phase3 and tested live; not released yet. `multi-activity` still has
   ~215 uncommitted lines in `bubble.rs`.
+- 2026-10-26 (`f63c3138`): the resting/live bar (battery, time, turning record), the lyric pill
+  and the media-page touch-ups are on phase3 too. The live tests' `point` now makes a zero-distance
+  real mouse move, because Brim closes the panel after 10 s without real input.
 - 2026-10-26 (`f63c3138`): the split lyrics view is on phase3 and was tested live. It is not
   pushed or released yet. `WIN_W` is 700 now (was 640), so window DIP coordinates moved by
   +30; both live tests use the new ones.

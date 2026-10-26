@@ -212,7 +212,16 @@ uses (section 4).
     sit in the column's top corner. One spring drives the whole morph. Remembered as
     `lyrics_view`. The window is now 700 wide (was 640) to make room.
   - Tested live with `bench\live\lyrics-view-test.ps1`.
-  - Still to do: the lyric in the live pill, and the resting bar with time, charge and a wave.
+  - The collapsed notch (200 × 26) has the battery on the left and the time in the middle. While
+    music plays, a record turns at the right end with the album art as its label, and the art
+    grows from that label into the open panel. Minimal mode keeps the small pill. With the
+    lyrics view on, the live notch widens to 360 and shows ♪ and the sung line over the album's
+    glow, or the title in the gaps.
+  - In the open panel, the lyrics button sits in the bottom-right corner and the transport
+    controls are back on their own. The progress bar is a thin album-coloured line with a knob,
+    with the times on either side of it. The album wash stays low and rises only when the panel
+    is split. The battery is a small capsule now, with a bolt beside it while charging.
+  - Still to do: let people choose what the resting bar shows, and pick a font.
 
 ## 4. More than one thing at once
 

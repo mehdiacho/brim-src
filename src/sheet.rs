@@ -68,11 +68,14 @@ pub struct Sheet {
     browsed: Option<Instant>,
     /// The lines of song `key`, ready to draw.
     lines: Option<(u64, Vec<Line>)>,
+    /// Where the pointer was when the lyrics button was last clicked, in window DIPs. Turning the
+    /// split off narrows the panel away from under it, and the panel stays open until it moves.
+    pub held: Option<(f32, f32)>,
 }
 
 impl Default for Sheet {
     fn default() -> Self {
-        Self { t: Spring::new(0.0, preset::DEFAULT), focus: Spring::new(0.0, preset::FAST), browse: Spring::new(0.0, preset::CRITICAL), browsed: None, lines: None }
+        Self { t: Spring::new(0.0, preset::DEFAULT), focus: Spring::new(0.0, preset::FAST), browse: Spring::new(0.0, preset::CRITICAL), browsed: None, lines: None, held: None }
     }
 }
 
@@ -139,6 +142,7 @@ impl App {
     pub fn toggle_lyrics_view(&mut self) {
         self.settings.lyrics_view = !self.settings.lyrics_view;
         self.settings.save();
+        self.sheet.held = self.cursor().map(|c| (c.0, c.1));
         self.dirty = true;
     }
 

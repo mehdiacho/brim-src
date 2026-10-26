@@ -95,6 +95,8 @@ pub const WIN_H: f32 = 190.0;
 
 pub const SIZE_IDLE: (f32, f32) = (112.0, 14.0);
 pub const SIZE_LIVE: (f32, f32) = (200.0, 26.0);
+/// The live notch while it shows the sung line (the lyrics view is on).
+pub const SIZE_LYRIC: (f32, f32) = (360.0, 26.0);
 pub const SIZE_EXPANDED: (f32, f32) = (500.0, 164.0);
 pub const SIZE_OSD: (f32, f32) = (260.0, 34.0);
 pub const SIZE_TOAST: (f32, f32) = (380.0, 64.0);
@@ -281,7 +283,8 @@ pub struct App {
     prompts: VecDeque<Prompt>,
     pub battery: Option<Battery>,
     /// Battery ring arc, rebuilt only when the battery reading changes (as Nusa does).
-    pub battery_ring: Option<(Battery, ID2D1PathGeometry)>,
+    /// How far the record in the live notch has turned, in radians; it turns while music plays.
+    pub disc: f32,
     net: Net,
 
     pub media: Option<MediaInfo>,
@@ -501,7 +504,7 @@ impl App {
                 prompt: None,
                 prompts: VecDeque::new(),
                 battery: power::battery(),
-                battery_ring: None,
+                disc: 0.0,
                 net: network::status(),
                 media: None,
                 art: None,
@@ -574,6 +577,12 @@ impl App {
         !self.settings.minimal && (self.media.is_some() || self.pomodoro.running())
     }
 
+    /// Whether the live notch shows the sung line instead of the clock and the record: the
+    /// lyrics view is on and this song has synced lyrics.
+    pub fn lyric_pill(&self) -> bool {
+        self.settings.lyrics_view && !self.pomodoro.running() && self.lyrics.as_ref().is_some_and(|l| !l.lines.is_empty())
+    }
+
     fn playing(&self) -> bool {
         self.media.as_ref().is_some_and(|m| m.playing)
     }
@@ -605,8 +614,12 @@ impl App {
             // A drag swells the panel a little, so it reads as ready to take the file.
             None if hover && self.drag_over => (self.expanded_w() * 1.018, SIZE_EXPANDED.1 * 1.035),
             None if hover => (self.expanded_w(), SIZE_EXPANDED.1),
+            None if self.live() && self.lyric_pill() => SIZE_LYRIC,
             None if self.live() => SIZE_LIVE,
             None if self.mascot_shown() => mascot::SIZE,
+            // The resting bar (time and battery) is as big as the live notch; minimal mode keeps
+            // the small pill.
+            None if !self.settings.minimal => SIZE_LIVE,
             None => SIZE_IDLE,
         });
         self.w.set(w);
@@ -638,6 +651,10 @@ impl App {
         let now = Instant::now();
         let dt = (now - self.last_frame).as_secs_f32();
         self.last_frame = now;
+        if self.playing() {
+            // A turn every three seconds.
+            self.disc = (self.disc + dt.min(0.1) * std::f32::consts::TAU / 3.0) % std::f32::consts::TAU;
+        }
         self.fps.0 += 1;
         if now - self.fps.1 >= std::time::Duration::from_secs(5) {
             log(format!("fps {:.1}{}", self.fps.0 as f32 / (now - self.fps.1).as_secs_f32(), self.reach.take_stats()));
@@ -676,7 +693,6 @@ impl App {
                     self.brush = b;
                 }
                 self.title_layout = None;
-                self.battery_ring = None;
                 self.art_key = 0;
                 self.load_art();
                 self.on_shelf_thumbs();
@@ -1106,6 +1122,14 @@ impl App {
                     unsafe { SetTimer(hwnd, T_COLLAPSE, 500, None) };
                     return;
                 }
+                // Still where the lyrics button was clicked, though the panel narrowed away from
+                // under it: stay open until the pointer moves.
+                let at = self.cursor().map(|c| (c.0, c.1));
+                if at.is_some() && at == self.sheet.held {
+                    unsafe { SetTimer(hwnd, T_COLLAPSE, 500, None) };
+                    return;
+                }
+                self.sheet.held = None;
                 unsafe {
                     let _ = KillTimer(hwnd, T_COLLAPSE);
                 }
@@ -1223,6 +1247,8 @@ impl App {
         if lyrics.as_ref().map(|l| l.key) == self.media.as_ref().map(|m| m.key) {
             self.lyrics = lyrics;
             self.dirty = true;
+            // The live notch widens for the sung line when the lyrics view is on.
+            self.retarget();
         }
     }
 
