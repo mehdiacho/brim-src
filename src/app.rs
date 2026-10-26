@@ -89,7 +89,8 @@ const T_BLINK: usize = 0x15;
 /// the first optimisation.
 pub const CONTINUOUS: bool = true;
 
-pub const WIN_W: f32 = 640.0;
+/// Wide enough for the panel split for the lyrics (`sheet::EXTRA`), swelling under a drag.
+pub const WIN_W: f32 = 700.0;
 pub const WIN_H: f32 = 190.0;
 
 pub const SIZE_IDLE: (f32, f32) = (112.0, 14.0);
@@ -196,8 +197,10 @@ pub enum Hit {
     ToastSend,
     /// The bell beside the notch: show the notifications waiting under it.
     Bell,
-    /// The lyric line and its timing chips.
+    /// The lyric line, the lyrics column's lines, and the timing chips.
     Lyrics(crate::nudge::NudgeHit),
+    /// Split the Media page for the lyrics, or put it back.
+    LyricsView,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -289,6 +292,8 @@ pub struct App {
     lyric_idx: Option<usize>,
     /// The per-song lyric timing chips.
     pub nudge: crate::nudge::Nudge,
+    /// The Media page split for the lyrics.
+    pub sheet: crate::sheet::Sheet,
     pub title_layout: Option<(String, IDWriteTextLayout, f32)>,
     pub marquee: bool,
     pub clock: (String, String),
@@ -505,6 +510,7 @@ impl App {
                 lyrics: None,
                 lyric_idx: None,
                 nudge: Default::default(),
+                sheet: Default::default(),
                 title_layout: None,
                 marquee: false,
                 clock: clock_strings(),
@@ -597,8 +603,8 @@ impl App {
             Some(Osd::Prompt) => SIZE_PROMPT,
             Some(_) => SIZE_OSD,
             // A drag swells the panel a little, so it reads as ready to take the file.
-            None if hover && self.drag_over => (SIZE_EXPANDED.0 * 1.018, SIZE_EXPANDED.1 * 1.035),
-            None if hover => SIZE_EXPANDED,
+            None if hover && self.drag_over => (self.expanded_w() * 1.018, SIZE_EXPANDED.1 * 1.035),
+            None if hover => (self.expanded_w(), SIZE_EXPANDED.1),
             None if self.live() => SIZE_LIVE,
             None if self.mascot_shown() => mascot::SIZE,
             None => SIZE_IDLE,
@@ -612,11 +618,16 @@ impl App {
         self.aim_bubble();
     }
 
+    /// The open panel's width: wider while the Media page is split for the lyrics.
+    fn expanded_w(&self) -> f32 {
+        SIZE_EXPANDED.0 + if self.lyrics_split() { crate::sheet::EXTRA } else { 0.0 }
+    }
+
     fn animating(&mut self) -> bool {
         if self.hidden {
             return false;
         }
-        if CONTINUOUS || self.dirty || self.history.animating() || self.bubble.ringing() || self.nudge.animating() || self.springs().iter().any(|s| !s.settled()) {
+        if CONTINUOUS || self.dirty || self.history.animating() || self.bubble.ringing() || self.nudge.animating() || self.sheet.animating() || self.springs().iter().any(|s| !s.settled()) {
             return true;
         }
         let shows_media = self.a_live.target > 0.0 || self.a_exp.target > 0.0;
@@ -636,6 +647,7 @@ impl App {
         self.aim_mascot();
         self.aim_ambient();
         self.aim_nudge();
+        self.aim_sheet();
         let (n, step) = substeps(dt);
         for _ in 0..n {
             for s in self.springs() {
@@ -644,6 +656,7 @@ impl App {
             self.mascot.step(step);
             self.ambient.step(step);
             self.nudge.step(step);
+            self.sheet.step(step);
         }
         self.bubble.settle();
         self.update_region();
@@ -1415,6 +1428,16 @@ impl App {
         }
     }
 
+    /// Play the track from `secs`; the shown position moves at once.
+    fn seek_to(&mut self, secs: f32) {
+        if let Some(m) = self.media.as_mut() {
+            m.position = secs;
+            m.sampled = Instant::now();
+            let _ = self.media_tx.send(Cmd::Seek(secs));
+        }
+        self.dirty = true;
+    }
+
     fn button_up(&mut self, x: f32, y: f32) {
         let had_capture = self.capturing();
         if had_capture {
@@ -1423,11 +1446,8 @@ impl App {
             }
         }
         if let Some(f) = self.seek.take() {
-            if let Some(m) = self.media.as_mut() {
-                let secs = f * m.duration;
-                m.position = secs;
-                m.sampled = Instant::now();
-                let _ = self.media_tx.send(Cmd::Seek(secs));
+            if let Some(d) = self.media.as_ref().map(|m| m.duration) {
+                self.seek_to(f * d);
             }
             self.dirty = true;
             self.collapse_check();
@@ -1526,6 +1546,7 @@ impl App {
             return;
         }
         let scrolled = match PAGES[self.page] {
+            Page::Media => self.sheet_wheel(delta, x),
             Page::Shelf => self.shelf_scroll(delta, x, y),
             Page::Todo => self.todo_scroll(delta, x, y),
             Page::History => self.history_scroll(delta, x, y),
@@ -1631,7 +1652,14 @@ impl App {
                 self.reach_block();
                 self.next_toast();
             }
+            Hit::Lyrics(crate::nudge::NudgeHit::Seek(i)) => {
+                if let Some(secs) = self.lyric_start(i) {
+                    self.seek_to(secs);
+                    self.end_browse();
+                }
+            }
             Hit::Lyrics(n) => self.nudge_click(n),
+            Hit::LyricsView => self.toggle_lyrics_view(),
         }
         if !matches!(h, Hit::WaterReset) {
             self.water.confirm_reset = false;

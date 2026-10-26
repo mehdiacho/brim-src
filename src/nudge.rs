@@ -28,7 +28,7 @@ const CHIP_R: f32 = 8.0;
 const VALUE_W: f32 = 50.0;
 const GAP: f32 = 3.0;
 /// Room the chips take at the end of the line.
-const CHIPS_W: f32 = 4.0 * CHIP_R + 2.0 * GAP + VALUE_W;
+pub const CHIPS_W: f32 = 4.0 * CHIP_R + 2.0 * GAP + VALUE_W;
 
 /// Clickable parts of the lyric line; wrapped in `Hit::Lyrics`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -39,6 +39,8 @@ pub enum NudgeHit {
     Later,
     /// The shown shift: back to none.
     Reset,
+    /// A line in the lyrics column, by index: plays the song from there (`App::lyric_seek`).
+    Seek(u16),
 }
 
 /// The key a song is remembered by: artist and title, lowercased, with runs of whitespace (tabs
@@ -164,6 +166,11 @@ impl Nudge {
         self.lit.step(dt);
     }
 
+    /// How far the chips have faded in, 0 → 1.
+    pub fn shown(&self) -> f32 {
+        self.chips.x.clamp(0.0, 1.0)
+    }
+
     /// Still fading, or the shift is still lit, so the panel needs another frame.
     pub fn animating(&self) -> bool {
         !self.chips.settled() || !self.lit.settled() || self.changed.is_some()
@@ -182,11 +189,11 @@ impl App {
 
     /// The lyric line at `pos` seconds in the `w`-wide row at (x, y), or the album before the first
     /// line and when there are no synced lyrics. While the pointer is on it, the timing chips fade
-    /// in at its right end.
-    pub fn draw_lyric_line(&self, album: &str, pos: f32, x: f32, y: f32, w: f32) {
+    /// in at its right end; with `chips` off (the lyrics column has them) it is only text.
+    pub fn draw_lyric_line(&self, album: &str, pos: f32, x: f32, y: f32, w: f32, chips: bool) {
         let fonts = &self.gfx.fonts;
         let lyrics = self.lyrics.as_ref().filter(|l| !l.lines.is_empty());
-        let a = self.nudge.chips.x.clamp(0.0, 1.0);
+        let a = if chips { self.nudge.chips.x.clamp(0.0, 1.0) } else { 0.0 };
 
         let text_w = if a > 0.01 { w - CHIPS_W - 8.0 } else { w };
         let r = rect(x, y, text_w, 18.0);
@@ -195,19 +202,24 @@ impl App {
             Some(line) => self.text(line, &fonts.body, r, self.accent),
             None => self.text(album, &fonts.small, r, with_alpha(GREY, 0.7)),
         }
-        let Some(lyrics) = lyrics else { return };
-        // Stops short of the progress bar's band underneath.
-        self.hit(Hit::Lyrics(NudgeHit::Line), rect(x, y, w, 16.0));
-        if a <= 0.01 {
+        if lyrics.is_none() || !chips {
             return;
         }
+        // Stops short of the progress bar's band underneath.
+        self.hit(Hit::Lyrics(NudgeHit::Line), rect(x, y, w, 16.0));
+        self.draw_chips(x + w, y + 9.0);
+    }
 
+    /// The − shift + chips, faded in with the pointer on the lyrics, ending at `right` and
+    /// centred on `cy`.
+    pub fn draw_chips(&self, right: f32, cy: f32) {
+        let a = self.nudge.chips.x.clamp(0.0, 1.0);
+        let Some(lyrics) = self.lyrics.as_ref().filter(|l| !l.lines.is_empty() && a > 0.01) else { return };
+        let fonts = &self.gfx.fonts;
         let (base, hits) = (self.canvas.alpha.get(), self.canvas.hits_on.get());
         self.canvas.alpha.set(base * a);
         // Half faded in before they take clicks, so a chip can't be hit before it's seen.
         self.canvas.hits_on.set(hits && a > 0.5);
-        let cy = y + 9.0;
-        let right = x + w;
         self.round_button(Hit::Lyrics(NudgeHit::Later), right - CHIP_R, cy, CHIP_R, "\u{E710}", CHIP);
         let value = rect(right - 2.0 * CHIP_R - GAP - VALUE_W, cy - CHIP_R, VALUE_W, 2.0 * CHIP_R);
         let secs = lyrics.offset;
@@ -235,7 +247,7 @@ impl App {
             return;
         }
         let secs = match h {
-            NudgeHit::Line => return,
+            NudgeHit::Line | NudgeHit::Seek(_) => return,
             NudgeHit::Earlier => step(lyrics.offset, false),
             NudgeHit::Later => step(lyrics.offset, true),
             NudgeHit::Reset => 0.0,

@@ -24,6 +24,7 @@ mod reach;
 mod shape;
 mod power;
 mod settings;
+mod sheet;
 mod shelf;
 mod spring;
 mod textline;

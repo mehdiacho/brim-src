@@ -31,6 +31,10 @@ const MARQUEE_SPEED: f32 = 28.0;
 
 /// Side of the album art on the open media page.
 const MEDIA_ART: f32 = 88.0;
+/// Its side once the page is split for the lyrics.
+const SPLIT_ART: f32 = 56.0;
+/// The lyrics button: a speech bubble.
+const LYRICS_GLYPH: &str = "\u{E8BD}";
 pub const CX: f32 = WIN_W / 2.0;
 /// Expanded panel edges, and the content column between the page arrows.
 pub const EL: f32 = CX - SIZE_EXPANDED.0 / 2.0;
@@ -412,7 +416,9 @@ impl App {
         let (from, r0) = self.live_art();
         let live_h = if self.shape() == Shape::Sun { SUN_LIVE.1 } else { SIZE_LIVE.1 };
         let k = ((self.h.x - live_h) / (SIZE_EXPANDED.1 - live_h)).clamp(0.0, 1.0);
-        let to = rect(CL, 40.0, MEDIA_ART, MEDIA_ART);
+        let mut to = self.media_art();
+        to.left -= self.spread();
+        to.right -= self.spread();
         let lerp = |a: f32, b: f32| a + (b - a) * k;
         let r = D2D_RECT_F { left: lerp(from.left, to.left), top: lerp(from.top, to.top), right: lerp(from.right, to.right), bottom: lerp(from.bottom, to.bottom) };
         self.canvas.alpha.set((self.a_live.x + self.a_exp.x).min(1.0));
@@ -479,6 +485,8 @@ impl App {
         self.draw_clock_header();
 
         self.canvas.alpha.set(base * t.max(0.15));
+        // The media page is laid out as if unwidened; it moves left as the panel widens.
+        let off = if page == Page::Media { off - self.spread() } else { off };
         self.canvas.off_x.set(off);
         unsafe { self.gfx.dc.SetTransform(&Matrix3x2::translation(off, 0.0)) };
         match page {
@@ -515,8 +523,9 @@ impl App {
         self.draw_ripple();
 
         // Page arrows and dots.
-        self.round_button(Hit::PageBack, EL + 17.0, MID_Y, 11.0, "\u{E76B}", CHIP);
-        self.round_button(Hit::PageNext, ER - 17.0, MID_Y, 11.0, "\u{E76C}", CHIP);
+        let spread = self.spread();
+        self.round_button(Hit::PageBack, EL - spread + 17.0, MID_Y, 11.0, "\u{E76B}", CHIP);
+        self.round_button(Hit::PageNext, ER + spread - 17.0, MID_Y, 11.0, "\u{E76C}", CHIP);
         let n = PAGES.len() as f32;
         let (dot, gap, wide) = (4.0, 6.0, 14.0);
         let total = (n - 1.0) * (dot + gap) + wide;
@@ -553,7 +562,7 @@ impl App {
         let (time, date) = (self.clock.0.clone(), self.clock.1.clone());
         let tw = self.width(&time, &fonts.osd);
         let dw = self.width(&date, &fonts.body);
-        let right = CR;
+        let right = CR + self.spread();
         self.text(&time, &fonts.osd, rect(right - tw, 8.0, tw + 2.0, 24.0), WHITE);
         self.text(&date, &fonts.body, rect(right - tw - 8.0 - dw, 8.0, dw + 2.0, 24.0), GREY);
         self.draw_battery(right - tw - 8.0 - dw - 26.0, 11.0, 18.0);
@@ -565,7 +574,9 @@ impl App {
         let r = size / 2.0 - 1.5;
         let c = Vector2 { X: x + size / 2.0, Y: y + size / 2.0 };
         if self.battery_ring.as_ref().is_none_or(|(b, _)| *b != battery) {
-            self.battery_ring = arc_geometry(&self.gfx.dc, c, r, battery.percent as f32 / 100.0).ok().map(|g| (battery, g));
+            // Around the origin, so it follows the header when the panel widens.
+            let origin = Vector2 { X: 0.0, Y: 0.0 };
+            self.battery_ring = arc_geometry(&self.gfx.dc, origin, r, battery.percent as f32 / 100.0).ok().map(|g| (battery, g));
         }
         let colour = if battery.ac {
             GREEN
@@ -577,13 +588,24 @@ impl App {
         self.ring(c.X, c.Y, r, 2.0, DIM);
         if let Some((_, g)) = &self.battery_ring {
             unsafe {
+                let dc = &self.gfx.dc;
+                let mut was = Matrix3x2::default();
+                dc.GetTransform(&mut was);
+                dc.SetTransform(&Matrix3x2 { M31: was.M31 + c.X, M32: was.M32 + c.Y, ..was });
                 self.brush.SetColor(&self.a(colour));
-                self.gfx.dc.DrawGeometry(g, &self.brush, 2.0, None);
+                dc.DrawGeometry(g, &self.brush, 2.0, None);
+                dc.SetTransform(&was);
             }
         }
         if battery.ac {
             self.icon(Icon::Glyph("\u{E945}"), c.X, c.Y, 5.0, colour);
         }
+    }
+
+    /// The album art's place on the open media page; smaller once it's split for the lyrics.
+    fn media_art(&self) -> D2D_RECT_F {
+        let side = MEDIA_ART + (SPLIT_ART - MEDIA_ART) * self.sheet.t.x;
+        rect(CL, 40.0, side, side)
     }
 
     fn draw_media(&mut self) {
@@ -599,47 +621,67 @@ impl App {
             return;
         };
 
-        let art = MEDIA_ART;
+        // `f` of the way to the lyrics split: the player narrows into a column on the left.
+        let f = self.sheet.t.x;
+        let fa = f.clamp(0.0, 1.0);
+        let lerp = |a: f32, b: f32| a + (b - a) * f;
+        let art = self.media_art();
         if !self.canvas.shared_art.get() {
-            self.art(rect(CL, 40.0, art, art), 12.0);
+            self.art(art, 12.0);
         }
 
-        let tx = CL + art + 16.0;
-        let tw = CR - tx;
+        let tx = art.right + 16.0;
+        let right = lerp(CR, CL + crate::sheet::PLAYER_W);
+        let tw = right - tx;
         self.draw_track_title(&media.title, tx, 40.0, tw);
         let fonts = &self.gfx.fonts;
         self.text(&media.artist, &fonts.body, rect(tx, 61.0, tw, 18.0), GREY);
 
-        // Current lyric line (with its timing chips), or the album when there are no synced lyrics.
+        // Current lyric line (with its timing chips), or the album when there are no synced
+        // lyrics. Split, the lyrics have their own column, so the album takes the line's place.
         let pos = match self.seek {
             Some(f) => f * media.duration,
             None => media.position_now(),
         };
-        self.draw_lyric_line(&media.album, pos, tx, 80.0, tw);
+        let base = self.canvas.alpha.get();
+        if fa < 1.0 {
+            self.canvas.alpha.set(base * (1.0 - fa));
+            self.draw_lyric_line(&media.album, pos, tx, 80.0, tw, fa < 0.5);
+        }
+        if fa > 0.0 {
+            self.canvas.alpha.set(base * fa);
+            self.text(&media.album, &fonts.small, rect(tx, 80.0, tw, 18.0), with_alpha(GREY, 0.7));
+        }
+        self.canvas.alpha.set(base);
 
-        // Progress, draggable to seek. The bar glides to a clicked point; the track jumps.
+        // Progress, draggable to seek. The bar glides to a clicked point; the track jumps. Split,
+        // it runs under the art too.
+        let bx = tx + (CL - tx) * f;
+        let bw = right - bx;
         let frac = self.ambient.progress.x.clamp(0.0, 1.0);
         let thick = if self.hot(Hit::Seek) || self.seek.is_some() { 6.0 } else { 4.0 };
         let py = 106.0 - thick / 2.0;
-        self.fill(rect(tx, py, tw, thick), thick / 2.0, DIM);
-        self.fill(rect(tx, py, (tw * frac).max(thick), thick), thick / 2.0, WHITE);
+        self.fill(rect(bx, py, bw, thick), thick / 2.0, DIM);
+        self.fill(rect(bx, py, (bw * frac).max(thick), thick), thick / 2.0, WHITE);
         if media.duration > 0.0 {
-            self.hit(Hit::Seek, rect(tx, 96.0, tw, 20.0));
-            self.seek_bar = (tx, tw);
+            self.hit(Hit::Seek, rect(bx, 96.0, bw, 20.0));
+            // In window coordinates, for reading the pointer against.
+            self.seek_bar = (bx + self.canvas.off_x.get(), bw);
         }
-        self.text(&mmss(pos), &fonts.small, rect(tx, 116.0, 60.0, 16.0), GREY);
+        self.text(&mmss(pos), &fonts.small, rect(bx, 116.0, 60.0, 16.0), GREY);
         if media.duration > 0.0 {
             let rest = format!("-{}", mmss(media.duration - pos));
-            self.text_at(&rest, &fonts.small, rect(CR - 60.0, 116.0, 60.0, 16.0), GREY, Align::Right);
+            self.text_at(&rest, &fonts.small, rect(right - 60.0, 116.0, 60.0, 16.0), GREY, Align::Right);
         }
 
-        // Transport controls.
-        let mid = tx + tw / 2.0;
+        // Transport controls, with the lyrics button on their left.
+        let mid = bx + bw / 2.0;
+        let gap = lerp(46.0, 40.0);
         let cy = 129.0;
         for (hit, dx, glyph) in [
-            (Hit::Prev, -46.0, "\u{E892}"),
+            (Hit::Prev, -gap, "\u{E892}"),
             (Hit::PlayPause, 0.0, if media.playing { "\u{E769}" } else { "\u{E768}" }),
-            (Hit::Next, 46.0, "\u{E893}"),
+            (Hit::Next, gap, "\u{E893}"),
         ] {
             let c = (mid + dx, cy);
             if self.hot(hit) {
@@ -648,6 +690,22 @@ impl App {
             self.text_at(glyph, &self.gfx.fonts.icon_large, rect(c.0 - 18.0, c.1 - 15.0, 36.0, 30.0), WHITE, Align::Centre);
             self.hit(hit, rect(c.0 - 18.0, c.1 - 15.0, 36.0, 30.0));
         }
+        let lx = mid - 2.0 * gap;
+        let on = self.settings.lyrics_view;
+        let hot = self.hot(Hit::LyricsView);
+        if on || hot {
+            let a = match (on, hot) {
+                (true, true) => 0.3,
+                (true, false) => 0.2,
+                _ => 0.14,
+            };
+            self.circle(lx, cy, 13.0, rgba(255, 255, 255, a));
+        }
+        let r = rect(lx - 14.0, cy - 14.0, 28.0, 28.0);
+        self.text_at(LYRICS_GLYPH, &self.gfx.fonts.icon, r, if on { WHITE } else { GREY }, Align::Centre);
+        self.hit(Hit::LyricsView, r);
+
+        self.draw_sheet(f);
     }
 
     fn draw_track_title(&mut self, title: &str, x: f32, y: f32, avail: f32) {

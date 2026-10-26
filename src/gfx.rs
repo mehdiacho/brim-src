@@ -103,6 +103,8 @@ pub struct Fonts {
     pub big: IDWriteTextFormat,
     pub icon_small: IDWriteTextFormat,
     pub icon_huge: IDWriteTextFormat,
+    /// Lines in the lyrics column: bold, wrapping onto as many rows as they need.
+    pub lyric: IDWriteTextFormat,
 }
 
 fn create_device() -> Result<ID3D11Device> {
@@ -164,7 +166,12 @@ impl Fonts {
             big: text_format(dwrite, &display, DWRITE_FONT_WEIGHT_BOLD, 30.0)?,
             icon_small: text_format(dwrite, &icons, DWRITE_FONT_WEIGHT_NORMAL, 10.0)?,
             icon_huge: text_format(dwrite, &icons, DWRITE_FONT_WEIGHT_NORMAL, 26.0)?,
+            lyric: text_format(dwrite, &display, DWRITE_FONT_WEIGHT_BOLD, 16.0)?,
         };
+        unsafe {
+            fonts.lyric.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+            fonts.lyric.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+        }
         for f in [&fonts.icon, &fonts.icon_large, &fonts.icon_small, &fonts.icon_huge] {
             unsafe { f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)? };
         }
