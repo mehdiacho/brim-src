@@ -13,6 +13,7 @@ use crate::menu::Item;
 
 use crate::app::WM_TRAY;
 use crate::bubble::ToastStyle;
+use crate::together::Together;
 use crate::settings::{BAR_BATTERY_LABELS, BAR_CLOCK_LABELS, BAR_WIDTH_MAX, BAR_WIDTH_MIN, BAR_WIDTH_STEP, Settings};
 
 use crate::shape::{Roundness, Shape};
@@ -42,6 +43,7 @@ pub const ID_BAR_CLOCK: u32 = 19;
 pub const ID_BAR_RECORD: u32 = 20;
 pub const ID_BAR_RIM: u32 = 21;
 pub const ID_BAR_WIDTH: u32 = 22;
+pub const ID_TOGETHER: u32 = 23;
 
 /// Sent as the tray callback's lParam when a balloon is clicked.
 pub const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
@@ -128,6 +130,7 @@ pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, autostart: bool, upda
         Item::Choice { id: ID_BAR_CLOCK, icon: "\u{E823}", label: "Clock".into(), options: BAR_CLOCK_LABELS, index: settings.bar_clock_index() },
         toggle(ID_BAR_RECORD, "\u{E8D6}", "Record with music", settings.bar_record),
         toggle(ID_BAR_RIM, "\u{E9D2}", "Progress along the edge", settings.bar_rim),
+        Item::Choice { id: ID_TOGETHER, icon: "\u{E916}", label: "Timer with music".into(), options: Together::LABELS, index: settings.together.index() },
         Item::Slider { id: ID_BAR_WIDTH, icon: "\u{E740}", label: "Width".into(), min: BAR_WIDTH_MIN, max: BAR_WIDTH_MAX, step: BAR_WIDTH_STEP, value: settings.bar_width },
         Item::Separator,
         Item::Label("Updates"),

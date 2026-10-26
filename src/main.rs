@@ -28,6 +28,7 @@ mod sheet;
 mod shelf;
 mod spring;
 mod textline;
+mod together;
 mod todo;
 mod tray;
 mod ui;

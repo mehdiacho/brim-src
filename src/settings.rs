@@ -1,6 +1,7 @@
 //! `key=value` settings in `%LOCALAPPDATA%\Brim\settings.txt`.
 
 use crate::bubble::ToastStyle;
+use crate::together::Together;
 use crate::shape::{Roundness, Shape};
 use crate::util::{data_dir, save_text};
 
@@ -42,11 +43,13 @@ pub struct Settings {
     /// this much, and the bar spreads its parts apart by it (it never gets narrower than what it
     /// holds). Kept between `BAR_WIDTH_MIN` and `BAR_WIDTH_MAX`.
     pub bar_width: i32,
+    /// How the focus timer shows while music plays: stacked under it, split off, or taking turns.
+    pub together: Together,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round, banners: false, toast_style: ToastStyle::Notch, lyrics_view: false, bar_battery: true, bar_percent: false, bar_time: true, bar_date: false, bar_record: true, bar_rim: false, bar_width: 0 }
+        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round, banners: false, toast_style: ToastStyle::Notch, lyrics_view: false, bar_battery: true, bar_percent: false, bar_time: true, bar_date: false, bar_record: true, bar_rim: false, bar_width: 0, together: Together::Stacked }
     }
 }
 
@@ -85,15 +88,21 @@ impl Settings {
                 "bar_record" => s.bar_record = on,
                 "bar_rim" => s.bar_rim = on,
                 "bar_width" => s.bar_width = tidy_width(v.parse().unwrap_or(0)),
+                "together" => s.together = Together::parse(v),
                 _ => {}
             }
         }
         s
     }
 
+    /// DIPs the window reaches past its usual width on the right, for a bubble beside the notch.
+    pub fn extra_width(&self) -> f32 {
+        self.toast_style.extra_width().max(self.together.extra_width())
+    }
+
     pub fn save(&self) {
         let text = format!(
-            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\ntoast_style={}\nlyrics_view={}\nbar_battery={}\nbar_percent={}\nbar_time={}\nbar_date={}\nbar_record={}\nbar_rim={}\nbar_width={}\n",
+            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\ntoast_style={}\nlyrics_view={}\nbar_battery={}\nbar_percent={}\nbar_time={}\nbar_date={}\nbar_record={}\nbar_rim={}\nbar_width={}\ntogether={}\n",
             self.minimal as u8,
             self.mascot as u8,
             self.auto_download as u8,
@@ -113,7 +122,8 @@ impl Settings {
             self.bar_date as u8,
             self.bar_record as u8,
             self.bar_rim as u8,
-            self.bar_width
+            self.bar_width,
+            self.together.key()
         );
         save_text("settings.txt", &text);
     }

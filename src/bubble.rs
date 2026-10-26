@@ -100,6 +100,8 @@ const FADE: (f32, f32) = (420.0, 41.0);
 pub enum Kind {
     Bell,
     Toast,
+    /// The focus timer, while music has the notch.
+    Timer,
 }
 
 /// A rounded rectangle; one beside the notch hangs from the top edge, with its top corners above
@@ -397,18 +399,30 @@ impl App {
         self.toast_style() == ToastStyle::Bell && !self.reading
     }
 
+    /// The bell is out beside the notch, with notifications waiting under it.
+    fn bell_out(&self) -> bool {
+        self.toast_style() == ToastStyle::Bell && !self.toasts.is_empty() && self.osd.is_none() && !self.hover && !self.user_hidden
+    }
+
+    /// A notification or the bell has the bubble, so the timer can't.
+    pub fn bubble_taken(&self) -> bool {
+        self.toast_in_bubble() || (self.toast_style() == ToastStyle::Bell && !self.toasts.is_empty())
+    }
+
     /// Point the bubble at what it should show now. Called from `retarget`, after the notch's own
     /// targets are set.
     pub fn aim_bubble(&mut self) {
         let s = self.intro.target.max(0.0);
         let right = (WIN_W + self.w.target * s) / 2.0;
         let bottom = self.h.target * s;
-        let bell = self.toast_style() == ToastStyle::Bell && !self.toasts.is_empty() && self.osd.is_none() && !self.hover && !self.user_hidden;
+        let timer = self.timer_place() == crate::together::Place::Bubble && !self.hover && !self.user_hidden;
         if self.toast_in_bubble() {
             let below = self.toast_style() == ToastStyle::Below;
             self.bubble.aim_out(Kind::Toast, below, self.toast_size(), right, bottom);
-        } else if bell {
+        } else if self.bell_out() {
             self.bubble.aim_out(Kind::Bell, false, BELL, right, bottom);
+        } else if timer {
+            self.bubble.aim_out(Kind::Timer, false, crate::together::BUBBLE, right, bottom);
         } else {
             self.bubble.aim_in(right, bottom);
         }
@@ -499,6 +513,7 @@ impl App {
                 self.canvas.off_y.set(0.0);
             }
             Some(Kind::Bell) => self.draw_bell(&b),
+            Some(Kind::Timer) => self.draw_timer_bubble(&b),
             None => {}
         }
         unsafe { dc.PopLayer() };

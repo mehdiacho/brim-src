@@ -309,6 +309,8 @@ pub struct App {
     pub accent: D2D1_COLOR_F,
     pub lyrics: Option<Lyrics>,
     lyric_idx: Option<usize>,
+    /// Where the running timer showed when the notch was last aimed.
+    pub timer_at: crate::together::Place,
     /// The per-song lyric timing chips.
     pub nudge: crate::nudge::Nudge,
     /// The Media page split for the lyrics.
@@ -432,7 +434,7 @@ impl App {
 
             let mut settings = Settings::load();
             crate::draw::set_widen(settings.bar_width);
-            let (x, y, pw, ph, scale) = placement(settings.toast_style.extra_width());
+            let (x, y, pw, ph, scale) = placement(settings.extra_width());
             let hwnd = CreateWindowExW(
                 // Layered so that WS_EX_TRANSPARENT can make the resting notch click-through.
                 WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE | WS_EX_LAYERED,
@@ -531,6 +533,7 @@ impl App {
                 accent: rgba(255, 255, 255, 1.0),
                 lyrics: None,
                 lyric_idx: None,
+                timer_at: Default::default(),
                 nudge: Default::default(),
                 sheet: Default::default(),
                 title_layout: None,
@@ -607,7 +610,7 @@ impl App {
     /// Whether the live notch shows the sung line instead of the clock and the record: the
     /// lyrics view is on and this song has synced lyrics.
     pub fn lyric_pill(&self) -> bool {
-        self.settings.lyrics_view && !self.pomodoro.running() && self.lyrics.as_ref().is_some_and(|l| !l.lines.is_empty())
+        self.settings.lyrics_view && self.timer_place() != crate::together::Place::Pill && self.lyrics.as_ref().is_some_and(|l| !l.lines.is_empty())
     }
 
     fn playing(&self) -> bool {
@@ -641,9 +644,7 @@ impl App {
             // A drag swells the panel a little, so it reads as ready to take the file.
             None if hover && self.drag_over => (self.expanded_w() * 1.018, SIZE_EXPANDED.1 * 1.035),
             None if hover => (self.expanded_w(), SIZE_EXPANDED.1),
-            None if self.live() && self.lyric_pill() => SIZE_LYRIC,
-            None if self.live() && self.pomodoro.running() => SIZE_LIVE,
-            None if self.live() => self.bar_size(true).unwrap_or(SIZE_IDLE),
+            None if self.live() => self.live_size(),
             None if self.mascot_shown() => mascot::SIZE,
             // The resting bar is as big as the live notch; minimal mode, or a bar with nothing
             // turned on, keeps the small pill.
@@ -656,6 +657,7 @@ impl App {
         self.a_osd.set(osd as u8 as f32);
         self.a_exp.set((!osd && hover) as u8 as f32);
         self.a_live.set((!osd && !hover && self.live()) as u8 as f32);
+        self.timer_at = self.timer_place();
         self.aim_bubble();
     }
 
@@ -764,7 +766,7 @@ impl App {
     }
 
     fn place(&mut self) {
-        let (x, y, w, h, scale) = placement(self.toast_style().extra_width());
+        let (x, y, w, h, scale) = placement(self.settings.extra_width());
         unsafe {
             let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE);
         }
@@ -1238,6 +1240,7 @@ impl App {
         if let Some(ended) = self.pomodoro.poll() {
             self.on_phase_end(ended);
         }
+        self.follow_timer();
         let now = local_now();
         if now != self.now {
             self.now = now;
@@ -1858,12 +1861,21 @@ impl App {
                 self.settings.save();
                 self.retarget();
             }
+            tray::ID_TOGETHER => {
+                let was = self.settings.extra_width();
+                self.settings.together = self.settings.together.next();
+                self.settings.save();
+                if was != self.settings.extra_width() {
+                    self.place();
+                }
+                self.retarget();
+            }
             tray::ID_TOAST_STYLE => {
                 let was = self.settings.toast_style;
                 self.settings.toast_style = was.next();
                 self.settings.save();
                 self.reading = false;
-                if was.extra_width() != self.settings.toast_style.extra_width() {
+                if was.extra_width().max(self.settings.together.extra_width()) != self.settings.extra_width() {
                     self.place();
                 }
                 // What waited under the bell shows now; nothing new waits under a bell just
