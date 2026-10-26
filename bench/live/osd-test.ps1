@@ -1,6 +1,7 @@
 # Smoke test: start the clone, re-apply the current brightness (fires the power-setting
 # notification without changing anything), grab the top band of the screen, stop the clone.
 param([string] $Shot = "$PSScriptRoot\notch-brightness.png")
+if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 $env:NOTCH_LOG = '1'
 $log = "$env:LOCALAPPDATA\Notch\notch.log"
 Remove-Item $log -ErrorAction SilentlyContinue

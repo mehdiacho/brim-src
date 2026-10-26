@@ -2,6 +2,7 @@
 # (pushed against the top edge) and a volume OSD. Restores settings.txt afterwards.
 param([string[]]$Looks = @('pill:0:round', 'pill:1:round', 'sun:0:round', 'sun:1:soft', 'pill:0:full'),
       [string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [string]$Extra = '')
+if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 Add-Type -AssemblyName System.Drawing
 Add-Type @'
 using System; using System.Runtime.InteropServices;

@@ -2,6 +2,7 @@
 # logs what it's handed). Toast A: open the reply box, type, Enter. Toast B: open it, Esc, then the
 # Like button (which carries the empty box). Screenshots each step; cleans up after.
 param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe')
+if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type @'

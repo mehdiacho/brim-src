@@ -1,4 +1,5 @@
 # End-to-end updater test: run a 0.1.0 build against a local feed that offers 0.1.1.
+if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 $ErrorActionPreference = 'Stop'
 $root = 'X:\Projects\brim'
 $t = "$PSScriptRoot\updtest"

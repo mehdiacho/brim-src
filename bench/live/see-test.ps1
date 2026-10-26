@@ -1,6 +1,7 @@
 # With a button under the notch: rest, pointer resting on the notch (see-through), pointer pushed
 # to the edge (opens). Runs Brim with BRIM_LOG so the probe stats land in brim.log.
 param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [string]$Look = "shape=pill`nears=0`n")
+if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 Add-Type -AssemblyName System.Drawing
 Add-Type @'
 using System; using System.Runtime.InteropServices;

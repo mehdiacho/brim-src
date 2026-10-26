@@ -1,5 +1,6 @@
 # Smoke test: start the clone, raise one local toast, grab the top of the screen, stop the clone.
 param([string] $Shot = "$PSScriptRoot\notch-toast.png")
+if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 $env:NOTCH_LOG = '1'
 $log = "$env:LOCALAPPDATA\Notch\notch.log"
 Remove-Item $log -ErrorAction SilentlyContinue

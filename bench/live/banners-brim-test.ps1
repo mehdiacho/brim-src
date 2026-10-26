@@ -4,6 +4,7 @@
 # that must stay up, removed from the notification centre (Brim drops it), then WM_CLOSE (banners
 # back). Restores settings.txt and removes everything the test made. Prints the registry each step.
 param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe')
+if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type @'

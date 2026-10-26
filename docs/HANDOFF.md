@@ -84,6 +84,14 @@ Copied from the session scratchpad on 2026-10-24. They expect `-Exe` to point at
 ignores `*.png` and the output folders there). Run them with Windows PowerShell 5 (`powershell
 -NoProfile -ExecutionPolicy Bypass -File ...`), because the WinRT toast APIs need it.
 
+**Always start them through `run.ps1`**: `bench\live\run.ps1 tabs-test.ps1 '-Baseline -Pages 0,2'`
+(the test's own arguments as one string). It takes a machine-wide lock (`Global\BrimLiveTest`), so
+a test started from another session or worktree waits for the running one to finish instead of
+fighting it. While it waits it prints who holds the lock, and
+`%LOCALAPPDATA%\Brim\live-test.owner` names them too. Every script that drives Brim refuses to run
+without the lock. A test that crashes lets go of it by itself. New live scripts start with the same
+`BRIM_LIVE_HELD` check.
+
 | Script | What it checks |
 |---|---|
 | `toast-test.ps1`, `toastclick.ps1`, `toast-click-test.ps1`, `toast-icon-test.ps1` | mirroring, clicking, buttons, icons |
@@ -252,7 +260,9 @@ From `docs/roadmap.md`, roughly in order:
   pushed or released" is now in it, and master and phase3 are pushed.
 - Only one session runs Brim live tests at a time: they share `BrimWindow` and `settings.txt`, and
   overlapping backup/restore pairs save each other's test values as the real settings (it
-  happened on 2026-10-26; Mehdi's real `toast_style` is `below`).
+  happened on 2026-10-26; Mehdi's real `toast_style` is `below`). `run.ps1` enforces this now.
+  Sessions in other worktrees pass their own `-Exe`.
+
 - Live tests that click: a real notification can arrive mid-test and cover the panel. Keep
   `toast_style=bell` while testing and check the panel is showing before each click, as
   `nudge-test.ps1` does. A posted button-down isn't backed by the real button, so a real mouse

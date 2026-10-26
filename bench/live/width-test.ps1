@@ -3,6 +3,7 @@
 # panel in turn, and the Water page's settings (the narrowest column). Clicks go only to Brim's window,
 # and only to the Water page's Settings button. The cursor is put back and settings.txt restored.
 param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [int[]]$Widths = (-20, 0, 60), [int[]]$Pages = 0..5)
+if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type @'

@@ -1,5 +1,6 @@
 # For each shape: restart Brim with it, then capture rest, open panel and a volume OSD.
 param([string[]]$Shapes = @('pill', 'nusa', 'sun'), [string]$Exe = 'X:\Projects\brim\target\release\brim.exe')
+if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 Add-Type -AssemblyName System.Drawing
 Add-Type @'
 using System; using System.Runtime.InteropServices;

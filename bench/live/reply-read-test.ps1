@@ -1,6 +1,7 @@
 # Read check only: no clicks, no typing. Shows the reply toast from a test app ID and prints what
 # Brim logged reading it, then removes the app ID and the toast.
 param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [switch]$NoActivator, [switch]$NoInput)
+if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type 'using System; using System.Runtime.InteropServices; public static class R { [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); [DllImport("user32.dll")] public static extern uint GetDpiForSystem(); [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i); }'

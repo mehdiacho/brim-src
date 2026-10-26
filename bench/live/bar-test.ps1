@@ -6,6 +6,7 @@
 # bar-sheet.png. Messages go to Brim's window only; the cursor is put back where it was, and
 # settings.txt is restored.
 param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [string]$Tag = '')
+if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type @'

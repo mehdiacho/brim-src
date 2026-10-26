@@ -5,6 +5,7 @@
 # Shelf tab, wheel one notch (paging still works) and click Media again. `-Baseline` only shoots each page in turn, for a build without tabs.
 # Messages go to Brim's window only; the cursor is put back where it was, and settings.txt is restored.
 param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [switch]$Baseline, [int[]]$Pages = 0..5)
+if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type @'

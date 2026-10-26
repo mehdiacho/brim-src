@@ -47,3 +47,4 @@ try {
   Set-Content $settings $original -NoNewline
 }
 
+if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }

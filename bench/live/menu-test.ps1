@@ -1,4 +1,5 @@
 param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [string]$Out = "$PSScriptRoot\menu.png", [int]$Event = 0x205, [switch]$Feedback, [switch]$Keep)
+if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 Add-Type -AssemblyName System.Drawing
 Add-Type @'
 using System; using System.Runtime.InteropServices;

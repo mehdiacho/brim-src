@@ -1,6 +1,7 @@
 # Two toasts at once: A (buttons, protocol launches) then B (through a toast activator).
 # Clicks A's first button, then B's body, screenshotting each. Cleans up after itself.
 param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe')
+if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type @'

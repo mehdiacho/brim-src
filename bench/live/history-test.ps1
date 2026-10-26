@@ -5,6 +5,7 @@
 # notification centre (it should leave the list). Messages go to Brim's window only; the cursor is
 # put back where it was. Restores settings.txt and removes everything the test made.
 param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe')
+if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type @'

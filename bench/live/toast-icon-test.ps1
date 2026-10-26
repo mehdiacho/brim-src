@@ -1,6 +1,7 @@
 # Icons: A carries an appLogoOverride image (percent-encoded file URL); B comes from an app ID
 # whose only icon is its registered IconUri. Closes A with its close button, screenshots both.
 param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe')
+if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type @'
