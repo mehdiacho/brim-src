@@ -23,6 +23,9 @@ const SUFFIXES: [&str; 3] = [".crdownload", ".part", ".partial"];
 const LOOK: Duration = Duration::from_secs(3);
 /// How long a finished one stays.
 const DONE_FOR: Duration = Duration::from_secs(6);
+/// A partial file not written for this long was left behind by a crash or a cancel the browser
+/// didn't clean up, so it doesn't count.
+const STALE: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Download {
@@ -59,11 +62,15 @@ fn folder() -> Option<PathBuf> {
 /// A file in the folder still being written: (path, its name as it will be).
 fn partials(dir: &Path) -> Vec<(PathBuf, String)> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
+    let fresh = |e: &std::fs::DirEntry| e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().map_or(true, |a| a < STALE));
     let mut out: Vec<_> = entries
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
             let base = SUFFIXES.iter().find_map(|s| name.strip_suffix(s))?;
+            if !fresh(&e) {
+                return None;
+            }
             Some((e.path(), shown_name(base)))
         })
         .collect();

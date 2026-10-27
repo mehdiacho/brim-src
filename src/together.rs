@@ -231,7 +231,7 @@ impl App {
                 let (icon, label, value) = match busy.as_slice() {
                     [] => ("\u{E73E}", d.last().map_or(String::new(), |d| d.name.clone()), "Done".into()),
                     [one] => ("\u{E896}", one.name.clone(), crate::downloads::size(one.bytes)),
-                    many => ("\u{E896}", format!("{} downloads", many.len()), crate::downloads::size(many.iter().map(|d| d.bytes).sum())),
+                    many => ("\u{E896}", format!("{} files", many.len()), crate::downloads::size(many.iter().map(|d| d.bytes).sum())),
                 };
                 Glance { icon, ring: None, color: DOWNLOAD_BLUE, label, value }
             }

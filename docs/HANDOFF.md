@@ -108,6 +108,7 @@ without the lock. A test that crashes lets go of it by itself. New live scripts 
 | `width-test.ps1 [-Exe path] [-Widths n,...] [-Pages n,...]` | the width setting: for each width, the resting bar, each page, and Water's settings; shots in `bench\live\width\` |
 | `move-test.ps1 [-Exe path]` | moving the notch: the triple-click hold, a drag along the top, snapping to the middle, right into the top-right corner, wrapping round the top-left corner down the left edge, upright tabs on the sides, the right and bottom edges, islands in two corners with "Islands in corners" on, opening there, and the spot kept across a restart; shots in `bench\live\move\` |
 | `together-test.ps1 [-Exe path] [-Styles s,...] [-Shots n]` | timer with music (play music first): for each style, starts the focus timer and shoots the live notch every 2 s; shots in `bench\live\together\` |
+| `activities-test.ps1 [-Exe path] [-Shapes s,...] [-Styles s,...]` | downloads, calls and recording, faked (a growing `.crdownload` in Downloads, two made-up apps "in use" in the HKCU consent store, all removed after): each alone, all three per style, the open Sun panel and a finished download; shots in `bench\live\activities\` |
 
 | `bar-test.ps1 [-Tag x]` | the collapsed bar under six "Notch bar" combinations, as `bar-sheet.png`; run with and without music |
 | `looks.ps1`, `shapes.ps1`, `sheet.ps1` | each shape/ears/corners combination, as a contact sheet |
