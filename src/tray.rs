@@ -51,6 +51,8 @@ pub const ID_PEEK: u32 = 26;
 pub const ID_MOVE: u32 = 27;
 pub const ID_CORNER_ISLAND: u32 = 28;
 pub const ID_STUDIO: u32 = 40;
+/// Opens the Add-ons page.
+pub const ID_ADDONS: u32 = 50;
 pub const ID_KEEP_HISTORY: u32 = 70;
 
 /// Sent as the tray callback's lParam when a balloon is clicked.
@@ -125,28 +127,30 @@ pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, autostart: bool, upda
         toggle(ID_AUTOSTART, "\u{E7E8}", "Start with Windows", autostart),
         toggle(ID_MASCOT, "\u{E76E}", "Mascot", settings.mascot),
         toggle(ID_MINIMAL, "\u{E73F}", "Minimal notch", settings.minimal),
-        Item::Choice { id: ID_OPEN_ON, icon: "\u{E7C9}", label: "Open on".into(), options: OpenOn::LABELS, index: settings.open_on.index() },
+        Item::Choice { id: ID_OPEN_ON, icon: "\u{E7C9}", label: "Open on".into(), options: opts(OpenOn::LABELS), index: settings.open_on.index() },
         toggle(ID_PEEK, "\u{E890}", "Hold Ctrl to see through", settings.peek),
         action(ID_MOVE, "\u{E7C2}", "Move the notch"),
         toggle(ID_CORNER_ISLAND, "\u{E737}", "Islands in corners", settings.corner_island),
         toggle(ID_BANNERS, "\u{EA8F}", "Hide Windows banners", settings.banners),
-        Item::Choice { id: ID_TOAST_STYLE, icon: "\u{E8BD}", label: "New notifications".into(), options: ToastStyle::LABELS, index: settings.toast_style.index() },
+        Item::Choice { id: ID_TOAST_STYLE, icon: "\u{E8BD}", label: "New notifications".into(), options: opts(ToastStyle::LABELS), index: settings.toast_style.index() },
         toggle(ID_KEEP_HISTORY, "\u{E81C}", "Keep notification history", settings.keep_history),
         Item::Separator,
         Item::Label("Look"),
         action(ID_STUDIO, "\u{E771}", "Notch studio…"),
-        Item::Choice { id: ID_SHAPE, icon: "\u{F158}", label: "Shape".into(), options: Shape::LABELS, index: settings.shape.index() },
-        Item::Choice { id: ID_ROUNDNESS, icon: "\u{E7F4}", label: "Corners".into(), options: Roundness::LABELS, index: settings.roundness.index() },
+        Item::Choice { id: ID_SHAPE, icon: "\u{F158}", label: "Shape".into(), options: opts(Shape::LABELS), index: settings.shape.index() },
+        Item::Choice { id: ID_ROUNDNESS, icon: "\u{E7F4}", label: "Corners".into(), options: opts(Roundness::LABELS), index: settings.roundness.index() },
         toggle(ID_EARS, "\u{E7C3}", "Flared ears", settings.ears),
-        Item::Choice { id: ID_FONT, icon: "\u{E8D2}", label: "Font".into(), options: Font::LABELS, index: settings.font.index() },
+        Item::Choice { id: ID_FONT, icon: "\u{E8D2}", label: "Font".into(), options: opts(Font::LABELS), index: settings.font.index() },
         Item::Separator,
         Item::Label("Notch bar"),
-        Item::Choice { id: ID_BAR_BATTERY, icon: "\u{E83F}", label: "Battery".into(), options: BAR_BATTERY_LABELS, index: settings.bar_battery_index() },
-        Item::Choice { id: ID_BAR_CLOCK, icon: "\u{E823}", label: "Clock".into(), options: BAR_CLOCK_LABELS, index: settings.bar_clock_index() },
+        Item::Choice { id: ID_BAR_BATTERY, icon: "\u{E83F}", label: "Battery".into(), options: opts(BAR_BATTERY_LABELS), index: settings.bar_battery_index() },
+        Item::Choice { id: ID_BAR_CLOCK, icon: "\u{E823}", label: "Clock".into(), options: opts(BAR_CLOCK_LABELS), index: settings.bar_clock_index() },
         toggle(ID_BAR_RECORD, "\u{E8D6}", "Record with music", settings.bar_record),
         toggle(ID_BAR_RIM, "\u{E9D2}", "Progress along the edge", settings.bar_rim),
-        Item::Choice { id: ID_TOGETHER, icon: "\u{E916}", label: "Timer with music".into(), options: Together::LABELS, index: settings.together.index() },
+        Item::Choice { id: ID_TOGETHER, icon: "\u{E916}", label: "Timer with music".into(), options: opts(Together::LABELS), index: settings.together.index() },
         Item::Slider { id: ID_BAR_WIDTH, icon: "\u{E740}", label: "Width".into(), min: BAR_WIDTH_MIN, max: BAR_WIDTH_MAX, step: BAR_WIDTH_STEP, value: settings.bar_width },
+        Item::Separator,
+        action(ID_ADDONS, "\u{EA86}", "Add-ons…"),
         Item::Separator,
         Item::Label("Updates"),
         Item::Action { id: ID_CHECK, icon: "\u{E895}", label: "Check for updates".into(), accent: false, enabled: true, stay: true },
@@ -157,6 +161,11 @@ pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, autostart: bool, upda
         action(ID_EXIT, "\u{E711}", "Quit Brim"),
     ]);
     crate::menu::show(hwnd, items, apply)
+}
+
+/// A choice's labels, owned (the menu also shows add-ons' own choices).
+fn opts(labels: &[&str]) -> Vec<String> {
+    labels.iter().map(|l| l.to_string()).collect()
 }
 
 fn startup_task() -> windows::core::Result<StartupTask> {

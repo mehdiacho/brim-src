@@ -25,6 +25,7 @@ const HEADER: f32 = 54.0;
 const ITEM: f32 = 34.0;
 const SEPARATOR: f32 = 9.0;
 const LABEL: f32 = 26.0;
+const NOTE: f32 = 20.0;
 /// A slider's track: its length, and how far its right end sits in from the row's.
 const TRACK_W: f32 = 104.0;
 const TRACK_END: f32 = 46.0;
@@ -39,11 +40,13 @@ pub enum Item {
     Action { id: u32, icon: &'static str, label: String, accent: bool, enabled: bool, stay: bool },
     Toggle { id: u32, icon: &'static str, label: String, on: bool },
     /// Cycles through `options` on each click, showing the current one on the right.
-    Choice { id: u32, icon: &'static str, label: String, options: &'static [&'static str], index: usize },
+    Choice { id: u32, icon: &'static str, label: String, options: Vec<String>, index: usize },
     /// A value from `min` to `max` in steps of `step`, dragged along a track or stepped with the
     /// arrow keys, showing the value on the right.
     Slider { id: u32, icon: &'static str, label: String, min: i32, max: i32, step: i32, value: i32 },
     Label(&'static str),
+    /// A line of small dim text under the row above, e.g. what an add-on costs.
+    Note(String),
     Separator,
 }
 
@@ -53,6 +56,7 @@ impl Item {
             Item::Header { .. } => HEADER,
             Item::Action { .. } | Item::Toggle { .. } | Item::Choice { .. } | Item::Slider { .. } => ITEM,
             Item::Label(_) => LABEL,
+            Item::Note(_) => NOTE,
             Item::Separator => SEPARATOR,
         }
     }
@@ -316,7 +320,7 @@ impl Menu {
                 Item::Choice { icon, label, options, index, .. } => {
                     c.text(icon, icons, rect(PAD + 8.0, top, 28.0, h), ui::TEXT);
                     c.text(label, body, rect(PAD + 44.0, top, right - PAD - 150.0, h), ui::TEXT);
-                    let value = options.get(*index).copied().unwrap_or("");
+                    let value = options.get(*index).map(String::as_str).unwrap_or("");
                     c.text(value, flush, rect(right - 130.0, top, 102.0, h), ui::MIST);
                     c.text("\u{E76C}", icons, rect(right - 28.0, top, 22.0, h), ui::MIST);
                 }
@@ -332,14 +336,19 @@ impl Menu {
                     }
                     c.fill(rect(left, cy - 1.5, TRACK_W, 3.0), 1.5, ui::FAINT);
                     let kx = left + TRACK_W * along;
+                    // With no zero on the track (an add-on's size, say), it fills from the left.
+                    let zero = if (*min..=*max).contains(&0) { zero } else { left };
                     let from = zero.min(kx);
                     c.fill(rect(from, cy - 1.5, (zero.max(kx) - from).max(0.0), 3.0), 1.5, ui::GREEN);
                     c.fill(rect(kx - KNOB_R, cy - KNOB_R, 2.0 * KNOB_R, 2.0 * KNOB_R), KNOB_R, ui::TEXT);
-                    let shown = if *value > 0 { format!("+{value}") } else if *value < 0 { format!("\u{2212}{}", -value) } else { "0".into() };
+                    let shown = if *value > 0 && *min < 0 { format!("+{value}") } else if *value < 0 { format!("\u{2212}{}", -value) } else { "0".into() };
                     c.text(&shown, flush, rect(right - TRACK_END + 4.0, top, TRACK_END - 12.0, h), ui::MIST);
                 }
                 Item::Label(text) => {
                     c.text(&text.to_uppercase(), small, rect(PAD + 14.0, top + 4.0, right - PAD - 20.0, h - 4.0), ui::MIST);
+                }
+                Item::Note(text) => {
+                    c.text(text, small, rect(PAD + 44.0, top - 6.0, right - PAD - 52.0, h), ui::MIST);
                 }
                 Item::Separator => c.line(PAD + 10.0, top + h / 2.0, right - 10.0, top + h / 2.0, ui::FAINT),
             }

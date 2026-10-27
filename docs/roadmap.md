@@ -434,6 +434,19 @@ what it costs ("uses about N MB of memory while recording").
 - **Usage data:** we'd like to see which settings and add-ons people use. If we do, it has to be
   opt-in and anonymous, sent through the existing feedback Worker, and switchable off in the menu.
 
+**Status (branch `claude/addons-dc8430`, not merged):**
+- **Built:**
+  - the add-on host (`src/addons.rs`) and protocol version 1 (`docs/notes/addons-protocol.md`,
+    crate `addons/sdk`);
+  - the Add-ons page (tray, "Add-ons…");
+  - the crosshair add-on (`addons/crosshair`);
+  - an add-on's dot in the resting notch;
+  - shuffle and repeat on the media page, through Windows' media controls (`docs/notes/spotify-extras.md`).
+- **Designed only:**
+  - installing signed add-ons from releases (in the protocol doc);
+  - clips (`docs/notes/clips-design.md`);
+  - Spotify's queue and library, which need a sign-in.
+
 **First add-on ideas:**
 - **Screen and game clips:**
   - Capture with Windows Graphics Capture.

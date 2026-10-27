@@ -118,6 +118,7 @@ that one waits for the lock too. To restart Mehdi's Brim at the end, run
 | `move-test.ps1 [-Exe path]` | moving the notch: the triple-click hold, a drag along the top, snapping to the middle, right into the top-right corner, wrapping round the top-left corner down the left edge, upright tabs on the sides, the right and bottom edges, islands in two corners with "Islands in corners" on, opening there, and the spot kept across a restart; shots in `bench\live\move\` |
 | `studio-test.ps1 [-Exe path]` | the notch studio: a custom shape (wider, taller, square-ish corners, ears) and three modules in the resting bar, the Shape view's steppers, the Modules view, the stopwatch running, weather turned on with a place typed in; shots in `bench\live\studio\` |
 | `together-test.ps1 [-Exe path] [-Styles s,...] [-Shots n]` | timer with music (play music first): for each style, starts the focus timer and shoots the live notch every 2 s; shots in `bench\live\together\` |
+| `addons-test.ps1 [-Exe path]` | the add-on host with the crosshair: off costs no process, switched on from Brim (`WM_ADDON_SWITCH`) it starts, draws at the screen's centre and says "Crosshair on" in the notch, restarts after being killed, ends when switched off and when Brim dies; shots `bench\live\addons-*.png` |
 
 | `bar-test.ps1 [-Tag x]` | the collapsed bar under six "Notch bar" combinations, as `bar-sheet.png`; run with and without music |
 | `looks.ps1`, `shapes.ps1`, `sheet.ps1` | each shape/ears/corners combination, as a contact sheet |

@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod addons;
 mod app;
 mod apps;
 mod audio;

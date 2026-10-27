@@ -15,7 +15,7 @@ use windows::core::{Interface, Result};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::app::{App, Hit, Osd, PAGES, Page, SIZE_EXPANDED, SIZE_LIVE, SIZE_LYRIC, SIZE_OSD, SIZE_PROMPT, SIZE_TOAST, WIN_W};
-use crate::media::ART_PX;
+use crate::media::{ART_PX, Repeat};
 use crate::shape::{SEE_THROUGH, SUN_ART, SUN_ART_RADIUS, SUN_LIVE, Shape};
 use crate::together::Place;
 use crate::util::{contains, mmss, rect, rgba, utf16, with_alpha};
@@ -643,7 +643,10 @@ impl App {
                 }
             }
             x += pw + gap;
-
+        }
+        // An add-on's dot (a clip recording, say) just inside the bar's left end.
+        if let Some([r, g, b]) = self.addons.dot() {
+            self.circle(CX - w / 2.0 + 5.0, h / 2.0, 2.5, rgba(r, g, b, 1.0));
         }
     }
 
@@ -983,8 +986,27 @@ impl App {
             self.hit(hit, rect(c.0 - 18.0, c.1 - 15.0, 36.0, 30.0));
         }
 
+        // Shuffle before Prev and repeat after Next, when the player lets them change: in the
+        // accent with a dot while on. The lyrics switch moves out one place for repeat.
+        let side = [
+            (Hit::Shuffle, -2.0, "\u{E8B1}", media.shuffle),
+            (Hit::Repeat, 2.0, if media.repeat == Some(Repeat::Track) { "\u{E8ED}" } else { "\u{E8EE}" }, media.repeat.map(|r| r != Repeat::Off)),
+        ];
+        for (hit, k, glyph, on) in side {
+            let Some(on) = on else { continue };
+            let c = (mid + k * gap, cy);
+            if self.hot(hit) {
+                self.circle(c.0, c.1, 14.0, rgba(255, 255, 255, 0.14));
+            }
+            self.text_at(glyph, &self.gfx.fonts.icon, rect(c.0 - 16.0, c.1 - 12.0, 32.0, 24.0), if on { self.accent } else { GREY }, Align::Centre);
+            if on {
+                self.circle(c.0, c.1 + 12.0, 1.5, self.accent);
+            }
+            self.hit(hit, rect(c.0 - 16.0, c.1 - 15.0, 32.0, 30.0));
+        }
+
         // The lyrics view's switch, a microphone after Next: in the accent with a dot while on.
-        let c = (mid + 2.0 * gap, cy);
+        let c = (mid + if media.repeat.is_some() { 3.0 } else { 2.0 } * gap, cy);
         if self.hot(Hit::LyricsView) {
             self.circle(c.0, c.1, 14.0, rgba(255, 255, 255, 0.14));
         }
@@ -1158,8 +1180,12 @@ impl App {
         let left = CX - w / 2.0;
         let fonts = &self.gfx.fonts;
         let tile = rect(left + 14.0, (h - 34.0) / 2.0, 34.0, 34.0);
-        self.fill(tile, 10.0, with_alpha(p.tint, 0.22));
-        self.icon(p.icon, left + 31.0, h / 2.0, if p.icon == Icon::Drop { 16.0 } else { 9.0 }, p.tint);
+        if let Some(thumb) = &p.thumb {
+            self.bitmap_tile(thumb, tile, 10.0, crate::addons::THUMB_PX);
+        } else {
+            self.fill(tile, 10.0, with_alpha(p.tint, 0.22));
+            self.icon(p.icon, left + 31.0, h / 2.0, if p.icon == Icon::Drop { 16.0 } else { 9.0 }, p.tint);
+        }
         let bw = 76.0;
         let buttons = p.actions.len() as f32;
         let tx = left + 60.0;
