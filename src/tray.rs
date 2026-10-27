@@ -50,6 +50,10 @@ pub const ID_OPEN_ON: u32 = 25;
 pub const ID_PEEK: u32 = 26;
 pub const ID_MOVE: u32 = 27;
 pub const ID_CORNER_ISLAND: u32 = 28;
+/// The other live activities, each on or off.
+pub const ID_LIVE_DOWNLOADS: u32 = 80;
+pub const ID_LIVE_CALLS: u32 = 81;
+pub const ID_LIVE_RECORDING: u32 = 82;
 
 /// Sent as the tray callback's lParam when a balloon is clicked.
 pub const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
@@ -141,7 +145,10 @@ pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, autostart: bool, upda
         Item::Choice { id: ID_BAR_CLOCK, icon: "\u{E823}", label: "Clock".into(), options: BAR_CLOCK_LABELS, index: settings.bar_clock_index() },
         toggle(ID_BAR_RECORD, "\u{E8D6}", "Record with music", settings.bar_record),
         toggle(ID_BAR_RIM, "\u{E9D2}", "Progress along the edge", settings.bar_rim),
-        Item::Choice { id: ID_TOGETHER, icon: "\u{E916}", label: "Timer with music".into(), options: Together::LABELS, index: settings.together.index() },
+        Item::Choice { id: ID_TOGETHER, icon: "\u{E916}", label: "Several at once".into(), options: Together::LABELS, index: settings.together.index() },
+        toggle(ID_LIVE_DOWNLOADS, "\u{E896}", "Show downloads", settings.live_downloads),
+        toggle(ID_LIVE_CALLS, "\u{E720}", "Show calls", settings.live_calls),
+        toggle(ID_LIVE_RECORDING, "\u{E7C8}", "Show screen recording", settings.live_recording),
         Item::Slider { id: ID_BAR_WIDTH, icon: "\u{E740}", label: "Width".into(), min: BAR_WIDTH_MIN, max: BAR_WIDTH_MAX, step: BAR_WIDTH_STEP, value: settings.bar_width },
         Item::Separator,
         Item::Label("Updates"),

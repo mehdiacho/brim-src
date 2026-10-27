@@ -100,8 +100,8 @@ const FADE: (f32, f32) = (420.0, 41.0);
 pub enum Kind {
     Bell,
     Toast,
-    /// The focus timer, while music has the notch.
-    Timer,
+    /// The second live activity, while the first has the notch.
+    Activity,
 }
 
 /// A rounded rectangle; one beside the notch hangs from the top edge, with its top corners above
@@ -297,10 +297,13 @@ impl Bubble {
     }
 
     /// This frame's shape, while there is one.
-    pub fn blob(&self, round: impl Fn(f32, f32) -> f32) -> Option<Blob> {
+    pub fn blob(&self, round: impl Fn(f32, f32) -> f32, sun: bool) -> Option<Blob> {
         self.kind?;
         let (w, h) = (self.w.x.max(1.0), self.h.x.max(1.0));
-        let r = round(w, h).min(w / 2.0).min(h / 2.0);
+        // Beside the half-sun an activity's bubble is a little half-sun: its corners take its whole
+        // depth.
+        let deep = sun && !self.below && self.kind == Some(Kind::Activity);
+        let r = if deep { (w / 2.0).min(h) } else { round(w, h).min(w / 2.0).min(h / 2.0) };
         // Beside the notch it hangs from the top edge, so its top corners are out of sight.
         let (t, h) = if self.below { (self.t.x, h) } else { (-r, h + r) };
         // Under the notch it stays centred as it grows, rather than swaying with its own spring.
@@ -416,14 +419,15 @@ impl App {
         let s = self.intro.target.max(0.0);
         let right = (WIN_W + self.w.target * s) / 2.0;
         let bottom = self.h.target * s;
-        let timer = self.timer_place() == crate::together::Place::Bubble && !self.hover && !self.user_hidden;
+        let second = self.layout().bubble.is_some() && !self.hover && !self.user_hidden;
         if self.toast_in_bubble() {
             let below = self.toast_style() == ToastStyle::Below;
             self.bubble.aim_out(Kind::Toast, below, self.toast_size(), right, bottom);
         } else if self.bell_out() {
             self.bubble.aim_out(Kind::Bell, false, BELL, right, bottom);
-        } else if timer {
-            self.bubble.aim_out(Kind::Timer, false, crate::together::BUBBLE, right, bottom);
+        } else if second {
+            let size = if self.shape() == crate::shape::Shape::Sun { crate::together::SUN_BUBBLE } else { crate::together::BUBBLE };
+            self.bubble.aim_out(Kind::Activity, false, size, right, bottom);
         } else {
             self.bubble.aim_in(right, bottom);
         }
@@ -433,7 +437,7 @@ impl App {
     /// This frame's bubble, if there is one.
     pub fn bubble_blob(&self) -> Option<Blob> {
         let r = self.settings.roundness;
-        self.bubble.blob(|w, h| r.radius(w, h))
+        self.bubble.blob(|w, h| r.radius(w, h), self.shape() == crate::shape::Shape::Sun)
     }
 
     /// (dx, dy) from where the notification is laid out (in the notch) to where it's drawn.
@@ -514,7 +518,7 @@ impl App {
                 self.canvas.off_y.set(0.0);
             }
             Some(Kind::Bell) => self.draw_bell(&b),
-            Some(Kind::Timer) => self.draw_timer_bubble(&b),
+            Some(Kind::Activity) => self.draw_glance_bubble(&b),
             None => {}
         }
         unsafe { dc.PopLayer() };
@@ -600,7 +604,7 @@ mod tests {
         for s in b.springs() {
             s.snap(s.target);
         }
-        let blob = b.blob(|_, _| 14.0).unwrap();
+        let blob = b.blob(|_, _| 14.0, false).unwrap();
         assert_eq!(blob.l, 420.0 + GAP);
         assert_eq!(blob.t, -14.0);
         assert_eq!(blob.t + blob.h, BELL.1);

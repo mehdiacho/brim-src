@@ -16,8 +16,8 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::app::{App, Hit, Osd, PAGES, Page, SIZE_EXPANDED, SIZE_LIVE, SIZE_LYRIC, SIZE_OSD, SIZE_PROMPT, SIZE_TOAST, WIN_W};
 use crate::media::ART_PX;
-use crate::shape::{SEE_THROUGH, SUN_ART, SUN_ART_RADIUS, SUN_LIVE, Shape};
-use crate::together::Place;
+use crate::shape::{SEE_THROUGH, SUN_ART, SUN_ART_RADIUS, SUN_DOME, Shape};
+use crate::together::Activity;
 use crate::util::{contains, mmss, rect, rgba, utf16, with_alpha};
 
 pub const WHITE: D2D1_COLOR_F = rgba(255, 255, 255, 1.0);
@@ -89,6 +89,8 @@ const TAB_W: f32 = 30.0;
 const TAB_GAP: f32 = 4.0;
 const TAB_H: f32 = 22.0;
 const TAB_NAME_PAD: f32 = 10.0;
+/// How far the tab row's ends rise on the half-sun's dome.
+const TAB_BEND: f32 = 9.0;
 
 /// Middle of the record at the right end of a bar `w` wide.
 fn record_centre(w: f32) -> (f32, f32) {
@@ -495,7 +497,7 @@ impl App {
     fn art_morphs(&self) -> bool {
         self.media.is_some()
             && self.live()
-            && self.timer_place() != Place::Pill
+            && self.music_leads()
             && self.osd.is_none()
             && self.a_osd.x < 0.01
             && PAGES[self.page] == Page::Media
@@ -518,8 +520,7 @@ impl App {
     /// height so it moves exactly as the body grows.
     fn draw_shared_art(&self) {
         let (from, r0) = self.live_art();
-        let under = if self.timer_place() == Place::Under { crate::together::UNDER_H } else { 0.0 };
-        let live_h = if self.shape() == Shape::Sun { SUN_LIVE.1 } else { SIZE_LIVE.1 + under };
+        let live_h = if self.shape() == Shape::Sun { self.sun_live().1 } else { self.live_size().1 };
         let k = ((self.h.x - live_h) / (SIZE_EXPANDED.1 - live_h)).clamp(0.0, 1.0);
         let mut to = self.media_art();
         to.left -= self.spread();
@@ -539,13 +540,16 @@ impl App {
 
     fn draw_live(&self) {
         let shared = self.canvas.shared_art.get();
+        let l = self.layout();
+        // The song's progress stays off the others, where it would read as theirs.
+        let music = l.lead == Some(Activity::Music);
         if self.shape() == Shape::Sun {
-            self.draw_progress_rim();
-            return self.draw_live_sun(!shared);
+            if music {
+                self.draw_progress_rim();
+            }
+            return self.draw_live_sun(&l, !shared);
         }
-        // The song's progress stays off the timer, where it would read as the countdown.
-        let place = self.timer_place();
-        if self.settings.bar_rim && place != Place::Pill {
+        if self.settings.bar_rim && music {
             self.draw_progress_rim();
         }
         // Taking turns, what's in the notch fades in as the notch settles at its size.
@@ -553,16 +557,15 @@ impl App {
         if self.settings.together == crate::together::Together::Rotate {
             self.canvas.alpha.set(base * (1.0 - (self.w.x - self.w.target).abs() / 30.0).clamp(0.0, 1.0));
         }
-        if place == Place::Pill {
-            self.draw_timer_pill();
-        } else if self.lyric_pill() {
-            self.draw_lyric_pill();
-        } else {
-            self.draw_bar(self.media.is_some());
+        match l.lead {
+            Some(Activity::Music) if self.lyric_pill() => self.draw_lyric_pill(),
+            Some(Activity::Music) => self.draw_bar(true),
+            Some(a) => self.draw_glance_pill(&self.glance(a)),
+            None => {}
         }
         self.canvas.alpha.set(base);
-        if place == Place::Under {
-            self.draw_timer_row();
+        for (i, &a) in l.under.iter().enumerate() {
+            self.draw_glance_row(&self.glance(a), i);
         }
     }
 
@@ -739,7 +742,11 @@ impl App {
         let f = at - i as f32;
         let left = lefts[i] + (lefts[i + 1] - lefts[i]) * f;
         let right = lefts[i] + widths[i] + (lefts[i + 1] + widths[i + 1] - lefts[i] - widths[i]) * f;
-        self.fill(rect(left, TAB_Y - TAB_H / 2.0, right - left, TAB_H), TAB_H / 2.0, CHIP);
+        // On the half-sun's dome the row bends up at its ends, along the curve of its bottom.
+        let bend = if self.shape() == Shape::Sun { TAB_BEND * (self.round.x / SUN_DOME).clamp(0.0, 1.0) } else { 0.0 };
+        let lift = |x: f32| bend * ((x - CX) / (total / 2.0).max(1.0)).powi(2);
+        let y = TAB_Y - lift((left + right) / 2.0);
+        self.fill(rect(left, y - TAB_H / 2.0, right - left, TAB_H), TAB_H / 2.0, CHIP);
 
         for (i, page) in PAGES.iter().enumerate() {
             let open = self.tab_open[i].x.clamp(0.0, 1.0);
@@ -747,20 +754,21 @@ impl App {
             let lit = if hot { 0.9 } else { 0.42 };
             let colour = rgba(255, 255, 255, lit + (1.0 - lit) * open);
             let cx = lefts[i] + TAB_W / 2.0;
+            let y = TAB_Y - lift(lefts[i] + widths[i] / 2.0);
             match page.icon() {
-                Icon::Drop => self.drop_icon(cx, TAB_Y, 11.0, colour),
-                icon => self.icon(icon, cx, TAB_Y, 7.0, colour),
+                Icon::Drop => self.drop_icon(cx, y, 11.0, colour),
+                icon => self.icon(icon, cx, y, 7.0, colour),
             }
             // The name comes in over the second half of the opening, so it never spills out.
             let k = ((open - 0.5) * 2.0).clamp(0.0, 1.0);
             if k > 0.01 {
                 let base = self.canvas.alpha.get();
                 self.canvas.alpha.set(base * k);
-                let r = rect(lefts[i] + TAB_W - 4.0, TAB_Y - TAB_H / 2.0, widths[i] - TAB_W + 4.0, TAB_H);
+                let r = rect(lefts[i] + TAB_W - 4.0, y - TAB_H / 2.0, widths[i] - TAB_W + 4.0, TAB_H);
                 self.text(page.name(), &fonts.label, r, WHITE);
                 self.canvas.alpha.set(base);
             }
-            self.hit(Hit::Page(i as u8), rect(lefts[i] - TAB_GAP / 2.0, TAB_Y - TAB_H / 2.0 - 2.0, widths[i] + TAB_GAP, TAB_H + 4.0));
+            self.hit(Hit::Page(i as u8), rect(lefts[i] - TAB_GAP / 2.0, y - TAB_H / 2.0 - 2.0, widths[i] + TAB_GAP, TAB_H + 4.0));
         }
     }
 
@@ -979,8 +987,8 @@ impl App {
             Osd::Toast if self.toast_in_bubble() => return,
             Osd::Toast => return self.draw_toast(),
             Osd::Prompt => return self.draw_prompt(),
-            Osd::Update => {}
             _ if self.shape() == Shape::Sun => return self.draw_osd_sun(kind),
+            Osd::Update => {}
             _ => {}
         }
         let (w, h) = SIZE_OSD;

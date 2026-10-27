@@ -47,6 +47,11 @@ pub const SUN_IDLE: (f32, f32) = (64.0, 20.0);
 pub const SUN_MASCOT: (f32, f32) = (104.0, 36.0);
 pub const SUN_LIVE: (f32, f32) = (150.0, 50.0);
 pub const SUN_OSD: (f32, f32) = (176.0, 58.0);
+/// How far the half-sun's open panel keeps its curve (0 an ordinary rounded panel, 1 a half
+/// oval): a dome whose bottom corners sweep wide, with the page tabs bent along it.
+pub const SUN_DOME: f32 = 0.35;
+/// For the updater's longer messages.
+pub const SUN_WIDE: (f32, f32) = (236.0, 76.0);
 
 impl Shape {
     /// The saved value; "nusa" was the pill with ears before ears became their own option.
@@ -359,10 +364,11 @@ impl App {
             return None;
         }
         match osd {
-            Some(Osd::Toast | Osd::Prompt | Osd::Update) => None,
+            Some(Osd::Toast | Osd::Prompt) => None,
+            Some(Osd::Update) => Some(SUN_WIDE),
             Some(_) => Some(SUN_OSD),
             None if hover => None,
-            None if live => Some(SUN_LIVE),
+            None if live => Some(self.sun_live()),
             None if self.mascot_shown() => Some(SUN_MASCOT),
             None => Some(SUN_IDLE),
         }
@@ -555,20 +561,18 @@ impl App {
         }
     }
 
-    /// The live activity on the half-sun: album art in the middle and the title and artist along
-    /// the rim. A focus round shows its clock, with the time left sweeping the rim. `art` is false
-    /// while the art is drawn on its own to grow into the open panel.
-    pub fn draw_live_sun(&self, art: bool) {
-        let fonts = &self.gfx.fonts;
-        let p = &self.pomodoro;
-        if p.running() {
-            let c = p.mode.color();
-            let rim = sun_rim(SUN_LIVE, 6.0);
-            self.lower_arc(rim, 168.0, 12.0, 3.0, with_alpha(c, 0.25));
-            self.lower_arc(rim, 168.0, 168.0 - 156.0 * p.fraction(), 3.0, c);
-            self.text_at(&p.clock(), &fonts.osd, rect(CX - 40.0, 6.0, 80.0, 22.0), c, Align::Centre);
-            return;
+    /// The live activities on the half-sun. Music puts the album art in the middle and the title
+    /// and artist along the rim; the others their value in the middle (a focus round's time left
+    /// sweeping the rim). Any stacked with it are bands round the rim. `art` is false while the
+    /// art is drawn on its own to grow into the open panel.
+    pub fn draw_live_sun(&self, l: &crate::together::Layout, art: bool) {
+        self.draw_sun_bands(&l.under);
+        match l.lead {
+            Some(crate::together::Activity::Music) => {}
+            Some(a) => return self.draw_glance_sun(&self.glance(a)),
+            None => return,
         }
+        let fonts = &self.gfx.fonts;
         let Some(m) = &self.media else { return };
         if art {
             self.art(SUN_ART, SUN_ART_RADIUS);
@@ -581,6 +585,13 @@ impl App {
     /// (volume, brightness) or the message along it.
     pub fn draw_osd_sun(&self, kind: Osd) {
         let fonts = &self.gfx.fonts;
+        if kind == Osd::Update {
+            // The message along the rim, the version under the icon.
+            self.text_at(self.osd_icon, &fonts.icon, rect(CX - 16.0, 4.0, 32.0, 24.0), WHITE, Align::Centre);
+            self.text_at(&self.osd_detail, &fonts.small, rect(CX - 50.0, 28.0, 100.0, 14.0), GREY, Align::Centre);
+            self.text_on_curve(&self.osd_text, &fonts.osd, sun_rim(SUN_WIDE, 13.0), 170.0, 10.0, WHITE);
+            return;
+        }
         self.text_at(self.osd_icon, &fonts.icon, rect(CX - 16.0, 3.0, 32.0, 24.0), WHITE, Align::Centre);
         if kind.has_level() {
             let level = self.level.x.clamp(0.0, 1.0);
