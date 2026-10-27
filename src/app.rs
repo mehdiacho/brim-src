@@ -65,6 +65,10 @@ pub const WM_SHELF: u32 = WM_APP + 14;
 pub const WM_SHELF_DRAG: u32 = WM_APP + 15;
 /// From the drop target: wParam 1 a drag entered, 0 it left, 2 something was dropped.
 pub const WM_DRAG: u32 = WM_APP + 16;
+/// The mic, camera or screen capture started or stopped being used (`capture::NOW`).
+pub const WM_CAPTURE: u32 = WM_APP + 17;
+/// The downloads arriving changed (`downloads::NOW`).
+pub const WM_DOWNLOADS: u32 = WM_APP + 18;
 pub const WM_TRAY: u32 = WM_APP + 20;
 /// An add-on's thread has a message waiting.
 pub const WM_ADDON: u32 = WM_APP + 21;
@@ -338,8 +342,11 @@ pub struct App {
     pub accent: D2D1_COLOR_F,
     pub lyrics: Option<Lyrics>,
     lyric_idx: Option<usize>,
-    /// Where the running timer showed when the notch was last aimed.
-    pub timer_at: crate::together::Place,
+    /// Where the live activities showed when the notch was last aimed.
+    pub live_at: crate::together::Layout,
+    /// Who is using the mic, the camera and screen capture, and the downloads arriving.
+    pub capture: crate::capture::Capture,
+    pub downloads: Vec<crate::downloads::Download>,
     /// The per-song lyric timing chips.
     pub nudge: crate::nudge::Nudge,
     /// The Media page split for the lyrics.
@@ -382,7 +389,8 @@ pub struct App {
     pub user_hidden: bool,
     pub reach: crate::reach::Reach,
     pub region: [i32; 16],
-    /// Half-sun roundness: 1 for the semicircle at rest, 0 for the dome (panel, popups).
+    /// Half-sun roundness: 1 for the half oval at rest, `SUN_DOME` for the open panel, 0 for
+    /// notifications and reminders.
     pub round: Spring,
     /// 1 while the pointer rests on the notch but clicks pass through it (see-through look).
     pub see_through: Spring,
@@ -486,6 +494,8 @@ impl App {
             hooks::spawn_keyboard();
             hooks::install_win_events();
             bluetooth::spawn();
+            crate::capture::spawn();
+            crate::downloads::spawn();
             banners::WANTED.store(settings.banners, std::sync::atomic::Ordering::Relaxed);
             notifications::spawn();
             crate::companion::start();
@@ -557,7 +567,9 @@ impl App {
                 accent: rgba(255, 255, 255, 1.0),
                 lyrics: None,
                 lyric_idx: None,
-                timer_at: Default::default(),
+                live_at: Default::default(),
+                capture: Default::default(),
+                downloads: Vec::new(),
                 nudge: Default::default(),
                 sheet: Default::default(),
                 title_layout: None,
@@ -645,15 +657,16 @@ impl App {
         ]
     }
 
-    /// The collapsed notch shows a live activity: something playing, or a focus round running.
+    /// The collapsed notch shows a live activity: something playing, a focus round, a call, a
+    /// recording or a download.
     pub fn live(&self) -> bool {
-        !self.settings.minimal && (self.media.is_some() || self.pomodoro.running())
+        !self.settings.minimal && !self.activities().is_empty()
     }
 
     /// Whether the live notch shows the sung line instead of the clock and the record: the
     /// lyrics view is on and this song has synced lyrics.
     pub fn lyric_pill(&self) -> bool {
-        self.settings.lyrics_view && self.timer_place() != crate::together::Place::Pill && self.lyrics.as_ref().is_some_and(|l| !l.lines.is_empty())
+        self.settings.lyrics_view && self.music_leads() && self.lyrics.as_ref().is_some_and(|l| !l.lines.is_empty())
     }
 
     fn playing(&self) -> bool {
@@ -679,7 +692,8 @@ impl App {
         let beside = self.toast_in_bubble();
         let (osd, hover) = if beside { (None, false) } else { (self.osd, self.hover) };
         let sun = self.sun_size(osd, hover, self.live());
-        self.round.set(sun.is_some() as u8 as f32);
+        let dome = self.shape() == crate::shape::Shape::Sun && osd.is_none() && hover;
+        self.round.set(if sun.is_some() { 1.0 } else if dome { crate::shape::SUN_DOME } else { 0.0 });
         let (w, h) = sun.unwrap_or_else(|| match osd {
             Some(Osd::Toast) => self.toast_size(),
             Some(Osd::Prompt) => SIZE_PROMPT,
@@ -700,7 +714,7 @@ impl App {
         self.a_osd.set(osd as u8 as f32);
         self.a_exp.set((!osd && hover) as u8 as f32);
         self.a_live.set((!osd && !hover && self.live()) as u8 as f32);
-        self.timer_at = self.timer_place();
+        self.live_at = self.layout();
         self.aim_bubble();
     }
 
@@ -1383,7 +1397,7 @@ impl App {
         if let Some(ended) = self.pomodoro.poll() {
             self.on_phase_end(ended);
         }
-        self.follow_timer();
+        self.follow_live();
         let now = local_now();
         if now != self.now {
             self.now = now;
@@ -2134,6 +2148,17 @@ impl App {
                 self.settings.save();
                 self.retarget();
             }
+            tray::ID_LIVE_DOWNLOADS | tray::ID_LIVE_CALLS | tray::ID_LIVE_RECORDING => {
+                let s = &mut self.settings;
+                let flag = match cmd {
+                    tray::ID_LIVE_DOWNLOADS => &mut s.live_downloads,
+                    tray::ID_LIVE_CALLS => &mut s.live_calls,
+                    _ => &mut s.live_recording,
+                };
+                *flag = !*flag;
+                self.settings.save();
+                self.retarget();
+            }
             tray::ID_TOGETHER => {
                 let was = self.settings.extra_width();
                 self.settings.together = self.settings.together.next();
@@ -2516,6 +2541,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_BLUETOOTH => {
                 a.on_bluetooth();
+                true
+            }
+            WM_CAPTURE => {
+                a.capture = crate::capture::NOW.lock().unwrap().clone();
+                a.retarget();
+                true
+            }
+            WM_DOWNLOADS => {
+                a.downloads = crate::downloads::NOW.lock().unwrap().clone();
+                a.retarget();
                 true
             }
             WM_NOTIFICATION => {

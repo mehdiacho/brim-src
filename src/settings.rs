@@ -72,11 +72,16 @@ pub struct Settings {
     pub keep_history: bool,
     /// Add-ons switched on, by id (`addons::CATALOG`).
     pub addons: Vec<String>,
+    /// Which of the other live activities show: a download arriving, a call (the mic or camera
+    /// in use) and a recording (screen capture in use).
+    pub live_downloads: bool,
+    pub live_calls: bool,
+    pub live_recording: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round, banners: false, toast_style: ToastStyle::Notch, lyrics_view: false, bar_battery: true, bar_percent: false, bar_time: true, bar_date: false, bar_record: true, bar_rim: false, bar_width: 0, together: Together::Stacked, font: Font::SegoeVariable, open_on: OpenOn::Hover, peek: true, notch_edge: crate::edge::Edge::Top, notch_x: 0.0, corner_island: false, bar_height: 0, corner: -1, modules: Vec::new(), prefs: Prefs::new(), keep_history: true, addons: Vec::new() }
+        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round, banners: false, toast_style: ToastStyle::Notch, lyrics_view: false, bar_battery: true, bar_percent: false, bar_time: true, bar_date: false, bar_record: true, bar_rim: false, bar_width: 0, together: Together::Stacked, font: Font::SegoeVariable, open_on: OpenOn::Hover, peek: true, notch_edge: crate::edge::Edge::Top, notch_x: 0.0, corner_island: false, bar_height: 0, corner: -1, modules: Vec::new(), prefs: Prefs::new(), keep_history: true, addons: Vec::new(), live_downloads: true, live_calls: true, live_recording: true }
     }
 }
 
@@ -123,6 +128,9 @@ impl Settings {
                 "notch_x" => s.notch_x = v.parse::<f32>().ok().filter(|x| x.is_finite()).unwrap_or(0.0).clamp(-0.5, 0.5),
                 "peek" => s.peek = on,
                 "corner_island" => s.corner_island = on,
+                "live_downloads" => s.live_downloads = on,
+                "live_calls" => s.live_calls = on,
+                "live_recording" => s.live_recording = on,
                 "addons" => s.addons = v.split(',').map(str::trim).filter(|id| !id.is_empty()).map(String::from).collect(),
                 "keep_history" => s.keep_history = on,
                 "bar_height" => s.bar_height = tidy_height(v.parse().unwrap_or(0)),
@@ -145,7 +153,7 @@ impl Settings {
     /// The lines of settings.txt.
     fn text(&self) -> String {
         let text = format!(
-            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\ntoast_style={}\nlyrics_view={}\nbar_battery={}\nbar_percent={}\nbar_time={}\nbar_date={}\nbar_record={}\nbar_rim={}\nbar_width={}\ntogether={}\nfont={}\nopen_on={}\npeek={}\nnotch_edge={}\nnotch_x={}\ncorner_island={}\nbar_height={}\ncorner={}\nmodules={}\nkeep_history={}\naddons={}\n",
+            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\ntoast_style={}\nlyrics_view={}\nbar_battery={}\nbar_percent={}\nbar_time={}\nbar_date={}\nbar_record={}\nbar_rim={}\nbar_width={}\ntogether={}\nfont={}\nopen_on={}\npeek={}\nnotch_edge={}\nnotch_x={}\ncorner_island={}\nbar_height={}\ncorner={}\nmodules={}\nkeep_history={}\naddons={}\nlive_downloads={}\nlive_calls={}\nlive_recording={}\n",
             self.minimal as u8,
             self.mascot as u8,
             self.auto_download as u8,
@@ -177,7 +185,10 @@ impl Settings {
             self.corner,
             crate::modules::list_key(&self.modules),
             self.keep_history as u8,
-            self.addons.join(",")
+            self.addons.join(","),
+            self.live_downloads as u8,
+            self.live_calls as u8,
+            self.live_recording as u8
         );
         let mut text = text;
         for (k, v) in &self.prefs {

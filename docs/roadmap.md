@@ -86,7 +86,9 @@ dropped later.
 - **Still to do:**
   - Nusa's soft shadow under the open panel. It needs the window region to grow by the shadow's
     width, and that band would then catch clicks, so it waits for a decision.
-  - Arc layouts for the rest of the half-sun's content (the timer, the shelf while dragging).
+  - Arc layouts for the shelf while dragging. (Done 2026-10-27: every live activity, the open
+    panel as a dome with its tabs bent along it, and the update OSD. Toasts and prompts stay
+    rounded panels.)
 - **Notch studio** (later): design a shape and pick what it shows. Possible modules besides
   today's:
   - calendar next-up
@@ -304,8 +306,19 @@ uses (section 4).
 
 ## 4. More than one thing at once
 
-Done for music and the focus timer (see "Timer with music" above). Still open: the Sun shape, and
-any new live activity (a download, a call, a recording) should get a place the same way.
+Done for music, the focus timer, downloads, calls and screen recording, on the pill and the Sun
+(2026-10-27). One layout picks a lead (music, then a call, a recording, the timer, a download),
+what goes under and what goes in the bubble. On the Sun, stacked is concentric bands, split a small
+half-sun bubble, and taking turns the same 8 s turns.
+- **Calls and recordings** come from Windows' privacy records (the consent store's
+  `LastUsedTimeStart`/`Stop` for the mic, camera and screen capture), on registry change events,
+  read 1.2 s after a change so a screenshot's blink doesn't show. An app that crashes mid-call can
+  leave its record "in use" until it next runs.
+- **Downloads** come from the partial files browsers write into Downloads (`.crdownload`, `.part`,
+  `.partial`), on the folder's change notification, looked at every 3 s only while one runs. The
+  total size isn't readable anywhere (taskbar progress can only be set; Chrome's history is locked
+  and written late), so it shows how much has arrived, then "Done" for 6 s.
+- Each can be switched off in the tray (Notch bar → Show downloads / calls / screen recording).
 The styles:
 - **Split:** two bubbles with the droplet animation.
 - **Stacked:** a second, thinner layer under the pill.

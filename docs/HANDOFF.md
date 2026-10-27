@@ -121,6 +121,7 @@ that one waits for the lock too. To restart Mehdi's Brim at the end, run
 | `studio-test.ps1 [-Exe path]` | the notch studio: a custom shape (wider, taller, square-ish corners, ears) and three modules in the resting bar, the Shape view's steppers, the Modules view, the stopwatch running, weather turned on with a place typed in; shots in `bench\live\studio\` |
 | `together-test.ps1 [-Exe path] [-Styles s,...] [-Shots n]` | timer with music (play music first): for each style, starts the focus timer and shoots the live notch every 2 s; shots in `bench\live\together\` |
 | `addons-test.ps1 [-Exe path]` | the add-on host with the crosshair: off costs no process, switched on from Brim (`WM_ADDON_SWITCH`) it starts, draws at the screen's centre and says "Crosshair on" in the notch, restarts after being killed, ends when switched off and when Brim dies; shots `bench\live\addons-*.png` |
+| `activities-test.ps1 [-Exe path] [-Shapes s,...] [-Styles s,...]` | downloads, calls and recording, faked (a growing `.crdownload` in Downloads, two made-up apps "in use" in the HKCU consent store, all removed after): each alone, all three per style, the open Sun panel and a finished download; shots in `bench\live\activities\` |
 
 | `bar-test.ps1 [-Tag x]` | the collapsed bar under six "Notch bar" combinations, as `bar-sheet.png`; run with and without music |
 | `looks.ps1`, `shapes.ps1`, `sheet.ps1` | each shape/ears/corners combination, as a contact sheet |
