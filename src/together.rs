@@ -145,7 +145,7 @@ impl App {
     /// shows as the notch grows down to make room.
     pub fn draw_timer_row(&self) {
         let (x, w, h, _) = self.pill();
-        let top = SIZE_LIVE.1;
+        let top = crate::draw::bar_h();
         let k = ((h - top) / UNDER_H).clamp(0.0, 1.0);
         if k < 0.05 {
             return;

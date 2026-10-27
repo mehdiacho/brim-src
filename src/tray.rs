@@ -50,6 +50,7 @@ pub const ID_OPEN_ON: u32 = 25;
 pub const ID_PEEK: u32 = 26;
 pub const ID_MOVE: u32 = 27;
 pub const ID_CORNER_ISLAND: u32 = 28;
+pub const ID_STUDIO: u32 = 40;
 
 /// Sent as the tray callback's lParam when a balloon is clicked.
 pub const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
@@ -131,6 +132,7 @@ pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, autostart: bool, upda
         Item::Choice { id: ID_TOAST_STYLE, icon: "\u{E8BD}", label: "New notifications".into(), options: ToastStyle::LABELS, index: settings.toast_style.index() },
         Item::Separator,
         Item::Label("Look"),
+        action(ID_STUDIO, "\u{E771}", "Notch studio…"),
         Item::Choice { id: ID_SHAPE, icon: "\u{F158}", label: "Shape".into(), options: Shape::LABELS, index: settings.shape.index() },
         Item::Choice { id: ID_ROUNDNESS, icon: "\u{E7F4}", label: "Corners".into(), options: Roundness::LABELS, index: settings.roundness.index() },
         toggle(ID_EARS, "\u{E7C3}", "Flared ears", settings.ears),

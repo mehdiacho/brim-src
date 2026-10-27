@@ -432,8 +432,8 @@ impl App {
 
     /// This frame's bubble, if there is one.
     pub fn bubble_blob(&self) -> Option<Blob> {
-        let r = self.settings.roundness;
-        self.bubble.blob(|w, h| r.radius(w, h))
+        let (r, corner) = (self.settings.roundness, self.settings.corner);
+        self.bubble.blob(|w, h| crate::shape::corner_radius(r, corner, w, h))
     }
 
     /// (dx, dy) from where the notification is laid out (in the notch) to where it's drawn.

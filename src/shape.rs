@@ -118,6 +118,16 @@ impl Roundness {
     }
 }
 
+/// The bottom corner radius at size (w, h): the preset's, or with `corner` set (not -1), the
+/// studio's radius for the bar, growing with the outline the way Round does (14 → 32).
+pub fn corner_radius(preset: Roundness, corner: i32, w: f32, h: f32) -> f32 {
+    if corner < 0 {
+        return preset.radius(w, h);
+    }
+    let t = ((h - 30.0) / 110.0).clamp(0.0, 1.0);
+    (corner as f32 * (1.0 + 18.0 / 14.0 * t)).min(h * 0.5).min(w * 0.5).max(0.0)
+}
+
 /// Nusa's ear radius at height `h` (10 → 22 as the panel grows), kept within the outline.
 pub fn ear_radius(h: f32) -> f32 {
     let t = ((h - 30.0) / 110.0).clamp(0.0, 1.0);
@@ -332,7 +342,7 @@ impl App {
         let depth = if side { w } else { h };
         let depth = depth - (depth - ASIDE_H).max(0.0) * aside;
         let (w, h) = if side { (depth, h) } else { (w, depth) };
-        let r = self.settings.roundness.radius(w, h);
+        let r = corner_radius(self.settings.roundness, self.settings.corner, w, h);
         let (rx, ry) = match self.shape() {
             Shape::Pill => (r, r),
             Shape::Sun => {
