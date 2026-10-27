@@ -116,6 +116,8 @@ pub enum Activation {
     App(String),
     /// A system button (Dismiss, Snooze): it only puts the toast away.
     Dismiss,
+    /// A phone notification: open it (`open`) or run its action (`action:N`) on the phone.
+    Phone(String),
 }
 
 /// Toasts waiting for the UI thread, oldest first.
@@ -295,7 +297,7 @@ fn created(n: &UserNotification) -> i64 {
 }
 
 /// Windows is holding its banners for a presentation or something fullscreen.
-fn quiet() -> bool {
+pub fn quiet() -> bool {
     unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| matches!(s, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE | QUNS_QUIET_TIME))
 }
 
@@ -568,6 +570,10 @@ pub fn activate(t: &Toast, act: Activation, input: Vec<(String, String)>) {
     if act == Activation::Dismiss {
         return;
     }
+    if let Activation::Phone(what) = &act {
+        crate::companion::activate(t, what, &input);
+        return;
+    }
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
@@ -582,7 +588,7 @@ pub fn activate(t: &Toast, act: Activation, input: Vec<(String, String)>) {
                 Some(clsid) => call_activator(&clsid, &aumid, args, &input),
                 None => launch(&aumid),
             },
-            Activation::Dismiss => Ok(()),
+            Activation::Dismiss | Activation::Phone(_) => Ok(()),
         };
         let how = match (&act, activator) {
             (Activation::Protocol(_), _) => "opened its link",

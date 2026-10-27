@@ -66,6 +66,8 @@ pub const WM_SHELF_DRAG: u32 = WM_APP + 15;
 /// From the drop target: wParam 1 a drag entered, 0 it left, 2 something was dropped.
 pub const WM_DRAG: u32 = WM_APP + 16;
 pub const WM_TRAY: u32 = WM_APP + 20;
+/// Something happened with the paired phone (`companion::EVENTS`).
+pub const WM_PHONE: u32 = WM_APP + 31;
 
 // Lives in Win32_UI_Controls, which is otherwise unneeded.
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -457,6 +459,7 @@ impl App {
             bluetooth::spawn();
             banners::WANTED.store(settings.banners, std::sync::atomic::Ordering::Relaxed);
             notifications::spawn();
+            crate::companion::start();
             network::watch();
             power::register(hwnd);
             tray::add(hwnd);
@@ -968,6 +971,25 @@ impl App {
         }
         if self.osd != Some(Osd::Toast) {
             self.next_toast();
+        }
+    }
+
+    /// The paired phone paired, connected, went away or ran low.
+    fn on_phone(&mut self) {
+        use crate::companion::Event;
+        let events: Vec<Event> = crate::companion::EVENTS.lock().unwrap().drain(..).collect();
+        for e in events {
+            let (name, detail) = match e {
+                Event::Paired(name) => {
+                    crate::companion::pairing::paired(&name);
+                    (name, "Paired".to_string())
+                }
+                Event::Connected { name, battery: Some((level, _)) } => (name, format!("{level}%")),
+                Event::Connected { name, battery: None } => (name, "Connected".to_string()),
+                Event::Disconnected(name) => (name, "Disconnected".to_string()),
+                Event::LowBattery { name, level } => (name, format!("{level}% left")),
+            };
+            self.show_osd(Osd::Bluetooth, "\u{E8EA}", name, detail);
         }
     }
 
@@ -1646,6 +1668,9 @@ impl App {
                     Some(Hit::ToastClose) => None,
                     _ => Some((t.launch.clone(), Vec::new())),
                 };
+                if hit == Some(Hit::ToastClose) && crate::companion::is_phone(t.id) {
+                    crate::companion::dismiss(t.id);
+                }
                 if let Some((act, input)) = act {
                     notifications::activate(&t, act, input);
                     // Acted on, so done with, as Windows treats a clicked banner.
@@ -2095,6 +2120,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     match cmd {
                         tray::ID_ABOUT => update::open(update::PAGE),
                         tray::ID_FEEDBACK => feedback::open(),
+                        tray::ID_PAIR_PHONE => crate::companion::pairing::open(),
+                        tray::ID_FORGET_PHONE => crate::companion::forget(),
                         tray::ID_EXIT => unsafe {
                             let _ = DestroyWindow(hwnd);
                         },
@@ -2267,6 +2294,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_NOTIFICATION => {
                 a.on_notification();
+                true
+            }
+            WM_PHONE => {
+                a.on_phone();
                 true
             }
             WM_UPDATE => {

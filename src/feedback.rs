@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::ui::{self, Canvas};
-use crate::util::{self, contains, from_wide, rect, rgba, wide};
+use crate::util::{self, contains, from_wide, json_string, rect, rgba, wide};
 
 const ENDPOINT: &str = "https://brim-feedback.mehdiacho.workers.dev/feedback";
 const USER_AGENT: &str = concat!("Brim/", env!("CARGO_PKG_VERSION"), " (feedback)");
@@ -149,24 +149,6 @@ fn os_version() -> String {
     // ProductName still says "Windows 10" on Windows 11; the build number tells them apart.
     let name = if build.parse::<u32>().unwrap_or(0) >= 22000 { "Windows 11" } else { "Windows 10" };
     format!("{name} {release} (build {build})").replace("  ", " ")
-}
-
-fn json_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => {}
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 fn post(message: &str, contact: &str) -> windows::core::Result<bool> {

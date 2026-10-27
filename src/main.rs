@@ -6,6 +6,7 @@ mod banners;
 mod bluetooth;
 mod bubble;
 mod chime;
+mod companion;
 mod draw;
 mod edge;
 mod feedback;
