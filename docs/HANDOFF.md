@@ -96,7 +96,7 @@ The lock covers anything that kills or starts Brim or touches `settings.txt`, no
 here: benchmarks (`bench\compare.ps1`), one-off screenshot scripts in a session's scratchpad
 (`run.ps1` takes any path), and restarting Mehdi's normal Brim at the end of a session. A session
 never kills or starts Brim outside a script run through `run.ps1`. Builds in a worktree don't
-need it (they use their own `target`), but a release build in `X:\Projectsrim` kills Brim, so
+need it (they use their own `target`), but a release build in `X:\Projects\brim` kills Brim, so
 that one waits for the lock too.
 
 | Script | What it checks |
