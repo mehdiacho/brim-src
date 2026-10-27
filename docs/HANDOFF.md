@@ -65,7 +65,7 @@ made along the way.
 cd X:\Projects\brim
 Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force   # the exe is locked while it runs
 cargo build --release
-cargo test --release            # 72 tests at 0.4.0, 73 with the width slider, 74 with timer-with-music, 78 with font and keep-out-of-the-way, 79 with moving the notch, 80 with the other edges, 81 with the corner island
+cargo test --release            # 72 tests at 0.4.0, 73 with the width slider, 74 with timer-with-music, 78 with font and keep-out-of-the-way, 79 with moving the notch, 80 with the other edges, 81 with the corner island, 85 with the notification gaps
 $env:BRIM_LOG='1'; Start-Process target\release\brim.exe; Remove-Item Env:BRIM_LOG
 Get-Content $env:LOCALAPPDATA\Brim\brim.log -Tail 30
 ```
@@ -98,6 +98,7 @@ without the lock. A test that crashes lets go of it by itself. New live scripts 
 | `reply-test.ps1`, `reply-read-test.ps1`, `activate.ps1`, `activator-probe\` | replies through a toast activator; `activator-probe` is a tiny COM server that logs what it receives (`cargo build --release` in it) |
 | `banner-test.ps1`, `banners-brim-test.ps1` | "Hide Windows banners" |
 | `history-test.ps1` | the Notifications page |
+| `gaps-test.ps1` | a shortcut-only test app (activator and icon from its Start menu shortcut), removal from the notification centre, the list kept across a restart, a reply from the page with an emoji; refuses to click if anything but its own toasts arrived |
 | `bubble-test.ps1 -Style split\|below\|bell [-Hover x,y] [-Click x,y]` | how a new notification appears; burst contact sheets |
 | `latency-test.ps1` | ms from toast sent to Brim seeing it (Brim must already run with `BRIM_LOG`) |
 | `dnd-watch.ps1`, `dnd_dump.ps1`, `quiet-check.ps1` | Do Not Disturb state (read-only) |
@@ -169,7 +170,9 @@ OSD) fade between each other with alpha springs. The window's shape and its clic
 | `reach.rs` | click-through resting notch (`WM_NCHITTEST` probe), see-through, edge push, open on click, step aside for window buttons, hold Ctrl to see through, hide hotkey |
 | `notifications.rs` | listener thread (change event when packaged, 3 s poll otherwise), toast XML from `wpndatabase.db`, activation, replies, DND hold |
 | `banners.rs` | turns Windows' own banners off per app while Brim shows them, and restores them |
-| `history.rs` | the Notifications page |
+| `history.rs` | the Notifications page; kept across restarts in `history.bin` (DPAPI) |
+| `apps.rs` | Start menu shortcuts: toast activators by app ID, and app icons from the shell |
+| `emoji.rs` | the emoji row under a reply box, most-used first (`emoji.txt`) |
 | `media.rs`, `lyrics.rs`, `nudge.rs`, `sheet.rs` | now playing (GSMTC), LRCLIB synced lyrics, the per-song timing nudge, the split lyrics view |
 | `pomodoro.rs`, `water.rs`, `todo.rs`, `shelf.rs`, `chime.rs` | the panel's tools |
 | `mascot.rs`, `fx.rs` | the eyes in the resting notch; ambient light and album-colour effects |

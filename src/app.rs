@@ -103,6 +103,8 @@ pub const SIZE_OSD: (f32, f32) = (260.0, 34.0);
 pub const SIZE_TOAST: (f32, f32) = (380.0, 64.0);
 /// A notification with buttons adds a row for them.
 pub const TOAST_BUTTONS_H: f32 = 36.0;
+/// The emoji row under an open reply box.
+pub const TOAST_EMOJI_H: f32 = 32.0;
 pub const SIZE_PROMPT: (f32, f32) = (420.0, 64.0);
 
 const OSD_MS: u32 = 1500;
@@ -210,6 +212,10 @@ pub enum Hit {
     /// The reply box itself, to put the caret somewhere.
     ToastField,
     ToastSend,
+    /// Show or hide the emoji row under the reply box.
+    ToastEmoji,
+    /// An emoji in that row, by its place.
+    ToastEmojiPick(u8),
     /// The bell beside the notch: show the notifications waiting under it.
     Bell,
     /// The lyric line, the lyrics column's lines, and the timing chips.
@@ -297,6 +303,9 @@ pub struct App {
     pub reading: bool,
     /// What's being typed into the shown toast's reply box, once it's open.
     pub reply: Option<TextLine>,
+    /// The emoji row is out under the reply box.
+    pub emoji_open: bool,
+    pub emoji: crate::emoji::Emoji,
     pub prompt: Option<Prompt>,
     /// Prompts waiting their turn, or pushed aside by a quick OSD.
     prompts: VecDeque<Prompt>,
@@ -511,6 +520,8 @@ impl App {
                 bubble: Bubble::default(),
                 reading: false,
                 reply: None,
+                emoji_open: false,
+                emoji: crate::emoji::Emoji::load(),
                 prompt: None,
                 prompts: VecDeque::new(),
                 battery: power::battery(),
@@ -557,6 +568,7 @@ impl App {
             app.todo.roll(day);
             app.mover.settle_at(app.settings.notch_edge);
             app.mover.spot = spot;
+            app.load_history();
             app.retarget();
             app.update_region();
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -863,6 +875,7 @@ impl App {
         self.osd = None;
         self.toast = None;
         self.toast_icon = None;
+        self.emoji_open = false;
         if self.reply.take().is_some() {
             self.release_focus();
         }
@@ -1006,7 +1019,49 @@ impl App {
 
     pub fn toast_size(&self) -> (f32, f32) {
         let row = self.toast.as_ref().is_some_and(Self::toast_row);
-        (SIZE_TOAST.0, SIZE_TOAST.1 + if row { TOAST_BUTTONS_H } else { 0.0 })
+        let emoji = self.reply.is_some() && self.emoji_open;
+        (SIZE_TOAST.0, SIZE_TOAST.1 + if row { TOAST_BUTTONS_H } else { 0.0 } + if emoji { TOAST_EMOJI_H } else { 0.0 })
+    }
+
+    /// Show or hide the emoji row; the notification grows down to hold it.
+    fn toggle_emoji(&mut self) {
+        self.emoji_open = !self.emoji_open;
+        self.request_focus();
+        self.retarget();
+    }
+
+    /// Put the emoji at this place in the row into the reply at the caret.
+    fn pick_emoji(&mut self, i: u8) {
+        let Some(e) = self.emoji.row().get(i as usize).map(|e| e.to_string()) else { return };
+        if let Some(r) = self.reply.as_mut() {
+            r.paste(&e);
+        }
+        self.emoji.picked(&e);
+        self.emoji.save();
+        self.request_focus();
+        self.dirty = true;
+    }
+
+    /// Bring a notification on the notifications page back up with its reply box open, so it
+    /// can be answered from there. Whatever was showing waits its turn.
+    pub fn reply_from_history(&mut self, id: u32) {
+        let Some(e) = self.history.entries.iter().find(|e| e.toast.id == id) else { return };
+        let (t, icon) = (e.toast.clone(), e.icon.clone());
+        if t.reply.is_none() {
+            return;
+        }
+        if self.osd == Some(Osd::Toast)
+            && let Some(shown) = self.toast.take()
+        {
+            self.toasts.push_front(shown);
+        }
+        self.reply = None;
+        self.emoji_open = false;
+        self.toast_icon = icon;
+        let app = t.app.clone();
+        self.toast = Some(t);
+        self.show_osd(Osd::Toast, "\u{EA8F}", app, "");
+        self.open_reply();
     }
 
     /// The toast has a row under its text: buttons, or a reply box.
@@ -1042,6 +1097,8 @@ impl App {
     /// Close the reply box and give the keyboard back, leaving the toast up.
     fn cancel_reply(&mut self) {
         if self.reply.take().is_some() {
+            self.emoji_open = false;
+            self.retarget();
             self.release_focus();
             self.dirty = true;
         }
@@ -1250,6 +1307,7 @@ impl App {
     /// 1 s heartbeat: clock, lyric line, timers and reminders, and re-asserting topmost over
     /// other topmost windows.
     fn tick(&mut self) {
+        self.save_history();
         let clock = clock_strings();
         if clock != self.clock {
             self.clock = clock;
@@ -1619,6 +1677,8 @@ impl App {
             match hit {
                 Some(Hit::ToastReply) => return self.open_reply(),
                 Some(Hit::ToastSend) => return self.send_reply(),
+                Some(Hit::ToastEmoji) => return self.toggle_emoji(),
+                Some(Hit::ToastEmojiPick(i)) => return self.pick_emoji(i),
                 _ if self.reply.is_some() && hit != Some(Hit::ToastClose) => {
                     let font = &self.gfx.fonts.body;
                     let dx = self.toast_offset().0;
@@ -1794,7 +1854,7 @@ impl App {
                 }
             }
             // Handled on button-up with the rest of the notification.
-            Hit::ToastButton(_) | Hit::ToastClose | Hit::ToastReply | Hit::ToastField | Hit::ToastSend => {}
+            Hit::ToastButton(_) | Hit::ToastClose | Hit::ToastReply | Hit::ToastField | Hit::ToastSend | Hit::ToastEmoji | Hit::ToastEmojiPick(_) => {}
             Hit::Bell => {
                 self.reading = true;
                 self.reach_block();
@@ -1952,6 +2012,13 @@ impl App {
                 }
                 self.retarget();
             }
+            tray::ID_KEEP_HISTORY => {
+                self.settings.keep_history = !self.settings.keep_history;
+                self.settings.save();
+                // Off forgets what was kept; on keeps what's on the page now.
+                self.history.unsaved = true;
+                self.save_history();
+            }
             tray::ID_BANNERS => {
                 self.settings.banners = !self.settings.banners;
                 self.settings.save();
@@ -2055,6 +2122,7 @@ fn lparam_point(lp: LPARAM, scale: f32) -> (f32, f32) {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let handled = match msg {
         WM_DESTROY => {
+            with_app(|a| a.save_history());
             tray::remove(hwnd);
             // Windows shows its banners again while Brim isn't running.
             banners::WANTED.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -2064,6 +2132,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         // Signing out or shutting down ends Brim without WM_DESTROY.
         WM_ENDSESSION if wp.0 != 0 => {
+            with_app(|a| a.save_history());
             banners::WANTED.store(false, std::sync::atomic::Ordering::Relaxed);
             banners::apply(false);
             Some(())

@@ -36,7 +36,7 @@ use windows::Win32::Foundation::{E_ACCESSDENIED, E_FAIL, ERROR_SUCCESS, HMODULE}
 use windows::Win32::Storage::Packaging::Appx::{GetPackagePathByFullName, GetPackagesByPackageFamily};
 use windows::Win32::System::Com::{CLSCTX_LOCAL_SERVER, COINIT_MULTITHREADED, CoAllowSetForegroundWindow, CoCreateInstance, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
-use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+use windows::Win32::System::Registry::{HKEY, HKEY_CURRENT_USER, KEY_READ, RRF_RT_REG_BINARY, RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW};
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::Win32::UI::Notifications::{INotificationActivationCallback, NOTIFICATION_USER_INPUT_DATA};
 use windows::Win32::UI::Shell::{
@@ -260,9 +260,12 @@ fn poll(seen: &mut Option<HashSet<u32>>, asked: &mut bool, banners_off: &mut Opt
     *seen = Some(now);
     // Held ones are in the notification centre for later, as Windows' banners would be. Calls,
     // reminders and alarms still come through, as Do Not Disturb lets them by default.
-    if !fresh.is_empty() && (quiet() || do_not_disturb()) {
+    // With Do Not Disturb on "priority only", the apps the user set as priority come through too.
+    let profile = if fresh.is_empty() { Profile::Off } else { quiet_profile() };
+    if !fresh.is_empty() && (quiet() || profile != Profile::Off) {
         let before = fresh.len();
-        let (keep, quiet): (Vec<_>, Vec<_>) = fresh.into_iter().partition(|t| t.sticky);
+        let priority = if profile == Profile::Priority && !quiet() { priority_apps() } else { Vec::new() };
+        let (keep, quiet): (Vec<_>, Vec<_>) = fresh.into_iter().partition(|t| t.sticky || is_priority(&priority, &t.aumid));
         fresh = keep;
         held.extend(quiet);
         log(format!("notifications: {} held back while Windows is quiet", before - fresh.len()));
@@ -299,20 +302,125 @@ fn quiet() -> bool {
     unsafe { SHQueryUserNotificationState() }.is_ok_and(|s| matches!(s, QUNS_BUSY | QUNS_RUNNING_D3D_FULL_SCREEN | QUNS_PRESENTATION_MODE | QUNS_QUIET_TIME))
 }
 
-/// Do Not Disturb is on. Windows 11 doesn't report it through `SHQueryUserNotificationState`,
-/// but the shell publishes the active quiet-hours profile as a WNF state
-/// (`WNF_SHEL_QUIETHOURS_ACTIVE_PROFILE_CHANGED`): 0 when off, 1 for priority only, 2 for alarms
-/// only.
-fn do_not_disturb() -> bool {
+/// Which Do Not Disturb profile is on.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Profile {
+    Off,
+    /// Priority only: the apps on the user's priority list come through.
+    Priority,
+    /// Alarms only.
+    Alarms,
+}
+
+/// The Do Not Disturb profile in force. Windows 11 doesn't report it through
+/// `SHQueryUserNotificationState`, but the shell publishes the active quiet-hours profile as a WNF
+/// state (`WNF_SHEL_QUIETHOURS_ACTIVE_PROFILE_CHANGED`): 0 when off, 1 for priority only, 2 for
+/// alarms only.
+fn quiet_profile() -> Profile {
     type Query = unsafe extern "system" fn(*const u64, *const c_void, *const c_void, *mut u32, *mut c_void, *mut u32) -> i32;
     const QUIET_HOURS_PROFILE: u64 = 0x0D83_063E_A3BF_1C75;
     unsafe {
-        let Ok(ntdll) = GetModuleHandleW(w!("ntdll.dll")) else { return false };
-        let Some(f) = GetProcAddress(ntdll, s!("NtQueryWnfStateData")) else { return false };
+        let Ok(ntdll) = GetModuleHandleW(w!("ntdll.dll")) else { return Profile::Off };
+        let Some(f) = GetProcAddress(ntdll, s!("NtQueryWnfStateData")) else { return Profile::Off };
         let query: Query = std::mem::transmute(f);
         let (mut stamp, mut profile, mut size) = (0u32, 0u32, 4u32);
         let status = query(&QUIET_HOURS_PROFILE, std::ptr::null(), std::ptr::null(), &mut stamp, &mut profile as *mut u32 as _, &mut size);
-        status == 0 && size == 4 && profile != 0
+        match (status == 0 && size == 4, profile) {
+            (true, 1) => Profile::Priority,
+            (true, 0) | (false, _) => Profile::Off,
+            _ => Profile::Alarms,
+        }
+    }
+}
+
+/// The apps on Windows' priority list ("Set priority notifications"), read-only from where
+/// Settings keeps them: the CloudStore's priority-only quiet-hours profile, one per account key.
+fn priority_apps() -> Vec<String> {
+    const STORE: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\CloudStore\\Store\\DefaultAccount\\Current";
+    const LIST: &str = "$windows.data.donotdisturb.quiethoursprofile$quiethoursprofilelist";
+    const PROFILE: &str = "windows.data.donotdisturb.quiethoursprofile$microsoft.quiethoursprofile.priorityonly";
+    let mut apps = Vec::new();
+    for key in subkeys(STORE).into_iter().filter(|k| k.to_ascii_lowercase().ends_with(LIST)) {
+        if let Some(blob) = registry_binary(&format!("{STORE}\\{key}\\{PROFILE}"), w!("Data")) {
+            apps.extend(profile_strings(&blob));
+        }
+    }
+    apps
+}
+
+/// Whether `aumid` is on the priority list: by its AUMID, or by its package family.
+fn is_priority(list: &[String], aumid: &str) -> bool {
+    let family = aumid.split_once('!').map(|(f, _)| f);
+    list.iter().any(|p| p.eq_ignore_ascii_case(aumid) || family.is_some_and(|f| p.eq_ignore_ascii_case(f)))
+}
+
+/// The strings in a quiet-hours profile blob, less the profile's own name. The blob is the
+/// CloudStore's own serialisation (a `CB` header and tagged fields); the apps in it are UTF-16
+/// strings, so this reads every run of printable UTF-16 rather than relying on the field layout,
+/// which Windows has changed between versions.
+fn profile_strings(blob: &[u8]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for start in 0..2 {
+        let mut run = String::new();
+        let mut i = start;
+        loop {
+            let unit = blob.get(i..i + 2).map(|b| u16::from_le_bytes([b[0], b[1]]));
+            match unit {
+                Some(u @ 0x20..=0x7E) => run.push(u as u8 as char),
+                _ => {
+                    let s = run.trim();
+                    if s.len() >= 3 && !s.to_ascii_lowercase().starts_with("microsoft.quiethoursprofile") && !out.iter().any(|o| o == s) {
+                        out.push(s.to_string());
+                    }
+                    run.clear();
+                }
+            }
+            if unit.is_none() {
+                break;
+            }
+            i += 2;
+        }
+    }
+    out
+}
+
+/// The names of a key's subkeys under HKCU.
+fn subkeys(path: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut key = HKEY::default();
+    unsafe {
+        if RegOpenKeyExW(HKEY_CURRENT_USER, &HSTRING::from(path), None, KEY_READ, &mut key) != ERROR_SUCCESS {
+            return out;
+        }
+        let mut i = 0;
+        loop {
+            let mut name = [0u16; 512];
+            let mut len = name.len() as u32;
+            if RegEnumKeyExW(key, i, Some(PWSTR(name.as_mut_ptr())), &mut len, None, None, None, None) != ERROR_SUCCESS {
+                break;
+            }
+            out.push(String::from_utf16_lossy(&name[..len as usize]));
+            i += 1;
+        }
+        let _ = RegCloseKey(key);
+    }
+    out
+}
+
+/// A binary value under HKCU.
+fn registry_binary(path: &str, name: PCWSTR) -> Option<Vec<u8>> {
+    let key = HSTRING::from(path);
+    let mut len = 0u32;
+    unsafe {
+        if RegGetValueW(HKEY_CURRENT_USER, &key, name, RRF_RT_REG_BINARY, None, None, Some(&mut len)) != ERROR_SUCCESS || len == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; len as usize];
+        if RegGetValueW(HKEY_CURRENT_USER, &key, name, RRF_RT_REG_BINARY, None, Some(buf.as_mut_ptr() as _), Some(&mut len)) != ERROR_SUCCESS {
+            return None;
+        }
+        buf.truncate(len as usize);
+        Some(buf)
     }
 }
 
@@ -362,7 +470,9 @@ fn toast(n: &UserNotification) -> Result<Toast> {
             logo.and_then(|r| crate::media::read_all(&r.cast()?)).ok()
         })
         .or_else(|| std::fs::read(aumid_value(&aumid, w!("IconUri"))?).ok())
-        .and_then(|bytes| crate::media::square_pixels(&bytes, ICON_PX).ok());
+        .and_then(|bytes| crate::media::square_pixels(&bytes, ICON_PX).ok())
+        // Else the shell's icon for its Start menu entry, from its shortcut or exe.
+        .or_else(|| crate::apps::icon(&aumid, ICON_PX));
     let activator = activator(&aumid);
     Ok(Toast {
         id,
@@ -488,13 +598,16 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// The CLSID Windows would call when one of this app's toasts is clicked.
+/// The CLSID Windows would call when one of this app's toasts is clicked: from the registry, the
+/// package manifest, or the app's Start menu shortcut.
 fn activator(aumid: &str) -> Option<GUID> {
-    registry_activator(aumid).or_else(|| {
-        let (family, app) = aumid.split_once('!')?;
-        let manifest = std::fs::read_to_string(package_path(family)? + "\\AppxManifest.xml").ok()?;
-        manifest_activator(&manifest, app)
-    })
+    registry_activator(aumid)
+        .or_else(|| {
+            let (family, app) = aumid.split_once('!')?;
+            let manifest = std::fs::read_to_string(package_path(family)? + "\\AppxManifest.xml").ok()?;
+            manifest_activator(&manifest, app)
+        })
+        .or_else(|| if aumid.contains('!') { None } else { crate::apps::shortcut_activator(aumid) })
 }
 
 /// Unpackaged apps that take toast clicks register `CustomActivator` under their AUMID.
@@ -564,17 +677,19 @@ fn package_path(family: &str) -> Option<String> {
 /// Do what clicking the toast (or one of its buttons) in Windows would, handing the app `input`
 /// (input id, value) as Windows does for buttons and replies. Call on the UI thread straight after
 /// the click, while Brim may still hand the foreground on.
+///
+/// Like a clicked banner, it then leaves Windows' notification centre.
 pub fn activate(t: &Toast, act: Activation, input: Vec<(String, String)>) {
-    if act == Activation::Dismiss {
-        return;
-    }
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
-    let (aumid, activator) = (t.aumid.clone(), t.activator);
+    let (id, aumid, activator) = (t.id, t.aumid.clone(), t.activator);
     let _ = std::thread::Builder::new().name("toast-click".into()).spawn(move || {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        }
+        if act == Activation::Dismiss {
+            return remove(id);
         }
         let done = match &act {
             Activation::Protocol(uri) => open(uri),
@@ -593,7 +708,18 @@ pub fn activate(t: &Toast, act: Activation, input: Vec<(String, String)>) {
             Ok(()) => log(format!("notification click: {aumid}: {how}")),
             Err(e) => log(format!("notification click: {aumid}: {how} failed: {e}")),
         }
+        remove(id);
     });
+}
+
+/// Take a notification out of Windows' notification centre (the listener allows this for any
+/// app's). The next read reports it gone, as when it's cleared there.
+fn remove(id: u32) {
+    let done = UserNotificationListener::Current().and_then(|l| l.RemoveNotification(id));
+    if let Err(e) = done {
+        log(format!("notifications: removing {id}: {e}"));
+    }
+    wake();
 }
 
 fn open(uri: &str) -> Result<()> {
@@ -765,6 +891,28 @@ mod tests {
     fn scenario_is_read_from_the_root() {
         assert_eq!(parse(r#"<toast scenario="incomingCall"><visual/></toast>"#).unwrap().scenario, "incomingCall");
         assert_eq!(parse("<toast><visual/></toast>").unwrap().scenario, "");
+    }
+
+    #[test]
+    fn priority_apps_come_out_of_the_profile_blob() {
+        let utf16 = |s: &str| s.encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>();
+        // An empty profile, as on a PC with no priority apps.
+        assert!(profile_strings(&[0x43, 0x42, 0x01, 0x00, 0x0A, 0x02, 0x01, 0x00, 0x2A, 0x2A, 0x00, 0x00, 0x00]).is_empty());
+        let mut blob = vec![0x43, 0x42, 0x01, 0x00, 0x0A, 0x02, 0x01, 0x00, 0x2A, 0x06, 0xD6, 0xDA, 0xF3, 0xD6, 0x06, 0x2A, 0x2B, 0x0E, 0x5E, 0x43, 0x42, 0x01, 0x00, 0xC2, 0x0A, 0x01, 0xD2, 0x14, 0x28];
+        blob.extend(utf16("Microsoft.QuietHoursProfile.PriorityOnly"));
+        for app in ["5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App", "Brim.PriorityTest", "Microsoft.WindowsAlarms_8wekyb3d8bbwe"] {
+            blob.extend([0xD2, 0x1E, app.len() as u8]);
+            blob.extend(utf16(app));
+        }
+        blob.extend([0xCA, 0x28, 0x00, 0x00, 0x00, 0x00]);
+        // Strings at odd offsets come from the second pass, so the order isn't the blob's.
+        let list = profile_strings(&blob);
+        let mut sorted = list.clone();
+        sorted.sort();
+        assert_eq!(sorted, ["5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App", "Brim.PriorityTest", "Microsoft.WindowsAlarms_8wekyb3d8bbwe"]);
+        assert!(is_priority(&list, "brim.prioritytest"));
+        assert!(is_priority(&list, "Microsoft.WindowsAlarms_8wekyb3d8bbwe!App"));
+        assert!(!is_priority(&list, "Brim.BannerTest"));
     }
 
     #[test]
