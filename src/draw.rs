@@ -1077,8 +1077,12 @@ impl App {
         let left = CX - w / 2.0;
         let fonts = &self.gfx.fonts;
         let tile = rect(left + 14.0, (h - 34.0) / 2.0, 34.0, 34.0);
-        self.fill(tile, 10.0, with_alpha(p.tint, 0.22));
-        self.icon(p.icon, left + 31.0, h / 2.0, if p.icon == Icon::Drop { 16.0 } else { 9.0 }, p.tint);
+        if let Some(thumb) = &p.thumb {
+            self.bitmap_tile(thumb, tile, 10.0, crate::addons::THUMB_PX);
+        } else {
+            self.fill(tile, 10.0, with_alpha(p.tint, 0.22));
+            self.icon(p.icon, left + 31.0, h / 2.0, if p.icon == Icon::Drop { 16.0 } else { 9.0 }, p.tint);
+        }
         let bw = 76.0;
         let buttons = p.actions.len() as f32;
         let tx = left + 60.0;

@@ -6,11 +6,27 @@ version = 4
 name = "brim"
 version = "0.4.0"
 dependencies = [
+ "brim-addon",
  "windows",
  "windows-collections",
  "windows-core",
  "windows-future",
  "windows-numerics",
+]
+
+[[package]]
+name = "brim-addon"
+version = "0.1.0"
+dependencies = [
+ "windows",
+]
+
+[[package]]
+name = "brim-crosshair"
+version = "0.1.0"
+dependencies = [
+ "brim-addon",
+ "windows",
 ]
 
 [[package]]

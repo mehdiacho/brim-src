@@ -1,0 +1,17 @@
+[package]
+name = "brim-addon"
+version = "0.1.0"
+edition = "2024"
+description = "Brim's add-on protocol: messages, the pipe, and a small client for add-ons"
+license = "MIT"
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+]

@@ -66,6 +66,11 @@ pub const WM_SHELF_DRAG: u32 = WM_APP + 15;
 /// From the drop target: wParam 1 a drag entered, 0 it left, 2 something was dropped.
 pub const WM_DRAG: u32 = WM_APP + 16;
 pub const WM_TRAY: u32 = WM_APP + 20;
+/// An add-on's thread has a message waiting.
+pub const WM_ADDON: u32 = WM_APP + 21;
+/// Switch add-on `wParam` (its place in `addons::CATALOG`) off (`lParam` 0), on (1) or over (2);
+/// what the Add-ons page's switch does, also used by the live tests.
+pub const WM_ADDON_SWITCH: u32 = WM_APP + 22;
 
 // Lives in Win32_UI_Controls, which is otherwise unneeded.
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -226,6 +231,8 @@ pub enum Action {
     TaskLater(u32),
     TaskStart(u32),
     Dismiss,
+    /// A button an add-on put on its notice: (its slot, the button's id).
+    Addon(u8, &'static str),
 }
 
 pub struct Prompt {
@@ -235,6 +242,8 @@ pub struct Prompt {
     pub body: String,
     /// Up to two buttons; the last is drawn as the primary one.
     pub actions: Vec<(&'static str, Action)>,
+    /// A picture in place of the icon (an add-on's clip, say), `addons::THUMB_PX` square.
+    pub thumb: Option<ID2D1BitmapBrush1>,
 }
 
 pub struct App {
@@ -358,6 +367,7 @@ pub struct App {
     /// 1 while the pointer rests on the notch but clicks pass through it (see-through look).
     pub see_through: Spring,
     taskbar_created: u32,
+    pub addons: crate::addons::Addons,
 }
 
 thread_local! {
@@ -552,7 +562,13 @@ impl App {
                 round: Spring::new(1.0, preset::DEFAULT),
                 see_through: Spring::new(0.0, preset::FAST),
                 taskbar_created,
+                addons: crate::addons::Addons::new(),
             };
+            for id in app.settings.addons.clone() {
+                if let Some(i) = app.addons.find(&id) {
+                    app.addons.set_on(i, true);
+                }
+            }
             app.water.roll(day);
             app.todo.roll(day);
             app.mover.settle_at(app.settings.notch_edge);
@@ -1293,6 +1309,7 @@ impl App {
                 title: "Time for a sip".into(),
                 body: format!("About {} ml keeps you on track", self.water.sip()),
                 actions: vec![("Later", Action::Snooze), ("Drank", Action::Drank)],
+                thumb: None,
             });
         }
         while let Some((id, title)) = self.todo.due(minute) {
@@ -1303,6 +1320,7 @@ impl App {
                 title: "Task time".into(),
                 body: title,
                 actions: vec![("Later", Action::TaskLater(id)), ("Start", Action::TaskStart(id))],
+                thumb: None,
             });
         }
     }
@@ -1318,7 +1336,7 @@ impl App {
         };
         chime::play(chime);
         self.mascot.cheer();
-        self.show_prompt(Prompt { icon: Icon::Glyph(glyph), tint: next.color(), title, body, actions: Vec::new() });
+        self.show_prompt(Prompt { icon: Icon::Glyph(glyph), tint: next.color(), title, body, actions: Vec::new(), thumb: None });
         self.retarget();
     }
 
@@ -1827,6 +1845,7 @@ impl App {
                 title: "Goal reached".into(),
                 body: "That's your water for today. Nicely done.".into(),
                 actions: Vec::new(),
+                thumb: None,
             });
         }
         if empty {
@@ -1836,6 +1855,7 @@ impl App {
                 title: "Bottle's empty".into(),
                 body: format!("Fill it back up to {} ml", self.water.bottle),
                 actions: vec![("Not yet", Action::Dismiss), ("Refilled", Action::Refilled)],
+                thumb: None,
             });
         }
     }
@@ -1856,6 +1876,7 @@ impl App {
                 self.show_page(Page::Todo);
             }
             Action::Dismiss => {}
+            Action::Addon(slot, id) => self.addons.action(slot as usize, id),
         }
     }
 
@@ -1880,6 +1901,56 @@ impl App {
             }
         }
         self.dirty = true;
+    }
+
+    /// Messages from the add-ons' threads.
+    fn on_addons(&mut self) {
+        while let Some(r) = self.addons.next() {
+            match r {
+                crate::addons::Reaction::None => {}
+                crate::addons::Reaction::Redraw => self.dirty = true,
+                crate::addons::Reaction::Show(s) => {
+                    let thumb = s.thumb.and_then(|px| {
+                        let bmp = self.gfx.bitmap(&px, crate::addons::THUMB_PX, crate::addons::THUMB_PX).ok()?;
+                        let props = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                            extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                            extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                            interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR,
+                        };
+                        unsafe { self.gfx.dc.CreateBitmapBrush(&bmp, Some(&props), None).ok() }
+                    });
+                    let tint = s.color.map_or(GREEN, |[r, g, b]| rgba(r, g, b, 1.0));
+                    let actions = s.actions.into_iter().map(|(label, id)| (label, Action::Addon(s.slot as u8, id))).collect();
+                    self.show_prompt(Prompt { icon: Icon::Glyph(s.icon), tint, title: s.text, body: s.detail, actions, thumb });
+                }
+            }
+        }
+    }
+
+    /// Switches an add-on off (0), on (1) or over (2), and remembers it.
+    pub fn switch_addon(&mut self, slot: usize, how: isize) {
+        if slot >= self.addons.slots.len() {
+            return;
+        }
+        let on = match how {
+            0 => false,
+            1 => true,
+            _ => !self.addons.slots[slot].wanted,
+        };
+        self.addons.set_on(slot, on);
+        self.save_addons();
+    }
+
+    /// A row of the Add-ons page was used.
+    pub fn addon_page_command(&mut self, id: u32, value: i32) {
+        if self.addons.page_command(id, value) {
+            self.save_addons();
+        }
+    }
+
+    fn save_addons(&mut self) {
+        self.settings.addons = self.addons.wanted_ids();
+        self.settings.save();
     }
 
     fn command(&mut self, cmd: u32) {
@@ -2052,10 +2123,24 @@ fn lparam_point(lp: LPARAM, scale: f32) -> (f32, f32) {
     (x / scale, y / scale)
 }
 
+/// The Add-ons page, as a menu of its own. Like the tray menu, it runs a modal loop, so it's shown
+/// without holding the app borrow.
+fn show_addons_page(hwnd: HWND) {
+    let Some(items) = with_app(|a| a.addons.page()) else { return };
+    unsafe { SetTimer(Some(hwnd), T_MENU, 16, None) };
+    crate::menu::show(hwnd, items, |id, v| {
+        with_app(|a| a.addon_page_command(id, v));
+    });
+    unsafe {
+        let _ = KillTimer(Some(hwnd), T_MENU);
+    }
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let handled = match msg {
         WM_DESTROY => {
             tray::remove(hwnd);
+            with_app(|a| a.addons.stop_all());
             // Windows shows its banners again while Brim isn't running.
             banners::WANTED.store(false, std::sync::atomic::Ordering::Relaxed);
             banners::apply(false);
@@ -2093,6 +2178,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         let _ = KillTimer(Some(hwnd), T_MENU);
                     }
                     match cmd {
+                        tray::ID_ADDONS => show_addons_page(hwnd),
                         tray::ID_ABOUT => update::open(update::PAGE),
                         tray::ID_FEEDBACK => feedback::open(),
                         tray::ID_EXIT => unsafe {
@@ -2222,6 +2308,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_MEDIA => {
                 a.on_media();
+                true
+            }
+            WM_ADDON => {
+                a.on_addons();
+                true
+            }
+            WM_ADDON_SWITCH => {
+                a.switch_addon(wp.0, lp.0);
                 true
             }
             WM_ART => {
