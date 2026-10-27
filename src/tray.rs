@@ -51,6 +51,7 @@ pub const ID_PEEK: u32 = 26;
 pub const ID_MOVE: u32 = 27;
 pub const ID_CORNER_ISLAND: u32 = 28;
 pub const ID_STUDIO: u32 = 40;
+pub const ID_KEEP_HISTORY: u32 = 70;
 
 /// Sent as the tray callback's lParam when a balloon is clicked.
 pub const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
@@ -130,6 +131,7 @@ pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, autostart: bool, upda
         toggle(ID_CORNER_ISLAND, "\u{E737}", "Islands in corners", settings.corner_island),
         toggle(ID_BANNERS, "\u{EA8F}", "Hide Windows banners", settings.banners),
         Item::Choice { id: ID_TOAST_STYLE, icon: "\u{E8BD}", label: "New notifications".into(), options: ToastStyle::LABELS, index: settings.toast_style.index() },
+        toggle(ID_KEEP_HISTORY, "\u{E81C}", "Keep notification history", settings.keep_history),
         Item::Separator,
         Item::Label("Look"),
         action(ID_STUDIO, "\u{E771}", "Notch studio…"),

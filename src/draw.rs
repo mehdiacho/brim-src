@@ -226,6 +226,33 @@ impl App {
         }
     }
 
+    /// `text`, with emoji in their own colours: for what the user types.
+    pub fn typed_text(&self, s: &str, fmt: &IDWriteTextFormat, r: D2D_RECT_F, color: D2D1_COLOR_F) {
+        unsafe {
+            self.brush.SetColor(&self.a(color));
+            self.gfx.dc.DrawText(&utf16(s), fmt, &r, &self.brush, D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL);
+        }
+    }
+
+    /// Text whose emoji keep their own colours (plain `text` draws them in `color`).
+    pub fn color_text(&self, s: &str, fmt: &IDWriteTextFormat, r: D2D_RECT_F, color: D2D1_COLOR_F, align: Align) {
+        let a = match align {
+            Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+            Align::Centre => DWRITE_TEXT_ALIGNMENT_CENTER,
+            Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+        };
+        unsafe {
+            let before = fmt.GetTextAlignment();
+            let before_v = fmt.GetParagraphAlignment();
+            let _ = fmt.SetTextAlignment(a);
+            let _ = fmt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            self.brush.SetColor(&self.a(color));
+            self.gfx.dc.DrawText(&utf16(s), fmt, &r, &self.brush, D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL);
+            let _ = fmt.SetTextAlignment(before);
+            let _ = fmt.SetParagraphAlignment(before_v);
+        }
+    }
+
     pub fn text_at(&self, s: &str, fmt: &IDWriteTextFormat, r: D2D_RECT_F, color: D2D1_COLOR_F, align: Align) {
         let a = match align {
             Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
@@ -1068,9 +1095,33 @@ impl App {
             self.hit(Hit::ToastField, field);
             let inner = rect(reply_text_left(), field.top, field.right - reply_text_left() - 12.0, field.bottom - field.top);
             self.draw_text_line(line, inner, &fonts.body, &reply.placeholder, active);
+            // The emoji button, lit while its row is out.
+            let side = field.bottom - field.top;
+            let (ex, ey) = (field.right + 6.0 + side / 2.0, field.top + side / 2.0);
+            let lit = self.emoji_open || self.hot(Hit::ToastEmoji);
+            self.circle(ex, ey, side / 2.0, if lit { rgba(255, 255, 255, 0.16) } else { rgba(255, 255, 255, 0.07) });
+            self.icon(Icon::Glyph("\u{E76E}"), ex, ey, 7.0, if self.emoji_open { WHITE } else { rgba(255, 255, 255, 0.75) });
+            self.hit(Hit::ToastEmoji, rect(field.right + 6.0, field.top, side, side));
             let style = if line.text.trim().is_empty() { Style::Ghost } else { Style::Tint(GREEN) };
-            let send = rect(field.right + 6.0, field.top, left + w - 18.0 - field.right - 6.0, field.bottom - field.top);
+            let sx = field.right + 6.0 + side + 6.0;
+            let send = rect(sx, field.top, left + w - 18.0 - sx, side);
             self.pill_button(Hit::ToastSend, send, Some(Icon::Glyph("\u{E724}")), &reply.label, style);
+            if self.emoji_open {
+                // Most-used first, evenly across under the box and its buttons.
+                let row = self.emoji.row();
+                let (rx, rw) = (field.left, left + w - 18.0 - field.left);
+                let each = rw / crate::emoji::SHOWN as f32;
+                let top = field.bottom + 4.0;
+                for (i, e) in row.iter().enumerate() {
+                    let hit = Hit::ToastEmojiPick(i as u8);
+                    let cell = rect(rx + i as f32 * each, top, each, 28.0);
+                    if self.hot(hit) {
+                        self.circle(cell.left + each / 2.0, top + 14.0, 14.0, rgba(255, 255, 255, 0.14));
+                    }
+                    self.color_text(e, &fonts.osd, cell, WHITE, Align::Centre);
+                    self.hit(hit, cell);
+                }
+            }
             return;
         }
         // The reply opener comes first, then the toast's own buttons.
@@ -1130,7 +1181,8 @@ fn reply_field() -> D2D_RECT_F {
     let (w, h) = SIZE_TOAST;
     let left = CX - w / 2.0;
     let tx = left + 58.0;
-    rect(tx, h + 2.0, left + w - 18.0 - 84.0 - tx, 26.0)
+    // Room on the right for the emoji button and Send.
+    rect(tx, h + 2.0, left + w - 18.0 - 84.0 - 32.0 - tx, 26.0)
 }
 
 /// Where the reply's text starts.

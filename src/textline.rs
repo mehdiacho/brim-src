@@ -211,14 +211,14 @@ impl App {
             let shift = keep_in_view(t.shift.get(), at, full, w - 2.0);
             t.shift.set(shift);
             unsafe { self.gfx.dc.PushAxisAlignedClip(&rect(r.left - 1.0, r.top, w + 2.0, h), D2D1_ANTIALIAS_MODE_ALIASED) };
-            self.text(&t.text, font, rect(r.left - shift, r.top, full + 8.0, h), WHITE);
+            self.typed_text(&t.text, font, rect(r.left - shift, r.top, full + 8.0, h), WHITE);
             if blink {
                 self.text_caret(r.left + at - shift, r);
             }
             unsafe { self.gfx.dc.PopAxisAlignedClip() };
         } else {
             t.shift.set(0.0);
-            self.text(&t.text, font, r, WHITE);
+            self.typed_text(&t.text, font, r, WHITE);
         }
     }
 

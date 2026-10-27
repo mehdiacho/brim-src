@@ -1,12 +1,14 @@
 #![windows_subsystem = "windows"]
 
 mod app;
+mod apps;
 mod audio;
 mod banners;
 mod bluetooth;
 mod bubble;
 mod chime;
 mod draw;
+mod emoji;
 mod edge;
 mod feedback;
 mod feeds;

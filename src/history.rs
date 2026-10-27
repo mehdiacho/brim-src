@@ -5,16 +5,23 @@
 //! notification centre when Brim started, and ones held back during Do Not Disturb. Ones that
 //! leave the notification centre (opened or cleared elsewhere) leave the list too. Clearing the
 //! list leaves Windows' notification centre alone.
+//!
+//! Unless "Keep notification history" is off, the list is kept across restarts in
+//! `history.bin`, encrypted with DPAPI so only this Windows account can read it. Clearing the list
+//! empties the file; turning the setting off deletes it.
 
 use std::collections::VecDeque;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use windows::Win32::Foundation::{HLOCAL, LocalFree};
 use windows::Win32::Graphics::Direct2D::{D2D1_ANTIALIAS_MODE_ALIASED, ID2D1BitmapBrush1};
+use windows::Win32::Security::Cryptography::{CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData};
+use windows::core::GUID;
 
 use crate::app::{App, Hit, PAGES, Page};
 use crate::draw::{Align, cl, cr, DIM, FAINT, GREY, Icon, Style, WHITE};
-use crate::notifications::{self, Toast};
-use crate::util::{rect, rgba, with_alpha};
+use crate::notifications::{self, Activation, Reply, Toast};
+use crate::util::{data_dir, log, rect, rgba, with_alpha};
 
 /// Notifications kept; older ones drop off the end.
 const KEEP: usize = 40;
@@ -30,6 +37,9 @@ const WHEEL_NOTCH: i32 = 120;
 /// The oldest row on screen fades to this.
 const OLDEST_ALPHA: f32 = 0.5;
 pub const TITLE: &str = "Notifications";
+/// The kept list, and the first bytes of its plain form (bump the digit when the layout changes).
+const FILE: &str = "history.bin";
+const MAGIC: &[u8; 4] = b"BRH1";
 
 /// Clickable parts of the notifications page; wrapped in `Hit::History`.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -38,6 +48,8 @@ pub enum HistoryHit {
     Row(u32),
     /// Take it off the list without opening it.
     Remove(u32),
+    /// Bring it back up with its reply box open.
+    Reply(u32),
     Clear,
 }
 
@@ -54,6 +66,8 @@ pub struct History {
     /// Where the list was when the last scroll began, and when, for the glide.
     glide: Option<(f32, Instant)>,
     wheel: i32,
+    /// Changed since it was last kept.
+    pub unsaved: bool,
 }
 
 impl History {
@@ -73,18 +87,21 @@ impl History {
         self.entries.insert(at, Entry { toast, icon });
         self.entries.truncate(KEEP);
         self.scroll_to(self.scroll);
+        self.unsaved = true;
     }
 
     pub fn remove(&mut self, id: u32) -> Option<Entry> {
         let i = self.entries.iter().position(|e| e.toast.id == id)?;
         let e = self.entries.remove(i);
         self.scroll_to(self.scroll);
+        self.unsaved = true;
         e
     }
 
     pub fn clear(&mut self) {
         self.entries.clear();
         self.scroll_to(0);
+        self.unsaved = true;
     }
 
     fn overflows(&self) -> bool {
@@ -146,7 +163,211 @@ pub fn ago(when: i64, now: i64) -> String {
     }
 }
 
+/// The list in its plain (unencrypted) form, newest first. Each app's icon is written once.
+fn encode(toasts: &[&Toast]) -> Vec<u8> {
+    let mut w = Writer(MAGIC.to_vec());
+    let mut icons: Vec<(&str, &[u8])> = Vec::new();
+    for t in toasts {
+        if let Some(i) = &t.icon
+            && !icons.iter().any(|(a, _)| *a == t.aumid)
+        {
+            icons.push((&t.aumid, i));
+        }
+    }
+    w.u32(icons.len() as u32);
+    for (aumid, icon) in &icons {
+        w.str(aumid);
+        w.bytes(icon);
+    }
+    w.u32(toasts.len() as u32);
+    for t in toasts {
+        w.u32(t.id);
+        w.i64(t.when);
+        for s in [&t.app, &t.aumid, &t.title, &t.body] {
+            w.str(s);
+        }
+        w.act(&t.launch);
+        w.u32(t.buttons.len() as u32);
+        for (label, act) in &t.buttons {
+            w.str(label);
+            w.act(act);
+        }
+        w.bytes(&t.activator.map(|g| g.to_u128().to_le_bytes().to_vec()).unwrap_or_default());
+        w.u32(t.inputs.len() as u32);
+        for (id, v) in &t.inputs {
+            w.str(id);
+            w.str(v);
+        }
+        match &t.reply {
+            Some(r) => {
+                w.u32(1);
+                for s in [&r.input, &r.placeholder, &r.label] {
+                    w.str(s);
+                }
+                w.act(&r.send);
+            }
+            None => w.u32(0),
+        }
+        w.u32(t.sticky as u32);
+    }
+    w.0
+}
+
+/// The list back from `encode`; nothing if it's damaged or from another layout.
+fn decode(b: &[u8]) -> Option<Vec<Toast>> {
+    let mut r = Reader(b.strip_prefix(MAGIC.as_slice())?);
+    let mut icons = Vec::new();
+    for _ in 0..r.count()? {
+        icons.push((r.str()?, r.bytes()?));
+    }
+    let mut out = Vec::new();
+    for _ in 0..r.count()? {
+        let (id, when) = (r.u32()?, r.i64()?);
+        let (app, aumid, title, body) = (r.str()?, r.str()?, r.str()?, r.str()?);
+        let launch = r.act()?;
+        let mut buttons = Vec::new();
+        for _ in 0..r.count()? {
+            buttons.push((r.str()?, r.act()?));
+        }
+        let activator = r.bytes()?.try_into().ok().map(|b: [u8; 16]| GUID::from_u128(u128::from_le_bytes(b)));
+        let mut inputs = Vec::new();
+        for _ in 0..r.count()? {
+            inputs.push((r.str()?, r.str()?));
+        }
+        let reply = match r.u32()? {
+            0 => None,
+            _ => Some(Reply { input: r.str()?, placeholder: r.str()?, label: r.str()?, send: r.act()? }),
+        };
+        let sticky = r.u32()? != 0;
+        let icon = icons.iter().find(|(a, _)| *a == aumid).map(|(_, i)| i.clone()).filter(|i| i.len() == (notifications::ICON_PX * notifications::ICON_PX * 4) as usize);
+        out.push(Toast { id, when, app, aumid, title, body, launch, buttons, activator, icon, inputs, reply, sticky });
+    }
+    Some(out)
+}
+
+struct Writer(Vec<u8>);
+
+impl Writer {
+    fn u32(&mut self, v: u32) {
+        self.0.extend(v.to_le_bytes());
+    }
+    fn i64(&mut self, v: i64) {
+        self.0.extend(v.to_le_bytes());
+    }
+    fn bytes(&mut self, b: &[u8]) {
+        self.u32(b.len() as u32);
+        self.0.extend(b);
+    }
+    fn str(&mut self, s: &str) {
+        self.bytes(s.as_bytes());
+    }
+    fn act(&mut self, a: &Activation) {
+        match a {
+            Activation::Protocol(s) => {
+                self.u32(0);
+                self.str(s);
+            }
+            Activation::App(s) => {
+                self.u32(1);
+                self.str(s);
+            }
+            Activation::Dismiss => self.u32(2),
+        }
+    }
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    fn take(&mut self, n: usize) -> Option<&[u8]> {
+        if n > self.0.len() {
+            return None;
+        }
+        let (a, b) = self.0.split_at(n);
+        self.0 = b;
+        Some(a)
+    }
+    fn u32(&mut self) -> Option<u32> {
+        Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+    fn i64(&mut self) -> Option<i64> {
+        Some(i64::from_le_bytes(self.take(8)?.try_into().ok()?))
+    }
+    /// A list's length, no longer than the list could be.
+    fn count(&mut self) -> Option<usize> {
+        self.u32().map(|n| n as usize).filter(|&n| n <= KEEP * 4)
+    }
+    fn bytes(&mut self) -> Option<Vec<u8>> {
+        let n = self.u32()? as usize;
+        self.take(n).map(<[u8]>::to_vec)
+    }
+    fn str(&mut self) -> Option<String> {
+        String::from_utf8(self.bytes()?).ok()
+    }
+    fn act(&mut self) -> Option<Activation> {
+        match self.u32()? {
+            0 => Some(Activation::Protocol(self.str()?)),
+            1 => Some(Activation::App(self.str()?)),
+            2 => Some(Activation::Dismiss),
+            _ => None,
+        }
+    }
+}
+
+/// DPAPI for the signed-in Windows account: `protect` encrypts, otherwise it decrypts.
+fn dpapi(data: &[u8], protect: bool) -> Option<Vec<u8>> {
+    let input = CRYPT_INTEGER_BLOB { cbData: data.len() as u32, pbData: data.as_ptr() as *mut u8 };
+    let mut out = CRYPT_INTEGER_BLOB::default();
+    unsafe {
+        let done = if protect {
+            CryptProtectData(&input, windows::core::w!("Brim notifications"), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+        } else {
+            CryptUnprotectData(&input, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out)
+        };
+        done.ok()?;
+        let bytes = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        let _ = LocalFree(Some(HLOCAL(out.pbData as _)));
+        Some(bytes)
+    }
+}
+
 impl App {
+    /// Keep the list if it changed (or forget it, with the setting off). Called every second and
+    /// on the way out.
+    pub fn save_history(&mut self) {
+        if !std::mem::take(&mut self.history.unsaved) {
+            return;
+        }
+        let path = data_dir().join(FILE);
+        if !self.settings.keep_history || self.history.entries.is_empty() {
+            let _ = std::fs::remove_file(path);
+            return;
+        }
+        let toasts: Vec<&Toast> = self.history.entries.iter().map(|e| &e.toast).collect();
+        let Some(sealed) = dpapi(&encode(&toasts), true) else { return log("history: couldn't encrypt") };
+        let tmp = path.with_extension("tmp");
+        if std::fs::write(&tmp, sealed).and_then(|_| std::fs::rename(&tmp, &path)).is_err() {
+            log("history: couldn't save");
+        }
+    }
+
+    /// The list kept from last time, if there is one.
+    pub fn load_history(&mut self) {
+        if !self.settings.keep_history {
+            return;
+        }
+        let Ok(sealed) = std::fs::read(data_dir().join(FILE)) else { return };
+        match dpapi(&sealed, false).as_deref().and_then(decode) {
+            Some(toasts) => {
+                for t in toasts {
+                    self.remember(t, None);
+                }
+            }
+            None => log("history: kept list unreadable, starting afresh"),
+        }
+        self.history.unsaved = false;
+    }
+
     /// Remember a notification for the list, with the icon brush when there is one.
     pub fn remember(&mut self, toast: Toast, icon: Option<ID2D1BitmapBrush1>) {
         let icon = icon.or_else(|| self.toast_brush(&toast));
@@ -209,7 +430,9 @@ impl App {
         let t = &e.toast;
         let row = Hit::History(HistoryHit::Row(t.id));
         let remove = Hit::History(HistoryHit::Remove(t.id));
-        let hot = self.hot(row) || self.hot(remove);
+        let reply = Hit::History(HistoryHit::Reply(t.id));
+        let can_reply = t.reply.is_some();
+        let hot = self.hot(row) || self.hot(remove) || self.hot(reply);
         let a = if hot { 1.0 } else { fade };
         let cy = y + ROW_H / 2.0;
         if hot {
@@ -238,6 +461,13 @@ impl App {
             self.circle(dx, cy, 9.0, bg);
             self.icon(Icon::Glyph("\u{E711}"), dx, cy, 4.5, WHITE);
             tr = dx - 14.0;
+            if can_reply {
+                let rx = dx - 24.0;
+                let bg = if self.hot(reply) { rgba(255, 255, 255, 0.16) } else { rgba(255, 255, 255, 0.08) };
+                self.circle(rx, cy, 9.0, bg);
+                self.icon(Icon::Glyph("\u{E97A}"), rx, cy, 4.5, WHITE);
+                tr = rx - 14.0;
+            }
         } else {
             let when = ago(t.when, now);
             let w = self.width(&when, &fonts.small);
@@ -261,7 +491,12 @@ impl App {
         if live {
             if hot {
                 self.hit(remove, rect(right - 20.0, y, 20.0, ROW_H));
-                self.hit(row, rect(cl() - 4.0, y, right - 20.0 - cl() + 4.0, ROW_H));
+                let mut end = right - 20.0;
+                if can_reply {
+                    self.hit(reply, rect(right - 44.0, y, 24.0, ROW_H));
+                    end -= 24.0;
+                }
+                self.hit(row, rect(cl() - 4.0, y, end - cl() + 4.0, ROW_H));
             } else {
                 self.hit(row, rect(cl() - 4.0, y, right - cl() + 4.0, ROW_H));
             }
@@ -279,6 +514,7 @@ impl App {
             HistoryHit::Remove(id) => {
                 self.history.remove(id);
             }
+            HistoryHit::Reply(id) => self.reply_from_history(id),
             HistoryHit::Clear => self.history.clear(),
         }
         self.hot = None;
@@ -351,6 +587,37 @@ mod tests {
             h.remove(i);
         }
         assert_eq!(h.scroll, 0);
+    }
+
+    #[test]
+    fn kept_list_reads_back_as_written() {
+        let mut a = toast(7, 70);
+        a.icon = Some(vec![9; (notifications::ICON_PX * notifications::ICON_PX * 4) as usize]);
+        a.buttons = vec![("Like".into(), Activation::App("like".into())), ("Web".into(), Activation::Protocol("https://x".into())), ("No".into(), Activation::Dismiss)];
+        a.activator = Some(GUID::from_u128(0x6d1f3c2a_8b4e_4f7a_9c3d_2e5b7a9f1c40));
+        a.inputs = vec![("tb".into(), String::new())];
+        a.reply = Some(Reply { input: "tb".into(), placeholder: "Message Ann \u{1F642}".into(), label: "Send".into(), send: Activation::App("send".into()) });
+        a.sticky = true;
+        let mut b = toast(8, 80);
+        // Same app: shares the icon that's written once.
+        b.icon = a.icon.clone();
+        let mut c = toast(9, 90);
+        c.aumid = "Other".into();
+        let back = decode(&encode(&[&a, &b, &c])).unwrap();
+        assert_eq!(back.len(), 3);
+        let x = &back[0];
+        assert_eq!((x.id, x.when, x.title.as_str(), x.sticky), (7, 70, "t7", true));
+        assert_eq!(x.buttons, a.buttons);
+        assert_eq!(x.activator, a.activator);
+        assert_eq!(x.reply, a.reply);
+        assert_eq!(x.inputs, a.inputs);
+        assert_eq!(back[1].icon, a.icon);
+        assert_eq!(back[2].icon, None);
+        // Damaged or foreign files are ignored, not half-read.
+        let mut bad = encode(&[&a]);
+        bad.truncate(bad.len() - 3);
+        assert!(decode(&bad).is_none());
+        assert!(decode(b"nope").is_none());
     }
 
     #[test]

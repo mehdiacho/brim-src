@@ -68,11 +68,13 @@ pub struct Settings {
     /// The modules that are on and their slots in the bar, and each module's own settings.
     pub modules: Vec<(Kind, Slot)>,
     pub prefs: Prefs,
+    /// The notifications page is kept across restarts (encrypted for this Windows account).
+    pub keep_history: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round, banners: false, toast_style: ToastStyle::Notch, lyrics_view: false, bar_battery: true, bar_percent: false, bar_time: true, bar_date: false, bar_record: true, bar_rim: false, bar_width: 0, together: Together::Stacked, font: Font::SegoeVariable, open_on: OpenOn::Hover, peek: true, notch_edge: crate::edge::Edge::Top, notch_x: 0.0, corner_island: false, bar_height: 0, corner: -1, modules: Vec::new(), prefs: Prefs::new() }
+        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round, banners: false, toast_style: ToastStyle::Notch, lyrics_view: false, bar_battery: true, bar_percent: false, bar_time: true, bar_date: false, bar_record: true, bar_rim: false, bar_width: 0, together: Together::Stacked, font: Font::SegoeVariable, open_on: OpenOn::Hover, peek: true, notch_edge: crate::edge::Edge::Top, notch_x: 0.0, corner_island: false, bar_height: 0, corner: -1, modules: Vec::new(), prefs: Prefs::new(), keep_history: true }
     }
 }
 
@@ -119,6 +121,7 @@ impl Settings {
                 "notch_x" => s.notch_x = v.parse::<f32>().ok().filter(|x| x.is_finite()).unwrap_or(0.0).clamp(-0.5, 0.5),
                 "peek" => s.peek = on,
                 "corner_island" => s.corner_island = on,
+                "keep_history" => s.keep_history = on,
                 "bar_height" => s.bar_height = tidy_height(v.parse().unwrap_or(0)),
                 "corner" => s.corner = v.parse::<i32>().unwrap_or(-1).clamp(-1, CORNER_MAX),
                 "modules" => s.modules = crate::modules::parse_list(v),
@@ -139,7 +142,7 @@ impl Settings {
     /// The lines of settings.txt.
     fn text(&self) -> String {
         let text = format!(
-            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\ntoast_style={}\nlyrics_view={}\nbar_battery={}\nbar_percent={}\nbar_time={}\nbar_date={}\nbar_record={}\nbar_rim={}\nbar_width={}\ntogether={}\nfont={}\nopen_on={}\npeek={}\nnotch_edge={}\nnotch_x={}\ncorner_island={}\nbar_height={}\ncorner={}\nmodules={}\n",
+            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\ntoast_style={}\nlyrics_view={}\nbar_battery={}\nbar_percent={}\nbar_time={}\nbar_date={}\nbar_record={}\nbar_rim={}\nbar_width={}\ntogether={}\nfont={}\nopen_on={}\npeek={}\nnotch_edge={}\nnotch_x={}\ncorner_island={}\nbar_height={}\ncorner={}\nmodules={}\nkeep_history={}\n",
             self.minimal as u8,
             self.mascot as u8,
             self.auto_download as u8,
@@ -169,7 +172,8 @@ impl Settings {
             self.corner_island as u8,
             self.bar_height,
             self.corner,
-            crate::modules::list_key(&self.modules)
+            crate::modules::list_key(&self.modules),
+            self.keep_history as u8
         );
         let mut text = text;
         for (k, v) in &self.prefs {

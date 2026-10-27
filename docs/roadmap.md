@@ -125,7 +125,12 @@ dropped later.
   alarms still come through. Windows 11 doesn't report Do Not Disturb the old way, so Brim reads
   the shell's quiet-hours state instead. Mehdi turned DND on and off to check it (2026-10-24): a
   notification sent while it was on stayed out of the notch; the one after it showed.
-  - Not yet: the apps you set as priority in Windows still get held.
+  - Partly done (2026-10-27): with Do Not Disturb on "priority only", the apps you set as
+    priority in Windows come through. Brim reads the list, read-only, from the
+    `quiethoursprofile` blob in CloudStore (`priority_apps` in `notifications.rs`). The blob's
+    format isn't documented, so Brim pulls the app IDs out as UTF-16 strings and matches the app ID
+    or its package family. It's unit-tested on a made-up blob only: this PC has no priority apps
+    set, and changing Mehdi's DND settings to test it is off limits.
 - Alarms, reminders and calls stay up until you act on them. With banners off, Windows doesn't
   show them either, so this matters.
 - A notification opened or cleared elsewhere (or a call that ended) leaves the notch too.
@@ -161,10 +166,33 @@ dropped later.
 - Replies were tested with a stand-in activator that records what it receives. The text
   arrived exactly as typed, emoji included. Mehdi then replied to a real WhatsApp message
   from the notch, and it was sent (2026-10-24).
-- Still to do:
+- **Done (2026-10-27):**
   - Win32 apps that keep their activator on a Start menu shortcut
-    (`System.AppUserModel.ToastActivatorCLSID`) rather than in the registry are only started.
-  - Icons for unpackaged apps that registered no `IconUri` (from the shortcut or exe).
+    (`System.AppUserModel.ToastActivatorCLSID`) rather than in the registry are activated
+    through it (`apps.rs`: the Start menu shortcuts are scanned once and cached by app ID).
+  - Unpackaged apps with no `IconUri` get the icon the shell shows for them
+    (`shell:AppsFolder\<app id>`, which covers the shortcut and the exe).
+  - Acting on a notification from Brim (click, button, reply, Dismiss) takes it out of Windows'
+    notification centre too, as Windows does with a clicked banner.
+  - Tested live (`gaps-test.ps1`) with a test shortcut that carries a test app ID and the probe
+    activator, with no registry entry: the click reached the activator, the row showed the
+    shortcut's icon, and the notification left the centre.
+
+**WhatsApp** (checked 2026-10-27, WhatsApp Desktop 2.2640.100, a WinUI app):
+- Its message notifications carry a text box and a Send action (`quickReply`, with the chat's
+  id), and right-click entries to turn notifications off. Nothing else: no reactions, no
+  mark-as-read, no stickers, no "open this chat" other than a click on the notification.
+- So the reply is plain text. **Done (2026-10-27):** an emoji button beside the reply box opens a
+  row of ten under it: the ones you pick most first (`emoji.txt`, just emoji and counts), then an
+  everyday set. A tap puts it in the box at the caret. Emoji draw in colour in the row and the box.
+- A notification on the Notifications page that takes a reply shows a reply button on hover. It
+  brings the notification back up with its box open.
+- Not possible through notifications: stickers (they aren't text) and showing the chat (only the
+  newest message is in the notification).
+- What else could: the Android companion could read the chat's recent messages from the phone's
+  notification (Android's MessagingStyle keeps a few) and reply through it, but that reply is
+  text-only too. Driving WhatsApp Web from an add-on could do stickers, but automating WhatsApp
+  breaks its terms, so no.
 
 **History:** a slim, faded list on hover, scrollable; click one to act on it.
 - **Done (2026-10-24):** a Notifications page in the open panel. It's the last page, so it's one
@@ -186,8 +214,10 @@ dropped later.
   - Tested with a test app ID (2026-10-24): seven sent before Brim started were listed, and one
     that arrived while DND happened to be on was held and listed. Scrolling, hover, ×, Clear,
     a click (logged as an app start) and a removal from the notification centre all behaved.
-  - Not yet: the list isn't kept across restarts (it refills from the notification centre), and
-    acting on one from Brim doesn't remove it from Windows' notification centre.
+  - **Done (2026-10-27):** the list is kept across restarts in `history.bin`, encrypted for this
+    Windows account (DPAPI), so it's unreadable as a file. "Keep notification history" in the tray
+    menu (on by default); turning it off deletes the file, and Clear empties it. Acting on one
+    from Brim also takes it out of Windows' notification centre.
 
 **How a new one appears** (a setting, so we can see what people pick):
 - **Bell:** a small bubble splits off the notch showing just a bell (and a count); click it to read.
@@ -212,7 +242,8 @@ uses (section 4).
   - Tested with a test app ID (2026-10-24), with burst screenshots of each split and return.
     Split and Below: the close button in the bubble highlights and works. Bell: two waited
     under a bell showing 2; a click showed both in turn.
-  - Not yet: the multi-activity split (section 4) still needs to reuse the bridge.
+  - The multi-activity split (section 4) reuses the bridge: `together.rs` sends the timer into a
+    `bubble.rs` bubble through the same `bridge()` (checked 2026-10-27).
 
 **Speed:** the packaged build can use the listener's change event instead of the 3 s poll.
 - **Done (2026-10-24):** the notifications thread subscribes to `NotificationChanged` once it has
