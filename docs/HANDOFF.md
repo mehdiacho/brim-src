@@ -92,6 +92,13 @@ fighting it. While it waits it prints who holds the lock, and
 without the lock. A test that crashes lets go of it by itself. New live scripts start with the same
 `BRIM_LIVE_HELD` check.
 
+The lock covers anything that kills or starts Brim or touches `settings.txt`, not only the scripts
+here: benchmarks (`bench\compare.ps1`), one-off screenshot scripts in a session's scratchpad
+(`run.ps1` takes any path), and restarting Mehdi's normal Brim at the end of a session. A session
+never kills or starts Brim outside a script run through `run.ps1`. Builds in a worktree don't
+need it (they use their own `target`), but a release build in `X:\Projectsrim` kills Brim, so
+that one waits for the lock too.
+
 | Script | What it checks |
 |---|---|
 | `toast-test.ps1`, `toastclick.ps1`, `toast-click-test.ps1`, `toast-icon-test.ps1` | mirroring, clicking, buttons, icons |
