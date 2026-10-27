@@ -35,9 +35,11 @@ Written 2026-10-27 (session `f8f9f3cf`). Stage 1 is being built on branch
    - `k`: Brim's static P-256 public key (X‖Y, 64 bytes, base64url).
    - `s`: a 16-byte random secret, base64url. It is good for one pairing and dies when the window
      closes, or after 10 minutes.
-3. The phone scans the code with the Google code scanner, which needs no CAMERA permission, the
-   same way Tether does it. It connects and runs the handshake in pairing mode with `s` as the
-   pre-shared key. A phone without the secret can't pair. A Brim without the private key for `k`
+3. The phone's own camera reads the code and offers to open the `brim://pair` link, which the
+   companion registers for. The app needs no CAMERA permission and no scanner library. Pasting the
+   link into the app works too. (The Google code scanner would be nicer, but it is a Play services
+   download, so it waits for Mehdi's OK.) The app connects and runs the handshake in pairing mode
+   with `s` as the pre-shared key. A phone without the secret can't pair. A Brim without the private key for `k`
    can't finish the handshake, so the phone knows it reached the right PC.
 4. Both sides keep what they learnt:
    - Brim keeps the phone's public key, its name and a 32-byte pair key.
@@ -108,8 +110,9 @@ noise-java on Android) would cost little later, because the framing stays the sa
   so WebSocket would only add framing.
 - **Keep-alive.** The phone sends `ping` every 30 s. Brim drops a connection after 75 s of
   silence, and the phone reconnects with backoff (1, 2, 5, 10, 30 s).
-  - The phone's foreground service holds the socket, and the NotificationListenerService
-    keeps the process alive.
+  - The connection lives in the NotificationListenerService's process, which Android keeps
+    running while notification access is granted. So there's no foreground service and no
+    persistent notification. A foreground service can come back if some phone kills it anyway.
   - Doze can delay the socket. That's acceptable for stage 1, because Wi-Fi stays up with the
     screen off on most phones.
 - **Windows Firewall.** The first time Brim listens on all interfaces, Windows asks whether to allow
@@ -147,15 +150,16 @@ Brim → phone:
 | `action` | `key`, `i`, `text` (for a reply) | 2 |
 | `clip` | `text` | 2 |
 
-## Stage 1: notifications, battery, status, now playing (being built)
+## Stage 1: notifications, battery, status, now playing (built; not yet tried on a phone)
 
 **Phone.**
 - A `NotificationListenerService` sends `notif` for posted notifications and `removed` when they
   go. It skips:
   - ongoing and group-summary notifications;
-  - the companion's own notification;
-  - anything the user turned off per app (the companion's settings list apps with a switch each,
-    all on at first).
+  - the companion's own notifications;
+  - silent ("ambient") ones and ones with neither title nor text;
+  - later: anything the user turned off per app (a switch per app, all on at first). That isn't
+    built yet.
 - When Brim says `dismiss`, it calls `cancelNotification(key)`. When Brim says `open`, it sends
   the content intent. On Android 14+, starting an activity from the background needs the BAL
   opt-in, so stage 1 only promises the dismiss.
@@ -252,14 +256,16 @@ on by the user.
 ## Repository layout
 
 ```
-companion/android/        Kotlin + Jetpack Compose app (Gradle, AGP 9, Kotlin 2.2, compileSdk 37)
-  app/src/main/java/tech/mehdiacho/brim/companion/
-    MainActivity.kt         pairing (scan or type), status, per-app switches
-    BrimLink.kt             connection: handshake, sealed frames, reconnect
+companion/android/        Kotlin + Jetpack Compose app (Gradle 9.6, AGP 9.2, Kotlin 2.4,
+                          compileSdk 37, minSdk 29), package app.brim.companion
+  app/src/main/java/app/brim/companion/
+    MainActivity.kt         pairing (camera link or paste), status, notification access
+    Link.kt                 connection: handshake, sealed frames, reconnect, mDNS fallback
     Crypto.kt               P-256, HKDF, AES-GCM (javax.crypto only)
-    Pairing.kt              QR URI parsing, the stored pairing, mDNS fallback
-    NotifyService.kt        NotificationListenerService: notif / removed / dismiss / media
-    LinkService.kt          foreground service holding the connection
+    Pairing.kt              the brim://pair link, the stored pairing (sealed by the Keystore)
+    NotifyService.kt        NotificationListenerService: notif / removed / battery / media,
+                            and Brim's dismiss / open / action / media_cmd
+  app/src/test/.../CryptoTest.kt
 src/companion/            Brim side, off unless paired
   mod.rs                    state, settings, the server thread, messages to and from the UI
   crypto.rs                 CNG: P-256, SHA-256, HKDF, AES-GCM, DPAPI, random
@@ -276,9 +282,30 @@ Split it into its own repo (`mehdiacho/brim-companion`) when the app gets its ow
 cadence, with CI signing and Play or F-Droid. At that point the protocol should be frozen as v1
 and versioned in this doc.
 
+## Building and testing (stage 1)
+
+- **Brim side.**
+  - `cargo test --release` covers the crypto, the QR encoder and the message handling.
+  - `& .\bench\live\run.ps1 .\bench\live\fake-phone.ps1` (pwsh 7) runs the live test, 21 checks.
+    It starts a test Brim on loopback with `BRIM_COMPANION_BIND=127.0.0.1` and
+    `BRIM_COMPANION_TEST=<file>`, which opens the pairing window at start-up and writes the link
+    to that file. It reads the on-screen QR back with zxing (`bench/live/qr-decode.js`), then pairs
+    as a phone and checks the toast, the dismiss, `removed`, media, a refused second pairing, a
+    refused wrong key, and resume (including after a restart).
+- **App.** `gradlew assembleDebug testDebugUnitTest` with JDK 21 and the Android SDK.
+  - On 2026-10-27 it was built offline from the Gradle cache. The versions are pinned to what was
+    cached: Compose BOM 2025.09.00, core-ktx 1.17.0, activity-compose 1.10.1, lifecycle 2.9.4.
+    They can move up once downloads are fine.
+  - AGP 9.2.1's aapt2 jar wasn't cached, so that build passed
+    `-Pandroid.aapt2FromMavenOverride=<sdk>/build-tools/36.0.0/aapt2.exe` on the command line.
+  - junit wasn't cached, so `CryptoTest` didn't run under Gradle. The same checks ran on the plain
+    JVM against the compiled classes, and all of them passed. They include a handshake run from
+    both ends.
+  - Not yet run on a phone.
+
 ## Open questions
 
-- The minimum Android version. The plan is API 26 (Android 8), for adaptive icons, notification
-  channels and `continueStroke`.
+- The minimum Android version. The app targets API 29 (Android 10) for now. API 26 would be
+  enough for adaptive icons, notification channels and `continueStroke`.
 - Whether a Play listing is wanted at all, given the accessibility policy for stage 3.
 - Several paired phones. The store already keeps a list, but stage 1's UI handles one.

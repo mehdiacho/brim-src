@@ -98,6 +98,7 @@ without the lock. A test that crashes lets go of it by itself. New live scripts 
 | `reply-test.ps1`, `reply-read-test.ps1`, `activate.ps1`, `activator-probe\` | replies through a toast activator; `activator-probe` is a tiny COM server that logs what it receives (`cargo build --release` in it) |
 | `banner-test.ps1`, `banners-brim-test.ps1` | "Hide Windows banners" |
 | `history-test.ps1` | the Notifications page |
+| `fake-phone.ps1 [-Exe path]` (pwsh 7; `qr-decode.js` reads the QR back) | the Android companion's Brim side on loopback: pairing window and QR, a pwsh "phone" that pairs, sends a notification, battery and media, the close button dismissing on the phone, refused pairings, and resume after a restart; shots in `bench\live\fake-phone\` |
 | `bubble-test.ps1 -Style split\|below\|bell [-Hover x,y] [-Click x,y]` | how a new notification appears; burst contact sheets |
 | `latency-test.ps1` | ms from toast sent to Brim seeing it (Brim must already run with `BRIM_LOG`) |
 | `dnd-watch.ps1`, `dnd_dump.ps1`, `quiet-check.ps1` | Do Not Disturb state (read-only) |
