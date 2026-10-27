@@ -111,7 +111,11 @@ fn run(rx: mpsc::Receiver<Cmd>) -> Result<()> {
     loop {
         match rx.recv_timeout(POLL) {
             Ok(cmd) => {
-                if let Ok(s) = mgr.GetCurrentSession() {
+                // When the paired phone's track is the one showing, the buttons drive the phone.
+                let phone = last.as_ref().is_some_and(|l| crate::companion::media().is_some_and(|m| m.key == l.key));
+                if phone {
+                    crate::companion::media_command(cmd);
+                } else if let Ok(s) = mgr.GetCurrentSession() {
                     let op = match cmd {
                         Cmd::PlayPause => s.TryTogglePlayPauseAsync(),
                         Cmd::Next => s.TrySkipNextAsync(),
@@ -139,6 +143,8 @@ fn run(rx: mpsc::Receiver<Cmd>) -> Result<()> {
                 (None, None)
             }
         };
+        // The paired phone's now playing stands in when the PC has none.
+        let info = info.or_else(crate::companion::media);
 
         if changed(last.as_ref(), info.as_ref()) {
             let new_track = info.as_ref().map(|i| i.key) != last.as_ref().map(|i| i.key);

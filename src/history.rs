@@ -272,6 +272,10 @@ impl Writer {
                 self.str(s);
             }
             Activation::Dismiss => self.u32(2),
+            Activation::Phone(s) => {
+                self.u32(3);
+                self.str(s);
+            }
         }
     }
 }
@@ -309,6 +313,7 @@ impl Reader<'_> {
             0 => Some(Activation::Protocol(self.str()?)),
             1 => Some(Activation::App(self.str()?)),
             2 => Some(Activation::Dismiss),
+            3 => Some(Activation::Phone(self.str()?)),
             _ => None,
         }
     }

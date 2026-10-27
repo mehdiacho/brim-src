@@ -54,6 +54,10 @@ pub const ID_STUDIO: u32 = 40;
 /// Opens the Add-ons page.
 pub const ID_ADDONS: u32 = 50;
 pub const ID_KEEP_HISTORY: u32 = 70;
+/// The Android companion's items (60–69 are kept for it).
+pub const ID_PAIR_PHONE: u32 = 60;
+pub const ID_PHONE_STATUS: u32 = 61;
+pub const ID_FORGET_PHONE: u32 = 62;
 
 /// Sent as the tray callback's lParam when a balloon is clicked.
 pub const NIN_BALLOONUSERCLICK: u32 = WM_USER + 5;
@@ -151,6 +155,17 @@ pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, autostart: bool, upda
         Item::Slider { id: ID_BAR_WIDTH, icon: "\u{E740}", label: "Width".into(), min: BAR_WIDTH_MIN, max: BAR_WIDTH_MAX, step: BAR_WIDTH_STEP, value: settings.bar_width },
         Item::Separator,
         action(ID_ADDONS, "\u{EA86}", "Add-ons…"),
+        Item::Separator,
+        Item::Label("Phone"),
+    ]);
+    match crate::companion::status() {
+        Some(status) => items.extend([
+            Item::Action { id: ID_PHONE_STATUS, icon: "\u{E8EA}", label: status, accent: false, enabled: false, stay: false },
+            action(ID_FORGET_PHONE, "\u{E74D}", "Forget phone"),
+        ]),
+        None => items.push(action(ID_PAIR_PHONE, "\u{E8EA}", "Pair a phone…")),
+    }
+    items.extend([
         Item::Separator,
         Item::Label("Updates"),
         Item::Action { id: ID_CHECK, icon: "\u{E895}", label: "Check for updates".into(), accent: false, enabled: true, stay: true },

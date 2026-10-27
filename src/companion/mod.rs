@@ -1,0 +1,738 @@
+//! The Android companion: a paired phone's notifications, battery and now playing, over the LAN.
+//!
+//! Nothing here runs until a phone is paired. "Pair a phone…" makes Brim's long-term key (kept
+//! under DPAPI in `companion.txt`), starts listening on TCP, advertises `_brim._tcp` over mDNS and
+//! opens the pairing window with a QR code. The phone connects, and both sides run the handshake in
+//! `docs/notes/android-companion.md`: P-256 key agreement bound to the QR's one-time secret (or,
+//! later, to the pair key from that first time), then AES-256-GCM sealed JSON frames.
+//!
+//! A phone notification becomes an ordinary `Toast` with `Activation::Phone`, so it gets the
+//! banner, the bubble, the notifications page and Do Not Disturb holding like any other. Clicking
+//! it opens it on the phone and closing it dismisses it there. Notification text is never logged.
+
+pub mod crypto;
+pub mod pairing;
+pub mod qr;
+
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use windows::Data::Json::JsonObject;
+use windows::Win32::NetworkManagement::Dns::*;
+use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
+use windows::core::{HSTRING, PCWSTR};
+
+use crate::media::MediaInfo;
+use crate::notifications::{self, Activation, Reply, Toast};
+use crate::util::{json_string, log, post};
+use crypto::{KeyPair, PublicKey, Seal, b64, unb64};
+
+pub const WM_PHONE: u32 = crate::app::WM_PHONE;
+
+const PORT: u16 = 47821;
+const FILE: &str = "companion.txt";
+/// A pairing code is good for this long.
+const PAIR_FOR: Duration = Duration::from_secs(10 * 60);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+/// The phone pings every 30 s; after this long without a frame the link is dead.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(75);
+const MAX_FRAME: usize = 1 << 20;
+/// Battery warning threshold, as on Windows' own low-battery notice.
+pub const LOW_BATTERY: u32 = 15;
+/// Phone toast ids have the top bit set, so they never meet the Windows listener's.
+const PHONE_ID: u32 = 0x8000_0000;
+
+/// A paired phone, as remembered in `companion.txt`.
+#[derive(Clone)]
+struct Phone {
+    id: PublicKey,
+    name: String,
+    pair_key: [u8; 32],
+}
+
+/// The live connection to the phone.
+struct Link {
+    /// Which connection this is, so an old one closing doesn't clear a newer one.
+    serial: u64,
+    name: String,
+    battery: Option<(u32, bool)>,
+    /// Plain JSON for the writer thread to seal and send.
+    tx: Sender<String>,
+    stream: TcpStream,
+}
+
+struct State {
+    me: Option<Arc<KeyPair>>,
+    phones: Vec<Phone>,
+    /// The QR's one-time secret, while the pairing window is open.
+    pairing: Option<([u8; 16], Instant)>,
+    listening: Option<(u16, Registration)>,
+    link: Option<Link>,
+    media: Option<MediaInfo>,
+    /// Toast id → the phone's notification key.
+    keys: BTreeMap<u32, String>,
+}
+
+static STATE: Mutex<State> = Mutex::new(State {
+    me: None,
+    phones: Vec::new(),
+    pairing: None,
+    listening: None,
+    link: None,
+    media: None,
+    keys: BTreeMap::new(),
+});
+static SERIAL: AtomicU64 = AtomicU64::new(0);
+
+/// What the UI thread hears about, through `WM_PHONE`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    Paired(String),
+    Connected { name: String, battery: Option<(u32, bool)> },
+    Disconnected(String),
+    LowBattery { name: String, level: u32 },
+}
+
+pub static EVENTS: Mutex<Vec<Event>> = Mutex::new(Vec::new());
+
+fn event(e: Event) {
+    EVENTS.lock().unwrap().push(e);
+    post(WM_PHONE);
+}
+
+/// At start-up: read the store, and listen if a phone is paired. With none, nothing runs.
+pub fn start() {
+    let (me, phones) = load();
+    let mut s = STATE.lock().unwrap();
+    s.me = me.map(Arc::new);
+    s.phones = phones;
+    if s.me.is_some() && !s.phones.is_empty() {
+        listen(&mut s);
+    }
+    drop(s);
+    // Live tests (bench/live/fake-phone.ps1) open the pairing window at once.
+    if std::env::var_os("BRIM_COMPANION_TEST").is_some() {
+        pairing::open();
+    }
+}
+
+/// "Pair a phone…": make Brim's key if needed, start listening with a fresh one-time secret, and
+/// return the link for the QR code (None if Brim can't listen).
+pub fn begin_pairing() -> Option<String> {
+    let mut s = STATE.lock().unwrap();
+    if s.me.is_none() {
+        let key = KeyPair::generate().ok()?;
+        s.me = Some(Arc::new(key));
+        save(&s);
+    }
+    let mut secret = [0u8; 16];
+    crypto::random(&mut secret);
+    s.pairing = Some((secret, Instant::now() + PAIR_FOR));
+    listen(&mut s);
+    let port = s.listening.as_ref()?.0;
+    let me = s.me.as_ref()?;
+    let hosts: Vec<String> = addresses().iter().map(|a| a.to_string()).collect();
+    let link = format!("brim://pair?v=1&h={}&p={port}&k={}&s={}&n={}", hosts.join(","), b64(&me.public), b64(&secret), percent(&pc_name()));
+    // The fake phone reads the link here, as a real one reads the QR code.
+    if let Some(path) = std::env::var_os("BRIM_COMPANION_TEST") {
+        let _ = std::fs::write(path, &link);
+    }
+    Some(link)
+}
+
+/// The pairing window closed: the secret dies with it. Stop listening if nothing is paired.
+pub fn end_pairing() {
+    let mut s = STATE.lock().unwrap();
+    s.pairing = None;
+    if s.phones.is_empty() {
+        stop(&mut s);
+    }
+}
+
+/// "Forget phone": drop the pairing, the link and the listener.
+pub fn forget() {
+    let mut s = STATE.lock().unwrap();
+    s.phones.clear();
+    s.pairing = None;
+    save(&s);
+    stop(&mut s);
+    log("companion: phone forgotten");
+}
+
+/// The tray's status line: "Pixel 8 · Connected · 82%", or None with no phone paired.
+pub fn status() -> Option<String> {
+    let s = STATE.lock().unwrap();
+    let name = s.phones.first()?.name.clone();
+    Some(match &s.link {
+        Some(l) => match l.battery {
+            Some((level, charging)) => format!("{} · Connected · {level}%{}", l.name, if charging { " ⚡" } else { "" }),
+            None => format!("{} · Connected", l.name),
+        },
+        None => format!("{name} · Not connected"),
+    })
+}
+
+/// The phone's now playing, for when the PC has none of its own.
+pub fn media() -> Option<MediaInfo> {
+    STATE.lock().unwrap().media.clone()
+}
+
+/// Play/pause, next or previous on the phone. False if no phone is playing anything.
+pub fn media_command(cmd: crate::media::Cmd) -> bool {
+    let c = match cmd {
+        crate::media::Cmd::PlayPause => "toggle",
+        crate::media::Cmd::Next => "next",
+        crate::media::Cmd::Prev => "prev",
+        crate::media::Cmd::Seek(_) | crate::media::Cmd::Shuffle(_) | crate::media::Cmd::Repeat(_) => return false,
+    };
+    let s = STATE.lock().unwrap();
+    s.media.is_some() && send(&s, format!("{{\"t\":\"media_cmd\",\"c\":\"{c}\"}}"))
+}
+
+/// A phone notification's toast id.
+pub fn is_phone(id: u32) -> bool {
+    id & PHONE_ID != 0
+}
+
+/// Clicked in Brim: open it, run one of its actions (with the typed reply), on the phone.
+pub fn activate(t: &Toast, what: &str, input: &[(String, String)]) {
+    let s = STATE.lock().unwrap();
+    let Some(key) = s.keys.get(&t.id) else { return };
+    let msg = match what.strip_prefix("action:").and_then(|i| i.parse::<u32>().ok()) {
+        Some(i) => {
+            let text = input.iter().find(|(id, _)| id == "reply").map(|(_, v)| v.as_str()).unwrap_or("");
+            format!("{{\"t\":\"action\",\"key\":{},\"i\":{i},\"text\":{}}}", json_string(key), json_string(text))
+        }
+        None => format!("{{\"t\":\"open\",\"key\":{}}}", json_string(key)),
+    };
+    send(&s, msg);
+}
+
+/// Put away in Brim: dismiss it on the phone too.
+pub fn dismiss(id: u32) {
+    let mut s = STATE.lock().unwrap();
+    if let Some(key) = s.keys.remove(&id) {
+        let msg = format!("{{\"t\":\"dismiss\",\"key\":{}}}", json_string(&key));
+        send(&s, msg);
+    }
+}
+
+fn send(s: &State, msg: String) -> bool {
+    s.link.as_ref().is_some_and(|l| l.tx.send(msg).is_ok())
+}
+
+/// Start the listener thread and the mDNS record, if they aren't running.
+fn listen(s: &mut State) {
+    if s.listening.is_some() {
+        return;
+    }
+    // Live tests bind to loopback, so they never raise the firewall prompt.
+    let ip: Ipv4Addr = std::env::var("BRIM_COMPANION_BIND").ok().and_then(|v| v.parse().ok()).unwrap_or(Ipv4Addr::UNSPECIFIED);
+    let listener = TcpListener::bind((ip, PORT)).or_else(|_| TcpListener::bind((ip, 0)));
+    let Ok(listener) = listener else {
+        log("companion: can't listen");
+        return;
+    };
+    let port = listener.local_addr().map(|a| a.port()).unwrap_or(PORT);
+    let fingerprint = s.me.as_ref().map(|k| fingerprint(&k.public)).unwrap_or_default();
+    let reg = Registration::new(port, &fingerprint);
+    s.listening = Some((port, reg));
+    log(format!("companion: listening on {ip}:{port}"));
+    let _ = std::thread::Builder::new().name("companion".into()).spawn(move || {
+        crate::util::log_thread("companion");
+        for stream in listener.incoming() {
+            if STATE.lock().unwrap().listening.as_ref().map(|l| l.0) != Some(port) {
+                break;
+            }
+            let Ok(stream) = stream else { continue };
+            let _ = std::thread::Builder::new().name("companion-link".into()).spawn(move || {
+                unsafe {
+                    let _ = RoInitialize(RO_INIT_MULTITHREADED);
+                }
+                let peer = stream.peer_addr().ok();
+                if let Err(e) = serve(stream) {
+                    log(format!("companion: {peer:?} closed: {e}"));
+                }
+            });
+        }
+        log("companion: stopped listening");
+    });
+}
+
+fn stop(s: &mut State) {
+    if let Some(l) = s.link.take() {
+        let _ = l.stream.shutdown(Shutdown::Both);
+    }
+    if let Some((port, _reg)) = s.listening.take() {
+        // Wake the accept loop so it sees it should end.
+        let _ = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_millis(200));
+    }
+    clear_phone_state(s);
+}
+
+/// The link went away: its notifications and now playing go with it.
+fn clear_phone_state(s: &mut State) {
+    let ids: Vec<u32> = std::mem::take(&mut s.keys).into_keys().collect();
+    if !ids.is_empty() {
+        notifications::GONE.lock().unwrap().extend(ids);
+        post(crate::app::WM_NOTIFICATION);
+    }
+    s.media = None;
+}
+
+fn read_frame(stream: &mut TcpStream) -> std::io::Result<Vec<u8>> {
+    let mut len = [0u8; 4];
+    stream.read_exact(&mut len)?;
+    let len = u32::from_be_bytes(len) as usize;
+    if len > MAX_FRAME {
+        return Err(std::io::Error::other("frame too big"));
+    }
+    let mut buf = vec![0u8; len];
+    stream.read_exact(&mut buf)?;
+    Ok(buf)
+}
+
+fn write_frame(stream: &mut TcpStream, data: &[u8]) -> std::io::Result<()> {
+    let mut buf = (data.len() as u32).to_be_bytes().to_vec();
+    buf.extend_from_slice(data);
+    stream.write_all(&buf)
+}
+
+fn parse(bytes: &[u8]) -> Option<JsonObject> {
+    JsonObject::Parse(&HSTRING::from(std::str::from_utf8(bytes).ok()?)).ok()
+}
+
+fn text(o: &JsonObject, name: &str) -> String {
+    o.GetNamedString(&HSTRING::from(name)).map(|s| s.to_string_lossy()).unwrap_or_default()
+}
+
+fn number(o: &JsonObject, name: &str) -> Option<f64> {
+    o.GetNamedNumber(&HSTRING::from(name)).ok()
+}
+
+fn flag(o: &JsonObject, name: &str) -> bool {
+    o.GetNamedBoolean(&HSTRING::from(name)).unwrap_or(false)
+}
+
+fn key64(o: &JsonObject, name: &str) -> Option<PublicKey> {
+    unb64(&text(o, name))?.try_into().ok()
+}
+
+fn bad(why: &str) -> std::io::Error {
+    std::io::Error::other(why.to_string())
+}
+
+/// One connection: the handshake, then frames until it drops.
+fn serve(mut stream: TcpStream) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
+    stream.set_nodelay(true)?;
+    let hello = parse(&read_frame(&mut stream)?).ok_or_else(|| bad("bad hello"))?;
+    if number(&hello, "v") != Some(1.0) {
+        return Err(bad("unknown version"));
+    }
+    let pairing = text(&hello, "mode") == "pair";
+    let (Some(phone), Some(e)) = (key64(&hello, "id"), key64(&hello, "e")) else { return Err(bad("bad keys")) };
+
+    // Pairing needs the window open; a resume needs a phone already paired.
+    let (me, psk) = {
+        let mut s = STATE.lock().unwrap();
+        let me = s.me.clone().ok_or_else(|| bad("no identity"))?;
+        let psk = if pairing {
+            match s.pairing {
+                Some((secret, until)) if Instant::now() < until => secret.to_vec(),
+                _ => {
+                    s.pairing = None;
+                    return Err(bad("not pairing"));
+                }
+            }
+        } else {
+            s.phones.iter().find(|p| p.id == phone).map(|p| p.pair_key.to_vec()).ok_or_else(|| bad("unknown phone"))?
+        };
+        (me, psk)
+    };
+
+    let f = KeyPair::generate().map_err(|_| bad("keygen"))?;
+    write_frame(&mut stream, format!("{{\"v\":1,\"e\":\"{}\"}}", b64(&f.public)).as_bytes())?;
+    let dh = |a: &KeyPair, b: &PublicKey| a.agree(b).map_err(|_| bad("bad point"));
+    let mut ikm = dh(&f, &e)?.to_vec();
+    ikm.extend_from_slice(&dh(&me, &e)?);
+    ikm.extend_from_slice(&dh(&f, &phone)?);
+    let mut transcript = b"brim-companion/1".to_vec();
+    for k in [&phone, &e, &me.public, &f.public] {
+        transcript.extend_from_slice(k);
+    }
+    let okm = crypto::hkdf(&psk, &ikm, &crypto::sha256(&transcript), 96);
+    let (mut up, mut down) = (Seal::new(&okm[..32]).map_err(|_| bad("key"))?, Seal::new(&okm[32..64]).map_err(|_| bad("key"))?);
+
+    let first = up.open(&read_frame(&mut stream)?).map_err(|_| bad("handshake failed"))?;
+    let first = parse(&first).ok_or_else(|| bad("bad first frame"))?;
+    if text(&first, "t") != "hello" {
+        return Err(bad("expected hello"));
+    }
+    let name = Some(text(&first, "name")).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "Phone".into());
+    let name: String = name.chars().take(40).collect();
+
+    let serial = SERIAL.fetch_add(1, Ordering::Relaxed) + 1;
+    let (tx, rx) = mpsc::channel::<String>();
+    {
+        let mut s = STATE.lock().unwrap();
+        if pairing {
+            s.phones.retain(|p| p.id != phone);
+            // Stage 1 keeps one phone: a new pairing replaces the old.
+            s.phones.clear();
+            s.phones.push(Phone { id: phone, name: name.clone(), pair_key: okm[64..96].try_into().unwrap() });
+            s.pairing = None;
+            save(&s);
+        } else if let Some(p) = s.phones.iter_mut().find(|p| p.id == phone)
+            && p.name != name
+        {
+            p.name = name.clone();
+            save(&s);
+        }
+        // A newer connection from the phone replaces an older one.
+        if let Some(old) = s.link.take() {
+            let _ = old.stream.shutdown(Shutdown::Both);
+            clear_phone_state(&mut s);
+        }
+        s.link = Some(Link { serial, name: name.clone(), battery: None, tx: tx.clone(), stream: stream.try_clone()? });
+    }
+    log(format!("companion: {} ({})", if pairing { "paired" } else { "connected" }, fingerprint(&phone)));
+    if pairing {
+        event(Event::Paired(name.clone()));
+    }
+    let _ = tx.send(format!("{{\"t\":\"welcome\",\"name\":{}}}", json_string(&pc_name())));
+
+    // The writer seals and sends whatever the UI thread queues.
+    let mut out = stream.try_clone()?;
+    let _ = std::thread::Builder::new().name("companion-send".into()).spawn(move || {
+        for msg in rx {
+            let Ok(frame) = down.seal(msg.as_bytes()) else { break };
+            if write_frame(&mut out, &frame).is_err() {
+                break;
+            }
+        }
+    });
+
+    stream.set_read_timeout(Some(IDLE_TIMEOUT))?;
+    let mut connected = false;
+    let result = loop {
+        let frame = match read_frame(&mut stream) {
+            Ok(f) => f,
+            Err(e) => break Err(e),
+        };
+        let Ok(plain) = up.open(&frame) else { break Err(bad("frame failed to open")) };
+        let Some(msg) = parse(&plain) else { continue };
+        if !handle(&msg, serial, &tx) {
+            continue;
+        }
+        // The first battery report completes the "connected" pop-up.
+        if !connected {
+            connected = true;
+            let battery = STATE.lock().unwrap().link.as_ref().and_then(|l| l.battery);
+            event(Event::Connected { name: name.clone(), battery });
+        }
+    };
+
+    let mut s = STATE.lock().unwrap();
+    if s.link.as_ref().is_some_and(|l| l.serial == serial) {
+        s.link = None;
+        clear_phone_state(&mut s);
+        drop(s);
+        event(Event::Disconnected(name));
+    }
+    result
+}
+
+/// Act on one message from the phone. True once the phone has said enough to call it connected
+/// (its battery).
+fn handle(msg: &JsonObject, serial: u64, tx: &Sender<String>) -> bool {
+    let mut s = STATE.lock().unwrap();
+    if s.link.as_ref().is_none_or(|l| l.serial != serial) {
+        return false;
+    }
+    match text(msg, "t").as_str() {
+        "ping" => {
+            let _ = tx.send("{\"t\":\"pong\"}".into());
+            false
+        }
+        "battery" => {
+            let level = number(msg, "level").unwrap_or(0.0).clamp(0.0, 100.0) as u32;
+            let charging = flag(msg, "charging");
+            let link = s.link.as_mut().unwrap();
+            let before = link.battery;
+            link.battery = Some((level, charging));
+            let name = link.name.clone();
+            drop(s);
+            let crossed = before.is_some_and(|(b, _)| b > LOW_BATTERY) && level <= LOW_BATTERY;
+            if crossed && !charging {
+                event(Event::LowBattery { name, level });
+            }
+            true
+        }
+        "notif" => {
+            let key = text(msg, "key");
+            if key.is_empty() {
+                return false;
+            }
+            let id = toast_id(&key);
+            s.keys.insert(id, key.clone());
+            drop(s);
+            let toast = to_toast(msg, id);
+            log(format!("companion: notification from {}", text(msg, "pkg")));
+            let quiet = notifications::quiet() && !toast.sticky;
+            if quiet {
+                notifications::HELD.lock().unwrap().push(toast);
+            } else {
+                notifications::QUEUE.lock().unwrap().push(toast);
+            }
+            post(crate::app::WM_NOTIFICATION);
+            false
+        }
+        "removed" => {
+            let id = toast_id(&text(msg, "key"));
+            if s.keys.remove(&id).is_some() {
+                notifications::GONE.lock().unwrap().push(id);
+                post(crate::app::WM_NOTIFICATION);
+            }
+            false
+        }
+        "media" => {
+            let title = text(msg, "title");
+            s.media = (!title.is_empty()).then(|| {
+                let artist = text(msg, "artist");
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                std::hash::Hash::hash(&(&title, &artist, "phone"), &mut h);
+                MediaInfo {
+                    key: std::hash::Hasher::finish(&h),
+                    album: text(msg, "album"),
+                    playing: flag(msg, "playing"),
+                    position: number(msg, "pos").unwrap_or(0.0).max(0.0) as f32,
+                    duration: number(msg, "dur").unwrap_or(0.0).max(0.0) as f32,
+                    sampled: Instant::now(),
+                    // The phone doesn't report or take these.
+                    shuffle: None,
+                    repeat: None,
+                    title,
+                    artist,
+                }
+            });
+            false
+        }
+        _ => false,
+    }
+}
+
+fn toast_id(key: &str) -> u32 {
+    // FNV-1a, folded into the phone's half of the id space.
+    let h = key.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
+    h | PHONE_ID
+}
+
+fn to_toast(msg: &JsonObject, id: u32) -> Toast {
+    let when_ms = number(msg, "when").unwrap_or(0.0) as i64;
+    let icon = unb64(&text(msg, "icon")).and_then(|png| crate::media::square_pixels(&png, notifications::ICON_PX).ok());
+    let labels: Vec<String> = msg
+        .GetNamedArray(&HSTRING::from("actions"))
+        .map(|a| (0..a.Size().unwrap_or(0)).filter_map(|i| a.GetStringAt(i).ok()).map(|s| s.to_string_lossy()).collect())
+        .unwrap_or_default();
+    let reply_at = number(msg, "reply").map(|r| r as i64).filter(|&r| r >= 0 && (r as usize) < labels.len()).map(|r| r as usize);
+    let buttons = labels
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| Some(*i) != reply_at)
+        .take(3)
+        .map(|(i, l)| (l.clone(), Activation::Phone(format!("action:{i}"))))
+        .collect();
+    let reply = reply_at.map(|i| Reply { input: "reply".into(), placeholder: "Reply".into(), label: labels[i].clone(), send: Activation::Phone(format!("action:{i}")) });
+    Toast {
+        id,
+        // Milliseconds since 1970 to 100 ns ticks since 1601.
+        when: if when_ms > 0 { when_ms * 10_000 + 116_444_736_000_000_000 } else { 0 },
+        app: Some(text(msg, "app")).filter(|a| !a.is_empty()).unwrap_or_else(|| "Phone".into()),
+        aumid: format!("phone:{}", text(msg, "pkg")),
+        title: text(msg, "title"),
+        body: text(msg, "text"),
+        launch: Activation::Phone("open".into()),
+        buttons,
+        activator: None,
+        icon,
+        inputs: if reply.is_some() { vec![("reply".into(), String::new())] } else { Vec::new() },
+        reply,
+        sticky: flag(msg, "sticky"),
+    }
+}
+
+/// Short hex fingerprint of a public key, for logs and the mDNS record.
+fn fingerprint(key: &PublicKey) -> String {
+    crypto::sha256(key)[..8].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn pc_name() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "PC".into())
+}
+
+fn percent(s: &str) -> String {
+    s.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") })
+        .collect()
+}
+
+/// The PC's LAN addresses, the one with the default route first.
+pub fn addresses() -> Vec<Ipv4Addr> {
+    if let Ok(ip) = std::env::var("BRIM_COMPANION_BIND")
+        && let Ok(ip) = ip.parse::<Ipv4Addr>()
+        && !ip.is_unspecified()
+    {
+        return vec![ip];
+    }
+    let mut out = Vec::new();
+    // Connecting a UDP socket sends nothing; it only picks the outgoing interface.
+    if let Ok(sock) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+        && sock.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).is_ok()
+        && let Ok(SocketAddr::V4(a)) = sock.local_addr()
+    {
+        out.push(*a.ip());
+    }
+    if let Ok(addrs) = std::net::ToSocketAddrs::to_socket_addrs(&(pc_name().as_str(), 0)) {
+        for a in addrs {
+            if let SocketAddr::V4(a) = a
+                && (a.ip().is_private())
+                && !out.contains(a.ip())
+            {
+                out.push(*a.ip());
+            }
+        }
+    }
+    out.retain(|ip| !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified());
+    out.truncate(3);
+    out
+}
+
+/// The `_brim._tcp.local` mDNS record, withdrawn when dropped.
+pub struct Registration {
+    request: Option<Box<(DNS_SERVICE_REGISTER_REQUEST, Vec<Vec<u16>>)>>,
+}
+
+// The request only points at its own boxed strings and Windows' instance.
+unsafe impl Send for Registration {}
+
+unsafe extern "system" fn registered(status: u32, _ctx: *const core::ffi::c_void, instance: *const DNS_SERVICE_INSTANCE) {
+    if status != 0 {
+        log(format!("companion: mDNS registration failed ({status})"));
+    }
+    if !instance.is_null() {
+        unsafe { DnsServiceFreeInstance(instance) };
+    }
+}
+
+impl Registration {
+    fn new(port: u16, fingerprint: &str) -> Self {
+        let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+        let strings = vec![
+            wide(&format!("Brim on {}._brim._tcp.local", pc_name())),
+            wide(&format!("{}.local", pc_name())),
+            wide("id"),
+            wide(fingerprint),
+            wide("v"),
+            wide("1"),
+        ];
+        unsafe {
+            let keys = [PCWSTR(strings[2].as_ptr()), PCWSTR(strings[4].as_ptr())];
+            let values = [PCWSTR(strings[3].as_ptr()), PCWSTR(strings[5].as_ptr())];
+            let instance = DnsServiceConstructInstance(PCWSTR(strings[0].as_ptr()), PCWSTR(strings[1].as_ptr()), None, None, port, 0, 0, 2, keys.as_ptr(), values.as_ptr());
+            if instance.is_null() {
+                return Self { request: None };
+            }
+            let request = DNS_SERVICE_REGISTER_REQUEST {
+                Version: DNS_QUERY_REQUEST_VERSION1.0,
+                InterfaceIndex: 0,
+                pServiceInstance: instance,
+                pRegisterCompletionCallback: Some(registered),
+                ..Default::default()
+            };
+            let boxed = Box::new((request, strings));
+            let status = DnsServiceRegister(&boxed.0, None);
+            // DNS_REQUEST_PENDING: the callback says how it went.
+            if status != 9506 {
+                log(format!("companion: mDNS register returned {status}"));
+                DnsServiceFreeInstance(boxed.0.pServiceInstance);
+                return Self { request: None };
+            }
+            Self { request: Some(boxed) }
+        }
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        if let Some(r) = self.request.take() {
+            unsafe {
+                let _ = DnsServiceDeRegister(&r.0, None);
+            }
+            // The deregistration finishes asynchronously and still reads the request.
+            std::mem::forget(r);
+        }
+    }
+}
+
+/// `companion.txt`: Brim's private key (DPAPI-sealed) and the paired phones.
+fn load() -> (Option<KeyPair>, Vec<Phone>) {
+    let pairs = crate::util::load_pairs(FILE);
+    let me = pairs
+        .iter()
+        .find(|(k, _)| k == "key")
+        .and_then(|(_, v)| unb64(v))
+        .and_then(|sealed| crypto::unprotect(&sealed).ok())
+        .and_then(|bytes| KeyPair::from_private(&bytes).ok());
+    let phones = pairs
+        .iter()
+        .filter(|(k, _)| k == "phone")
+        .filter_map(|(_, v)| {
+            let mut parts = v.splitn(3, ' ');
+            let id: PublicKey = unb64(parts.next()?)?.try_into().ok()?;
+            let sealed = unb64(parts.next()?)?;
+            let pair_key: [u8; 32] = crypto::unprotect(&sealed).ok()?.try_into().ok()?;
+            Some(Phone { id, pair_key, name: parts.next().unwrap_or("Phone").to_string() })
+        })
+        .collect();
+    (me, phones)
+}
+
+fn save(s: &State) {
+    let mut text = String::from("# Brim companion. The keys are encrypted for this Windows user (DPAPI).\n");
+    if let Some(me) = &s.me
+        && let Ok(private) = me.private_bytes()
+        && let Ok(sealed) = crypto::protect(&private)
+    {
+        text.push_str(&format!("key={}\n", b64(&sealed)));
+    }
+    for p in &s.phones {
+        if let Ok(sealed) = crypto::protect(&p.pair_key) {
+            text.push_str(&format!("phone={} {} {}\n", b64(&p.id), b64(&sealed), p.name.replace(['\r', '\n'], " ")));
+        }
+    }
+    crate::util::save_text(FILE, &text);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phone_ids_stay_in_their_half() {
+        for key in ["0|com.whatsapp|1|null|10123", "", "x"] {
+            assert!(is_phone(toast_id(key)));
+        }
+        assert_ne!(toast_id("a"), toast_id("b"));
+    }
+
+    #[test]
+    fn percent_encodes_names() {
+        assert_eq!(percent("DESKTOP-1 é"), "DESKTOP-1%20%C3%A9");
+    }
+}
