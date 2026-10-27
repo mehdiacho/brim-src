@@ -387,7 +387,7 @@ fn bridge(dc: &ID2D1DeviceContext, o: &Outline, b: &Blob, below: bool) -> Option
 impl App {
     /// Away from the top edge notifications show in the notch.
     pub fn toast_style(&self) -> ToastStyle {
-        if self.edge() == crate::edge::Edge::Top { self.settings.toast_style } else { ToastStyle::Notch }
+        if self.settings.notch_edge == crate::edge::Edge::Top { self.settings.toast_style } else { ToastStyle::Notch }
     }
 
     /// The shown notification is in the bubble rather than the notch.

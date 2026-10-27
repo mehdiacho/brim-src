@@ -330,6 +330,29 @@ lives in `edge.rs`.
 - `move-test.ps1` also covers the top-left and bottom-right corners, opening them, and a restart
   in a corner.
 
+**Flowing round corners, on branch `feat/edge-flow` (2026-10-27).** Mehdi's feedback: it stopped
+short of a corner and then popped into it, and on the sides its text was sideways.
+- The window is the same size on every edge and stays on the screen; the notch slides inside it,
+  right into the corner. The old limit that kept the open panel 250 DIPs from the side is gone:
+  opening in a corner, it grows away from it.
+- In a corner it **wraps** round by default: it tucks flush into the corner, squares off the corner
+  end and folds its ears away, then carries on down the next edge from the corner, following the
+  pointer. Let go in a corner, it settles on its edge tucked into the corner.
+- **Islands in corners** (tray toggle, `corner_island`, off by default) makes the old island
+  instead. Both are spring morphs (`Mover::float` and `Mover::wrap`, critically damped, about
+  0.3 s) that start from wherever the notch is, so it can be dragged in and out mid-way. In a
+  corner both edges' outlines are the same, so the edge changes there without a jump.
+- What the notch shows is **upright on every edge**: the content is only ever moved, never turned.
+  On a side the outline stands out like a tab, as long as the content is tall and as deep as it is
+  wide, and opens the same way. The Sun shape is a pill there.
+- An island's gap from the screen's edge, in line with it, counts as on it, so the push that opens
+  it doesn't close it again. An island reached along a side settles into its top or bottom edge's
+  frame when let go.
+- `move-test.ps1` was redone for this: a drag right into the top-right corner, a wrap round the
+  top-left corner and down the left edge, the right edge, and islands with the toggle on.
+  It doesn't open the notch in the top-right corner: there it's over a maximised window's
+  buttons, where it steps aside.
+
 ## 6. More ways to keep out of the way
 
 Built on branch `feat/keep-out-of-way` and merged into phase3 (2026-10-26). All of it lives

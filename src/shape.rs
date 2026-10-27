@@ -138,6 +138,9 @@ pub struct Outline {
     /// against the screen's edge; rounded on an island.
     pub y: f32,
     pub top: f32,
+    /// How far each end (the start and the end along the edge) has squared up to wrap round a
+    /// corner: 0 not at all, 1 square against both sides of the screen.
+    pub sq: (f32, f32),
 }
 
 impl Outline {
@@ -152,17 +155,13 @@ impl Outline {
             e: self.e,
             y: if self.top > 0.0 { self.y + d } else { self.y },
             top: (self.top - d).max(0.0),
+            sq: self.sq,
         }
     }
 
     /// Left edge of the body at height `y` (it curves in through the bottom corners).
     pub fn left_at(&self, y: f32) -> f32 {
-        let dy = y - (self.h - self.ry);
-        if dy <= 0.0 || self.ry <= 0.0 {
-            return self.x;
-        }
-        let k = (dy / self.ry).min(1.0);
-        self.x + self.rx * (1.0 - (1.0 - k * k).max(0.0).sqrt())
+        self.x + inward(self.rx, self.ry, self.h, y)
     }
 
     /// Height at which the ears meet the body (0 without ears).
@@ -190,14 +189,17 @@ impl Outline {
     /// on an island on round its top too. Closed along the top, it's the body to fill; open, it's
     /// the rim.
     pub fn path(&self, dc: &ID2D1DeviceContext, closed: bool) -> Result<ID2D1PathGeometry> {
-        let Outline { x, w, h, rx, ry, e, y, top } = *self;
+        let Outline { x, w, h, rx, ry, e, y, top, sq } = *self;
         let right = x + w;
-        let side = (h - ry).max(0.0);
+        // Each end's free corner, squared off as far as that end has wrapped round a corner.
+        let (rxl, ryl) = (rx * (1.0 - sq.0), ry * (1.0 - sq.0));
+        let (rxr, ryr) = (rx * (1.0 - sq.1), ry * (1.0 - sq.1));
+        let (side_l, side_r) = ((h - ryl).max(0.0), (h - ryr).max(0.0));
         let attach = self.attach();
         // Where the sides start: under the ears, or under an island's top corners.
         let start = if attach > 0.0 { attach } else { y + top };
-        let xl = self.left_at(start);
-        let xr = right - (xl - x);
+        let xl = x + inward(rxl, ryl, h, start);
+        let xr = right - inward(rxr, ryr, h, start);
         let v = |x: f32, y: f32| Vector2 { X: x, Y: y };
         let arc = |p: Vector2, ax: f32, ay: f32, dir| D2D1_ARC_SEGMENT {
             point: p,
@@ -217,19 +219,18 @@ impl Outline {
             } else {
                 sink.BeginFigure(v(xl, start), begin);
             }
-            let straight = start < side;
-            if straight {
-                sink.AddLine(v(x, side));
+            if start < side_l {
+                sink.AddLine(v(x, side_l));
             }
-            sink.AddArc(&arc(v(x + rx, h), rx, ry, ccw));
-            if right - rx > x + rx {
-                sink.AddLine(v(right - rx, h));
+            sink.AddArc(&arc(v(x + rxl, h), rxl, ryl, ccw));
+            if right - rxr > x + rxl {
+                sink.AddLine(v(right - rxr, h));
             }
-            if straight {
-                sink.AddArc(&arc(v(right, side), rx, ry, ccw));
+            if start < side_r {
+                sink.AddArc(&arc(v(right, side_r), rxr, ryr, ccw));
                 sink.AddLine(v(xr, start));
             } else {
-                sink.AddArc(&arc(v(xr, start), rx, ry, ccw));
+                sink.AddArc(&arc(v(xr, start), rxr, ryr, ccw));
             }
             if attach > 0.0 {
                 sink.AddArc(&arc(v(xr + e, 0.0), e, e, cw));
@@ -246,6 +247,17 @@ impl Outline {
             Ok(g)
         }
     }
+}
+
+/// How far in from its side a body `h` tall is at height `y`, where it curves in through a bottom
+/// corner of radii (rx, ry).
+fn inward(rx: f32, ry: f32, h: f32, y: f32) -> f32 {
+    let dy = y - (h - ry);
+    if dy <= 0.0 || ry <= 0.0 {
+        return 0.0;
+    }
+    let k = (dy / ry).min(1.0);
+    rx * (1.0 - (1.0 - k * k).max(0.0).sqrt())
 }
 
 /// The lower half of an oval centred on (cx, cy), for laying things along the bottom of a
@@ -294,8 +306,10 @@ impl Curve {
 }
 
 impl App {
+    /// The notch's shape. Standing out from a side, the half-sun's curve would face the wrong
+    /// way, so it's a pill there.
     pub fn shape(&self) -> Shape {
-        self.settings.shape
+        if self.edge().side() { Shape::Pill } else { self.settings.shape }
     }
 
     /// This frame's outline, from the size springs.
@@ -311,9 +325,13 @@ impl App {
     /// The outline with its height `aside` of the way down to a thin line along the top.
     fn outline_aside(&self, aside: f32) -> Outline {
         let s = self.intro.x.max(0.0);
-        let w = (self.w.x * s).max(0.0);
-        let h = (self.h.x * s).max(0.0);
-        let h = h - (h - ASIDE_H).max(0.0) * aside;
+        let (w, h) = ((self.w.x * s).max(0.0), (self.h.x * s).max(0.0));
+        // Standing out from a side, what the notch shows is as tall as the notch is long, and as
+        // wide as it is deep.
+        let side = self.edge().side();
+        let depth = if side { w } else { h };
+        let depth = depth - (depth - ASIDE_H).max(0.0) * aside;
+        let (w, h) = if side { (depth, h) } else { (w, depth) };
         let r = self.settings.roundness.radius(w, h);
         let (rx, ry) = match self.shape() {
             Shape::Pill => (r, r),
@@ -322,13 +340,17 @@ impl App {
                 (r + (w * 0.5 - r) * k, r + (h - r) * k)
             }
         };
-        // An island has no edge for ears to join, and its top is rounded like its bottom, as far
-        // as its height allows.
-        let edge = self.edge();
-        let island = edge.island();
-        let e = if self.settings.ears && !island { ear_radius(h) } else { 0.0 };
-        let top = if island { rx.min(ry).min(h - ry).max(0.0) } else { 0.0 };
-        Outline { x: edge.outline_x(w), w, h, rx, ry, e, y: 0.0, top }
+        let (len, rx, ry) = if side { (h, ry, rx) } else { (w, rx, ry) };
+        // Floating in a corner, it comes away from both sides, its top rounds like its bottom and
+        // its ears fold away. Wrapping round one, the ears fold away too, so the outline is the
+        // same seen from either edge.
+        let float = self.mover.float.x.clamp(0.0, 1.0);
+        let wrap = self.mover.wrap.x.clamp(0.0, 1.0);
+        let e = if self.settings.ears { ear_radius(h) * (1.0 - float.max(wrap)) } else { 0.0 };
+        let top = rx.min(ry).min(depth - ry).max(0.0) * float;
+        let lift = crate::edge::GAP * float;
+        let x = self.notch_along(len, float, wrap);
+        Outline { x, w: len, h: lift + depth, rx, ry, e, y: lift, top, sq: self.wrapped_ends() }
     }
 
     /// Size to grow towards when the half-sun is chosen, or None to use the pill's.
@@ -577,14 +599,17 @@ impl App {
     /// Window region for the outline, in pixels, plus the bubble beside it (`bubble`, from
     /// `bubble_region`). The top corners sit above the window.
     pub fn shape_region(&self, hwnd: HWND, o: &Outline, s: f32, bubble: [i32; 9]) -> [i32; 16] {
+        // Squared up into a corner, the corners are only as round as the squarest end's.
+        let round = 1.0 - o.sq.0.max(o.sq.1);
         let body = [
             (o.x * s).floor() as i32,
-            // On an edge the top corners sit above the window, so the top is flat.
-            if o.top > 0.0 { 0 } else { (-o.ry * s).floor() as i32 },
+            // On an edge the top corners sit above the window, so the top is flat. On an island
+            // they sit far enough above its top for its own (smaller) top corners to fit.
+            if o.top > 0.0 { ((o.y - (o.ry - o.top).max(0.0)) * s).floor() as i32 } else { (-o.ry * s).floor() as i32 },
             ((o.x + o.w) * s).ceil() as i32 + 1,
             (o.h * s).ceil() as i32 + 1,
-            (2.0 * o.rx * s).round() as i32,
-            (2.0 * o.ry * s).round() as i32,
+            (2.0 * o.rx * round * s).round() as i32,
+            (2.0 * o.ry * round * s).round() as i32,
             (o.attach() * s).round() as i32,
         ];
         let mut key = [0; 16];
@@ -663,7 +688,7 @@ mod tests {
     fn round_follows_nusa() {
         assert_eq!(Roundness::Round.radius(420.0, 140.0), 32.0);
         assert_eq!(Roundness::Round.radius(200.0, 30.0), 14.0);
-        assert_eq!(Roundness::Full.radius(500.0, 164.0), 82.0);
+        assert_eq!(Roundness::Full.radius(500.0, 172.0), 86.0);
         assert!(Roundness::Soft.radius(112.0, 14.0) <= 7.0);
         assert_eq!(ear_radius(140.0), 22.0);
     }
@@ -671,13 +696,13 @@ mod tests {
     #[test]
     fn half_oval_hover_follows_the_curve() {
         // 150 × 50 half oval at x = 245, with rx exactly w/2 (the case that crashed).
-        let o = Outline { x: 245.0, w: 150.0, h: 50.0, rx: 75.0, ry: 50.0, e: 0.0, y: 0.0, top: 0.0 };
+        let o = Outline { x: 245.0, w: 150.0, h: 50.0, rx: 75.0, ry: 50.0, e: 0.0, y: 0.0, top: 0.0, sq: (0.0, 0.0) };
         assert!(o.contains(320.0, 49.0));
         assert!(o.contains(250.0, 5.0));
         assert!(!o.contains(250.0, 45.0));
         assert!(!o.contains(396.0, 1.0));
         // Bounds a float hair apart must not panic.
-        let odd = Outline { x: 245.1, w: 149.99997, h: 50.0, rx: 75.0, ry: 50.0, e: 0.0, y: 0.0, top: 0.0 };
+        let odd = Outline { x: 245.1, w: 149.99997, h: 50.0, rx: 75.0, ry: 50.0, e: 0.0, y: 0.0, top: 0.0, sq: (0.0, 0.0) };
         assert!(odd.contains(320.0, 30.0));
         assert_eq!(o.left_at(0.0), 245.0);
         assert!((o.left_at(50.0) - 320.0).abs() < 1e-3);

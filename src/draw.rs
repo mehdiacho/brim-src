@@ -84,11 +84,11 @@ const BATTERY_H: f32 = 12.0;
 const TIME_W: f32 = 40.0;
 /// The page tabs: their centre line, an icon's width, the space between tabs, the capsule's
 /// height, and the room after an open tab's name.
-const TAB_Y: f32 = SIZE_EXPANDED.1 - 11.0;
-const TAB_W: f32 = 26.0;
+const TAB_Y: f32 = SIZE_EXPANDED.1 - 16.0;
+const TAB_W: f32 = 30.0;
 const TAB_GAP: f32 = 4.0;
-const TAB_H: f32 = 18.0;
-const TAB_NAME_PAD: f32 = 6.0;
+const TAB_H: f32 = 22.0;
+const TAB_NAME_PAD: f32 = 10.0;
 
 /// Middle of the record at the right end of a bar `w` wide.
 fn record_centre(w: f32) -> (f32, f32) {

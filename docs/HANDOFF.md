@@ -92,6 +92,14 @@ fighting it. While it waits it prints who holds the lock, and
 without the lock. A test that crashes lets go of it by itself. New live scripts start with the same
 `BRIM_LIVE_HELD` check.
 
+The lock covers anything that kills or starts Brim or touches `settings.txt`, not only the scripts
+here: benchmarks (`bench\compare.ps1`), one-off screenshot scripts in a session's scratchpad
+(`run.ps1` takes any path), and restarting Mehdi's normal Brim at the end of a session. A session
+never kills or starts Brim outside a script run through `run.ps1`. Builds in a worktree don't
+need it (they use their own `target`), but a release build in `X:\Projects\brim` kills Brim, so
+that one waits for the lock too. To restart Mehdi's Brim at the end, run
+`X:\Projects\brim\bench\live\restore-brim.ps1` through `run.ps1` (it works from any worktree).
+
 | Script | What it checks |
 |---|---|
 | `toast-test.ps1`, `toastclick.ps1`, `toast-click-test.ps1`, `toast-icon-test.ps1` | mirroring, clicking, buttons, icons |
@@ -106,7 +114,7 @@ without the lock. A test that crashes lets go of it by itself. New live scripts 
 | `aside-test.ps1 [-Exe path]` (opens `caption-under.ps1`, a fake title bar with an `HTCLOSE` square) | step aside for window buttons, the hover area beside the notch, open on click; shots in `bench\live\aside\` |
 | `tabs-test.ps1 [-Exe path] [-Baseline [-Pages n,...]]` | the page tabs: hover, one click to Notifications and Shelf, wheel paging, back to Media; `-Baseline` just shoots each page |
 | `width-test.ps1 [-Exe path] [-Widths n,...] [-Pages n,...]` | the width setting: for each width, the resting bar, each page, and Water's settings; shots in `bench\live\width\` |
-| `move-test.ps1 [-Exe path]` | moving the notch: the triple-click hold, a drag along the top, snapping to the middle, the far side, onto the left, right and bottom edges and into two corners, opening there, and the spot kept across a restart; shots in `bench\live\move\` |
+| `move-test.ps1 [-Exe path]` | moving the notch: the triple-click hold, a drag along the top, snapping to the middle, right into the top-right corner, wrapping round the top-left corner down the left edge, upright tabs on the sides, the right and bottom edges, islands in two corners with "Islands in corners" on, opening there, and the spot kept across a restart; shots in `bench\live\move\` |
 | `together-test.ps1 [-Exe path] [-Styles s,...] [-Shots n]` | timer with music (play music first): for each style, starts the focus timer and shoots the live notch every 2 s; shots in `bench\live\together\` |
 
 | `bar-test.ps1 [-Tag x]` | the collapsed bar under six "Notch bar" combinations, as `bar-sheet.png`; run with and without music |
