@@ -97,7 +97,8 @@ here: benchmarks (`bench\compare.ps1`), one-off screenshot scripts in a session'
 (`run.ps1` takes any path), and restarting Mehdi's normal Brim at the end of a session. A session
 never kills or starts Brim outside a script run through `run.ps1`. Builds in a worktree don't
 need it (they use their own `target`), but a release build in `X:\Projects\brim` kills Brim, so
-that one waits for the lock too.
+that one waits for the lock too. To restart Mehdi's Brim at the end, run
+`X:\Projects\brim\bench\live\restore-brim.ps1` through `run.ps1` (it works from any worktree).
 
 | Script | What it checks |
 |---|---|
