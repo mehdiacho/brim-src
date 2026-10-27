@@ -1,6 +1,6 @@
 # Alternate between builds/apps, measuring each alone, and report medians.
 # Hybrid P/E-core laptops make single samples noisy, so run several rounds.
-# It kills and restarts Brim, so it takes turns with live tests: bench\liveun.ps1 ..\compare.ps1 '-Rounds 3'
+# It kills and restarts Brim, so it takes turns with live tests: bench\live\run.ps1 ..\compare.ps1 '-Rounds 3'
 param(
     [int] $Rounds = 3,
     [int] $Seconds = 15,
@@ -10,7 +10,7 @@ param(
         brim  = "$PSScriptRoot\..\target\release\brim.exe"
     }
 )
-if (-not $env:BRIM_LIVE_HELD) { throw 'Run benchmarks through bench\liveun.ps1, which makes them take turns.' }
+if (-not $env:BRIM_LIVE_HELD) { throw 'Run benchmarks through bench\live\run.ps1, which makes them take turns.' }
 
 function Stop-All { foreach ($n in $Targets.Keys) { Get-Process $n -ErrorAction SilentlyContinue | Stop-Process -Force }; Start-Sleep -Milliseconds 800 }
 
