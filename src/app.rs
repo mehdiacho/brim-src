@@ -98,7 +98,7 @@ pub const SIZE_IDLE: (f32, f32) = (112.0, 14.0);
 pub const SIZE_LIVE: (f32, f32) = (200.0, 26.0);
 /// The live notch while it shows the sung line (the lyrics view is on).
 pub const SIZE_LYRIC: (f32, f32) = (360.0, 26.0);
-pub const SIZE_EXPANDED: (f32, f32) = (500.0, 164.0);
+pub const SIZE_EXPANDED: (f32, f32) = (500.0, 172.0);
 pub const SIZE_OSD: (f32, f32) = (260.0, 34.0);
 pub const SIZE_TOAST: (f32, f32) = (380.0, 64.0);
 /// A notification with buttons adds a row for them.

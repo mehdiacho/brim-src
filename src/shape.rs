@@ -688,7 +688,7 @@ mod tests {
     fn round_follows_nusa() {
         assert_eq!(Roundness::Round.radius(420.0, 140.0), 32.0);
         assert_eq!(Roundness::Round.radius(200.0, 30.0), 14.0);
-        assert_eq!(Roundness::Full.radius(500.0, 164.0), 82.0);
+        assert_eq!(Roundness::Full.radius(500.0, 172.0), 86.0);
         assert!(Roundness::Soft.radius(112.0, 14.0) <= 7.0);
         assert_eq!(ear_radius(140.0), 22.0);
     }
