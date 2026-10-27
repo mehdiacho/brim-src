@@ -12,6 +12,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use windows::Media::Control::*;
+use windows::Media::MediaPlaybackAutoRepeatMode;
 use windows::Storage::Streams::{DataReader, IRandomAccessStreamReference};
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -38,6 +39,17 @@ pub struct MediaInfo {
     pub position: f32,
     pub duration: f32,
     pub sampled: Instant,
+    /// Shuffle on or off, if the player lets it be changed.
+    pub shuffle: Option<bool>,
+    /// Repeat: none, this track or the list, if the player lets it be changed.
+    pub repeat: Option<Repeat>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Repeat {
+    Off,
+    Track,
+    List,
 }
 
 impl MediaInfo {
@@ -69,6 +81,8 @@ pub enum Cmd {
     Prev,
     /// Jump to this many seconds in.
     Seek(f32),
+    Shuffle(bool),
+    Repeat(Repeat),
 }
 
 pub fn spawn() -> Sender<Cmd> {
@@ -103,6 +117,12 @@ fn run(rx: mpsc::Receiver<Cmd>) -> Result<()> {
                         Cmd::Next => s.TrySkipNextAsync(),
                         Cmd::Prev => s.TrySkipPreviousAsync(),
                         Cmd::Seek(secs) => s.TryChangePlaybackPositionAsync((secs.max(0.0) as f64 * 1e7) as i64),
+                        Cmd::Shuffle(on) => s.TryChangeShuffleActiveAsync(on),
+                        Cmd::Repeat(r) => s.TryChangeAutoRepeatModeAsync(match r {
+                            Repeat::Off => MediaPlaybackAutoRepeatMode::None,
+                            Repeat::Track => MediaPlaybackAutoRepeatMode::Track,
+                            Repeat::List => MediaPlaybackAutoRepeatMode::List,
+                        }),
                     };
                     let _ = op.and_then(|op| op.join());
                 }
@@ -155,6 +175,8 @@ fn changed(a: Option<&MediaInfo>, b: Option<&MediaInfo>) -> bool {
                 || a.playing != b.playing
                 || (a.duration - b.duration).abs() > 0.5
                 || (a.position_now() - b.position_now()).abs() > 1.5
+                || a.shuffle != b.shuffle
+                || a.repeat != b.repeat
         }
         _ => true,
     }
@@ -177,7 +199,20 @@ fn read(
     }
     let artist = props.Artist()?.to_string_lossy();
     let album = props.AlbumTitle()?.to_string_lossy();
-    let playing = session.GetPlaybackInfo()?.PlaybackStatus()? == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+    let playback = session.GetPlaybackInfo()?;
+    let playing = playback.PlaybackStatus()? == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+    // Players that can't change these say so in their controls; then there's no button.
+    let controls = playback.Controls()?;
+    let shuffle = if controls.IsShuffleEnabled()? { playback.IsShuffleActive().and_then(|v| v.Value()).ok() } else { None };
+    let repeat = if controls.IsRepeatEnabled()? {
+        playback.AutoRepeatMode().and_then(|v| v.Value()).ok().map(|m| match m {
+            MediaPlaybackAutoRepeatMode::Track => Repeat::Track,
+            MediaPlaybackAutoRepeatMode::List => Repeat::List,
+            _ => Repeat::Off,
+        })
+    } else {
+        None
+    };
 
     let tl = session.GetTimelineProperties()?;
     let duration = (tl.EndTime()?.Duration - tl.StartTime()?.Duration) as f32 / 1e7;
@@ -201,6 +236,8 @@ fn read(
         position: position.max(0.0),
         duration: duration.max(0.0),
         sampled: Instant::now(),
+        shuffle,
+        repeat,
     };
     Ok(Some((info, props)))
 }

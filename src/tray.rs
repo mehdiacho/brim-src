@@ -146,7 +146,7 @@ pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, autostart: bool, upda
         Item::Choice { id: ID_TOGETHER, icon: "\u{E916}", label: "Timer with music".into(), options: opts(Together::LABELS), index: settings.together.index() },
         Item::Slider { id: ID_BAR_WIDTH, icon: "\u{E740}", label: "Width".into(), min: BAR_WIDTH_MIN, max: BAR_WIDTH_MAX, step: BAR_WIDTH_STEP, value: settings.bar_width },
         Item::Separator,
-        action(ID_ADDONS, "\u{EA86}", "Add-ons…"),
+        action(ID_ADDONS, "\u{EA86}", "Add-onsâ€¦"),
         Item::Separator,
         Item::Label("Updates"),
         Item::Action { id: ID_CHECK, icon: "\u{E895}", label: "Check for updates".into(), accent: false, enabled: true, stay: true },

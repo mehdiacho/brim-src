@@ -60,7 +60,7 @@ Every message has `"type"`. `hello` and `welcome` also carry `"v": 1`.
 | `hello` | `v`, `id`, `version` | must be the first line |
 | `status` | `text` | shows it under the add-on's name on the Add-ons page |
 | `show` | `text`, `detail`?, `icon`?, `color`?, `image`?, `actions`? | a short notice in the notch (below) |
-| `indicator` | `on`, `color`? | a dot in the resting notch while `on` (e.g. recording); red by default. The dot is drawn only when a clips add-on needs it (not yet) |
+| `indicator` | `on`, `color`? | a dot just inside the resting notch's left end while `on` (e.g. recording); red by default |
 | `options` | `items`: list of settings (below) | the add-on's settings, listed under it on the Add-ons page; each message replaces the last list |
 
 `show` in detail:

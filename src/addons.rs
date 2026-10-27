@@ -111,15 +111,15 @@ enum Event {
     Gone,
 }
 
-/// A message from an add-on's reader thread, for the add-on started as `gen`.
+/// A message from an add-on's reader thread, for the add-on started as `run_id`.
 struct Note {
     slot: usize,
-    gen: u32,
+    run_id: u32,
     event: Event,
 }
 
 struct Run {
-    gen: u32,
+    run_id: u32,
     process: HANDLE,
     out: Sender<String>,
     pipe: Arc<Pipe>,
@@ -149,7 +149,7 @@ pub struct Addons {
     job: HANDLE,
     tx: Sender<Note>,
     rx: Receiver<Note>,
-    gen: u32,
+    run_id: u32,
 }
 
 impl Addons {
@@ -160,10 +160,10 @@ impl Addons {
                 .iter()
                 .map(|entry| Slot { entry, run: None, wanted: false, status: String::new(), options: Vec::new(), crashes: Vec::new(), given_up: false, dot: None, last_show: None })
                 .collect(),
-            job: make_job().unwrap_or_default(),
+            job: make_job().inspect_err(|e| util::log(format!("addons: no job object: {e}"))).unwrap_or_default(),
             tx,
             rx,
-            gen: 0,
+            run_id: 0,
         }
     }
 
@@ -174,10 +174,6 @@ impl Addons {
     /// Ids that are switched on, for the settings.
     pub fn wanted_ids(&self) -> Vec<String> {
         self.slots.iter().filter(|s| s.wanted).map(|s| s.entry.id.to_string()).collect()
-    }
-
-    pub fn running(&self, i: usize) -> bool {
-        self.slots[i].run.is_some()
     }
 
     /// The colour of the notch's dot, if an add-on wants one.
@@ -222,14 +218,14 @@ impl Addons {
             // Suspended until it's in the job, so it can't outlive Brim.
             CreateProcessW(&HSTRING::from(exe.as_os_str()), Some(PWSTR(cmd.as_mut_ptr())), None, None, false, CREATE_SUSPENDED, None, &dir, &si, &mut pi)
                 .map_err(|e| format!("Couldn't start it: {}", e.message()))?;
-            if !self.job.is_invalid() {
-                let _ = AssignProcessToJobObject(self.job, pi.hProcess);
+            if let Err(e) = AssignProcessToJobObject(self.job, pi.hProcess) {
+                util::log(format!("addon {}: not in the job: {e}", entry.id));
             }
             ResumeThread(pi.hThread);
             let _ = CloseHandle(pi.hThread);
         }
-        self.gen += 1;
-        let gen = self.gen;
+        self.run_id += 1;
+        let run_id = self.run_id;
         let (out, out_rx) = channel::<String>();
         let writer = pipe.clone();
         std::thread::spawn(move || {
@@ -246,12 +242,12 @@ impl Addons {
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             }
             serve(reader, child, entry, dir, welcome, |event| {
-                let _ = tx.send(Note { slot: i, gen, event });
+                let _ = tx.send(Note { slot: i, run_id, event });
                 util::post(WM_ADDON);
             });
         });
         let s = &mut self.slots[i];
-        s.run = Some(Run { gen, process: pi.hProcess, out, pipe, ready: false });
+        s.run = Some(Run { run_id, process: pi.hProcess, out, pipe, ready: false });
         s.status = "Starting…".into();
         s.options.clear();
         s.dot = None;
@@ -317,7 +313,7 @@ impl Addons {
     pub fn next(&mut self) -> Option<Reaction> {
         let note = self.rx.try_recv().ok()?;
         let s = &mut self.slots[note.slot];
-        if s.run.as_ref().is_none_or(|r| r.gen != note.gen) {
+        if s.run.as_ref().is_none_or(|r| r.run_id != note.run_id) {
             // From a run that was already stopped.
             return Some(Reaction::None);
         }

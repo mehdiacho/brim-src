@@ -185,6 +185,8 @@ pub enum Hit {
     Prev,
     PlayPause,
     Next,
+    Shuffle,
+    Repeat,
     Seek,
     Page(u8),
     FocusToggle,
@@ -1751,6 +1753,24 @@ impl App {
                     m.playing = !m.playing;
                 }
                 let _ = self.media_tx.send(cmd);
+            }
+            // Flipped here at once, like play and pause; the next poll confirms it.
+            Hit::Shuffle => {
+                if let Some(on) = self.media.as_mut().and_then(|m| m.shuffle.as_mut()) {
+                    *on = !*on;
+                    let _ = self.media_tx.send(Cmd::Shuffle(*on));
+                }
+            }
+            Hit::Repeat => {
+                use crate::media::Repeat;
+                if let Some(r) = self.media.as_mut().and_then(|m| m.repeat.as_mut()) {
+                    *r = match r {
+                        Repeat::Off => Repeat::List,
+                        Repeat::List => Repeat::Track,
+                        Repeat::Track => Repeat::Off,
+                    };
+                    let _ = self.media_tx.send(Cmd::Repeat(*r));
+                }
             }
             Hit::Seek => {}
             Hit::Page(i) => self.set_page(i as usize),

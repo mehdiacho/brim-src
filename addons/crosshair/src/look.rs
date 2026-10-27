@@ -100,11 +100,6 @@ impl Look {
             _ => right.min(left).min(down).min(up).min(dot(t.max(1.0))),
         }
     }
-
-    pub fn rgb_hex(&self) -> String {
-        let [r, g, b] = RGB[self.colour];
-        format!("#{r:02x}{g:02x}{b:02x}")
-    }
 }
 
 /// Signed distance to a box of half-size (hw, hh) at the origin.
