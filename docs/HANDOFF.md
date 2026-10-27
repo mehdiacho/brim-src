@@ -162,6 +162,10 @@ environment just for the launch and remove it straight after:
 5. `git tag -a vX.Y.Z -m "Brim X.Y.Z" <commit>; git push origin vX.Y.Z`
 6. Restart Brim, and write the work-log entry.
 
+`packaging\ship.ps1` does steps 2–6 in one go (all but the work-log entry), after running
+`cargo test --release`, and stops at the first failure. Put the notes in
+`packaging\notes-<version>.txt` or pass `-Notes`.
+
 Releases so far: 0.1.0 and 0.1.1 (2026-10-23), 0.2.0 (parity, 2026-10-24) and 0.3.0
 (notifications, shapes and click-through, 2026-10-24) and 0.4.0 (lyrics view, the resting bar
 and its settings, page tabs, 2026-10-26).

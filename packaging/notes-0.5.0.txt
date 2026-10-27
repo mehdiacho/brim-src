@@ -1,0 +1,1 @@
+Notch studio for shaping the notch and adding modules (weather first). Add-ons, starting with a crosshair. Pair an Android phone to see its notifications, battery and music. Downloads, calls and screen recording now show live in the notch, with new Sun layouts. Notification history is kept across restarts, and you can reply with emoji.
