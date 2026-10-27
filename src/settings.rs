@@ -3,6 +3,7 @@
 use crate::bubble::ToastStyle;
 use crate::together::Together;
 use crate::gfx::Font;
+use crate::modules::{Kind, Prefs, Slot};
 use crate::shape::{Roundness, Shape};
 use crate::util::{data_dir, save_text};
 
@@ -59,20 +60,29 @@ pub struct Settings {
     /// Dragged into a corner, the notch floats there as an island; otherwise it wraps round the
     /// corner on its way to the next edge.
     pub corner_island: bool,
+    /// How much taller than usual the bar is, DIPs (below zero, shorter). Kept between
+    /// `BAR_HEIGHT_MIN` and `BAR_HEIGHT_MAX`.
+    pub bar_height: i32,
+    /// The bar's corner radius in DIPs, or -1 for the Corners preset (`roundness`).
+    pub corner: i32,
+    /// The modules that are on and their slots in the bar, and each module's own settings.
+    pub modules: Vec<(Kind, Slot)>,
+    pub prefs: Prefs,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round, banners: false, toast_style: ToastStyle::Notch, lyrics_view: false, bar_battery: true, bar_percent: false, bar_time: true, bar_date: false, bar_record: true, bar_rim: false, bar_width: 0, together: Together::Stacked, font: Font::SegoeVariable, open_on: OpenOn::Hover, peek: true, notch_edge: crate::edge::Edge::Top, notch_x: 0.0, corner_island: false }
+        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round, banners: false, toast_style: ToastStyle::Notch, lyrics_view: false, bar_battery: true, bar_percent: false, bar_time: true, bar_date: false, bar_record: true, bar_rim: false, bar_width: 0, together: Together::Stacked, font: Font::SegoeVariable, open_on: OpenOn::Hover, peek: true, notch_edge: crate::edge::Edge::Top, notch_x: 0.0, corner_island: false, bar_height: 0, corner: -1, modules: Vec::new(), prefs: Prefs::new() }
     }
 }
 
 impl Settings {
     pub fn load() -> Self {
+        std::fs::read_to_string(data_dir().join("settings.txt")).map_or_else(|_| Self::default(), |t| Self::parse(&t))
+    }
+
+    fn parse(text: &str) -> Self {
         let mut s = Self::default();
-        let Ok(text) = std::fs::read_to_string(data_dir().join("settings.txt")) else {
-            return s;
-        };
         for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
             let (k, v) = (k.trim(), v.trim());
@@ -109,6 +119,12 @@ impl Settings {
                 "notch_x" => s.notch_x = v.parse::<f32>().ok().filter(|x| x.is_finite()).unwrap_or(0.0).clamp(-0.5, 0.5),
                 "peek" => s.peek = on,
                 "corner_island" => s.corner_island = on,
+                "bar_height" => s.bar_height = tidy_height(v.parse().unwrap_or(0)),
+                "corner" => s.corner = v.parse::<i32>().unwrap_or(-1).clamp(-1, CORNER_MAX),
+                "modules" => s.modules = crate::modules::parse_list(v),
+                _ if k.starts_with("mod.") => {
+                    s.prefs.insert(k.to_string(), v.to_string());
+                }
                 _ => {}
             }
         }
@@ -120,9 +136,10 @@ impl Settings {
         self.toast_style.extra_width().max(self.together.extra_width())
     }
 
-    pub fn save(&self) {
+    /// The lines of settings.txt.
+    fn text(&self) -> String {
         let text = format!(
-            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\ntoast_style={}\nlyrics_view={}\nbar_battery={}\nbar_percent={}\nbar_time={}\nbar_date={}\nbar_record={}\nbar_rim={}\nbar_width={}\ntogether={}\nfont={}\nopen_on={}\npeek={}\nnotch_edge={}\nnotch_x={}\ncorner_island={}\n",
+            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\ntoast_style={}\nlyrics_view={}\nbar_battery={}\nbar_percent={}\nbar_time={}\nbar_date={}\nbar_record={}\nbar_rim={}\nbar_width={}\ntogether={}\nfont={}\nopen_on={}\npeek={}\nnotch_edge={}\nnotch_x={}\ncorner_island={}\nbar_height={}\ncorner={}\nmodules={}\n",
             self.minimal as u8,
             self.mascot as u8,
             self.auto_download as u8,
@@ -149,9 +166,20 @@ impl Settings {
             self.peek as u8,
             self.notch_edge.key(),
             self.notch_x,
-            self.corner_island as u8
+            self.corner_island as u8,
+            self.bar_height,
+            self.corner,
+            crate::modules::list_key(&self.modules)
         );
-        save_text("settings.txt", &text);
+        let mut text = text;
+        for (k, v) in &self.prefs {
+            text.push_str(&format!("{k}={v}\n"));
+        }
+        text
+    }
+
+    pub fn save(&self) {
+        save_text("settings.txt", &self.text());
     }
 
     pub fn bar_battery_index(&self) -> usize {
@@ -223,6 +251,17 @@ pub fn tidy_width(w: i32) -> i32 {
     ((w as f32 / BAR_WIDTH_STEP as f32).round() as i32 * BAR_WIDTH_STEP).clamp(BAR_WIDTH_MIN, BAR_WIDTH_MAX)
 }
 
+/// The height setting's range and step, DIPs, on the bar's usual 26.
+pub const BAR_HEIGHT_MIN: i32 = -6;
+pub const BAR_HEIGHT_MAX: i32 = 10;
+pub const BAR_HEIGHT_STEP: i32 = 2;
+/// The largest corner radius the studio offers; past half the bar's height it changes nothing.
+pub const CORNER_MAX: i32 = 18;
+
+pub fn tidy_height(h: i32) -> i32 {
+    ((h as f32 / BAR_HEIGHT_STEP as f32).round() as i32 * BAR_HEIGHT_STEP).clamp(BAR_HEIGHT_MIN, BAR_HEIGHT_MAX)
+}
+
 /// The bar's battery and clock, each one menu choice over its two switches.
 pub const BAR_BATTERY_LABELS: &[&str] = &["Off", "Icon", "Icon and %"];
 pub const BAR_CLOCK_LABELS: &[&str] = &["Off", "Time", "Date and time"];
@@ -268,6 +307,20 @@ mod tests {
         // Anything unknown, including no line at all, keeps the old behaviour.
         assert_eq!(OpenOn::parse(""), OpenOn::Hover);
         assert!(Settings::default().peek);
+    }
+
+    #[test]
+    fn studio_settings_round_trip() {
+        let mut s = Settings::default();
+        assert_eq!((s.bar_height, s.corner), (0, -1));
+        s.bar_height = tidy_height(7);
+        s.corner = 4;
+        s.modules = vec![(Kind::Network, Slot::Left), (Kind::Stopwatch, Slot::Right)];
+        s.prefs.insert("mod.weather.place".into(), "Lyon".into());
+        let back = Settings::parse(&s.text());
+        assert_eq!((back.bar_height, back.corner, back.modules.clone()), (8, 4, s.modules.clone()));
+        assert_eq!(back.prefs.get("mod.weather.place").map(String::as_str), Some("Lyon"));
+        assert_eq!((tidy_height(-99), tidy_height(99)), (BAR_HEIGHT_MIN, BAR_HEIGHT_MAX));
     }
 
     #[test]

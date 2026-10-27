@@ -155,6 +155,7 @@ pub enum Page {
     Shelf,
     Todo,
     History,
+    Studio,
 }
 
 impl Page {
@@ -167,12 +168,14 @@ impl Page {
             Page::Shelf => "Shelf",
             Page::Todo => "To-do",
             Page::History => "Notifications",
+            Page::Studio => "Studio",
         }
     }
 }
 
-/// History last, so saved page numbers keep their pages; the wheel wraps round from it to Media.
-pub const PAGES: [Page; 6] = [Page::Media, Page::Focus, Page::Water, Page::Shelf, Page::Todo, Page::History];
+/// New pages go last, so saved page numbers keep their pages; the wheel wraps round from the
+/// studio to Media.
+pub const PAGES: [Page; 7] = [Page::Media, Page::Focus, Page::Water, Page::Shelf, Page::Todo, Page::History, Page::Studio];
 
 /// Everything clickable. The drawing code registers each with its rectangle as it draws.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -216,6 +219,7 @@ pub enum Hit {
     Lyrics(crate::nudge::NudgeHit),
     /// Split the Media page for the lyrics, or put it back.
     LyricsView,
+    Studio(crate::studio::StudioHit),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -325,6 +329,9 @@ pub struct App {
     pub pomodoro: Pomodoro,
     pub water: Water,
     pub todo: Todo,
+    pub studio: crate::studio::Studio,
+    /// The modules the bar shows, made only for the ones that are on.
+    pub modules: crate::modules::Modules,
     pub shelf: Shelf,
     pub mascot: Mascot,
     pub ambient: crate::fx::Ambient,
@@ -422,6 +429,7 @@ impl App {
 
             let mut settings = Settings::load();
             crate::draw::set_widen(settings.bar_width);
+            crate::draw::set_taller(settings.bar_height);
             let (x, y, pw, ph, scale, spot) = placement(&settings, settings.notch_edge.base());
             let hwnd = CreateWindowExW(
                 // Layered so that WS_EX_TRANSPARENT can make the resting notch click-through.
@@ -470,6 +478,7 @@ impl App {
 
             let now = Instant::now();
             let page = settings.page.min(PAGES.len() - 1);
+            let modules = crate::modules::Modules::new(&settings.modules, &settings.prefs);
             let (day, minute) = local_now();
             let mut app = Self {
                 hwnd,
@@ -531,6 +540,8 @@ impl App {
                 pomodoro: Pomodoro::new(),
                 water: Water::load(),
                 todo: Todo::load(),
+                studio: Default::default(),
+                modules,
                 shelf: Shelf::load(),
                 mascot: Mascot::default(),
                 ambient: Default::default(),
@@ -564,11 +575,11 @@ impl App {
         }
     }
 
-    fn springs(&mut self) -> [&mut Spring; 27] {
+    fn springs(&mut self) -> [&mut Spring; 28] {
         let [float, wrap] = self.mover.springs();
         let [bl, bt, bw, bh, ba] = self.bubble.springs();
         let [lit, aside, cue] = self.reach.springs();
-        let [o0, o1, o2, o3, o4, o5] = &mut self.tab_open;
+        let [o0, o1, o2, o3, o4, o5, o6] = &mut self.tab_open;
         [
             &mut self.round,
             &mut self.see_through,
@@ -587,6 +598,7 @@ impl App {
             o3,
             o4,
             o5,
+            o6,
             bl,
             bt,
             bw,
@@ -620,7 +632,7 @@ impl App {
     fn keep_open(&self) -> bool {
         // A seek only counts while it still holds the capture: one whose button-up never came
         // (capture taken away mid-drag) mustn't pin the panel open.
-        (self.todo.form.is_some() && self.focused) || self.drag_over || (self.seek.is_some() && self.capturing())
+        ((self.todo.form.is_some() || self.studio.field.is_some()) && self.focused) || self.drag_over || (self.seek.is_some() && self.capturing())
     }
 
     fn capturing(&self) -> bool {
@@ -667,7 +679,7 @@ impl App {
         let pad = |p| if p == crate::draw::BarPart::Record { crate::draw::RECORD_PAD } else { crate::draw::BAR_PAD };
         let inner: f32 = parts.iter().map(|p| p.1).sum::<f32>() + crate::draw::BAR_GAP * (parts.len() - 1) as f32;
         let spare = crate::draw::widen().max(0.0);
-        Some(((pad(first) + inner + pad(last)).max(crate::draw::BAR_MIN_W) + spare, SIZE_LIVE.1))
+        Some(((pad(first) + inner + pad(last)).max(crate::draw::BAR_MIN_W) + spare, crate::draw::bar_h()))
     }
 
     /// The open panel's width: wider while the Media page is split for the lyrics.
@@ -1199,6 +1211,11 @@ impl App {
                 self.on_network();
             }
             T_COLLAPSE => {
+                // Opened from the tray: wait a little for the pointer to come.
+                if self.studio_held() {
+                    unsafe { SetTimer(hwnd, T_COLLAPSE, 500, None) };
+                    return;
+                }
                 if self.keep_open() {
                     unsafe {
                         let _ = KillTimer(hwnd, T_COLLAPSE);
@@ -1273,6 +1290,11 @@ impl App {
         if now != self.now {
             self.now = now;
             self.on_minute(now.0, now.1);
+        }
+        // Modules cost nothing while hidden, and redraw only when what they show changes.
+        if !self.hidden && self.modules.poll() {
+            self.dirty = true;
+            self.retarget();
         }
         if !self.hidden {
             unsafe {
@@ -1426,7 +1448,7 @@ impl App {
         self.dirty = true;
     }
 
-    fn show_page(&mut self, page: Page) {
+    pub fn show_page(&mut self, page: Page) {
         if let Some(i) = PAGES.iter().position(|p| *p == page) {
             self.set_page(i);
         }
@@ -1471,6 +1493,8 @@ impl App {
     /// The pointer moved to (wx, wy), window DIPs.
     fn mouse_move(&mut self, wx: f32, wy: f32, left: bool) {
         let (x, y) = self.to_content(wx, wy);
+        // The pointer got here, so the tray's wait for it is over.
+        self.studio.held = None;
         if !left && (self.seek.is_some() || self.press.is_some()) {
             // The button came up somewhere this window never heard about (capture taken away, a
             // secure desktop): drop the gesture rather than seek or drag with no button held.
@@ -1808,6 +1832,7 @@ impl App {
             }
             Hit::Lyrics(n) => self.nudge_click(n),
             Hit::LyricsView => self.toggle_lyrics_view(),
+            Hit::Studio(h) => self.studio_click(h),
         }
         if !matches!(h, Hit::WaterReset) {
             self.water.confirm_reset = false;
@@ -1896,7 +1921,11 @@ impl App {
                 match cmd {
                     tray::ID_SHAPE => s.shape = s.shape.next(),
                     tray::ID_EARS => s.ears = !s.ears,
-                    _ => s.roundness = s.roundness.next(),
+                    _ => {
+                        s.roundness = s.roundness.next();
+                        // Picking a preset clears the studio's own radius.
+                        s.corner = -1;
+                    }
                 }
                 s.save();
                 self.retarget();
@@ -1918,6 +1947,7 @@ impl App {
                 self.settings.save();
             }
             tray::ID_MOVE => self.start_moving(),
+            tray::ID_STUDIO => self.open_studio(),
             tray::ID_PEEK => {
                 self.settings.peek = !self.settings.peek;
                 self.settings.save();
@@ -2115,6 +2145,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 } else if a.todo.form.is_some() {
                     a.close_todo_form();
                     a.dirty = true;
+                } else if a.studio.field.is_some() {
+                    a.close_studio_field();
+                    a.dirty = true;
                 }
             });
             Some(())
@@ -2194,6 +2227,16 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_KEYDOWN if a.focused && a.todo.form.is_some() => {
                 let handled = a.todo_key(wp.0 as u16);
+                a.dirty = true;
+                handled
+            }
+            WM_CHAR if a.focused && a.studio.field.is_some() => {
+                a.studio_char(wp.0 as u16);
+                a.dirty = true;
+                true
+            }
+            WM_KEYDOWN if a.focused && a.studio.field.is_some() => {
+                let handled = a.studio_key(wp.0 as u16);
                 a.dirty = true;
                 handled
             }

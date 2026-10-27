@@ -50,6 +50,18 @@ pub fn widen() -> f32 {
     WIDEN.load(Ordering::Relaxed) as f32
 }
 
+/// The height setting (`Settings::bar_height`), DIPs, kept here like the width.
+static TALLER: AtomicI32 = AtomicI32::new(0);
+
+pub fn set_taller(h: i32) {
+    TALLER.store(h, Ordering::Relaxed);
+}
+
+/// The bar's height: the live notch's, moved by the height setting.
+pub fn bar_h() -> f32 {
+    SIZE_LIVE.1 + TALLER.load(Ordering::Relaxed) as f32
+}
+
 /// The open panel's width, before the lyrics column widens it.
 pub fn panel_w() -> f32 {
     SIZE_EXPANDED.0 + widen()
@@ -92,7 +104,7 @@ const TAB_NAME_PAD: f32 = 10.0;
 
 /// Middle of the record at the right end of a bar `w` wide.
 fn record_centre(w: f32) -> (f32, f32) {
-    (CX + w / 2.0 - RECORD_PAD - RING_R - 1.0, SIZE_LIVE.1 / 2.0)
+    (CX + w / 2.0 - RECORD_PAD - RING_R - 1.0, bar_h() / 2.0)
 }
 
 /// What the collapsed bar can show, left to right.
@@ -101,6 +113,8 @@ pub enum BarPart {
     Battery,
     Clock,
     Record,
+    /// A module from the notch studio.
+    Module(crate::modules::Kind),
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -136,6 +150,7 @@ impl Page {
             Page::Shelf => Icon::Glyph("\u{E7B8}"),
             Page::Todo => Icon::Glyph("\u{E9D5}"),
             Page::History => Icon::Glyph("\u{EA8F}"),
+            Page::Studio => Icon::Glyph("\u{E771}"),
         }
     }
 }
@@ -173,7 +188,7 @@ impl App {
         (o.x, o.w, o.h, o.rx.min(o.ry))
     }
 
-    fn a(&self, c: D2D1_COLOR_F) -> D2D1_COLOR_F {
+    pub fn a(&self, c: D2D1_COLOR_F) -> D2D1_COLOR_F {
         with_alpha(c, self.canvas.alpha.get())
     }
 
@@ -519,7 +534,7 @@ impl App {
     fn draw_shared_art(&self) {
         let (from, r0) = self.live_art();
         let under = if self.timer_place() == Place::Under { crate::together::UNDER_H } else { 0.0 };
-        let live_h = if self.shape() == Shape::Sun { SUN_LIVE.1 } else { SIZE_LIVE.1 + under };
+        let live_h = if self.shape() == Shape::Sun { SUN_LIVE.1 } else { bar_h() + under };
         let k = ((self.h.x - live_h) / (SIZE_EXPANDED.1 - live_h)).clamp(0.0, 1.0);
         let mut to = self.media_art();
         to.left -= self.spread();
@@ -570,7 +585,7 @@ impl App {
     /// on the left, the time (with the date before it) in the middle and, with music, a record
     /// turning at the right end with the art as its label. Each part can be turned off. A bar set
     /// wider shares the extra room out between the parts, or either side of a lone one.
-    fn draw_bar(&self, music: bool) {
+    pub fn draw_bar(&self, music: bool) {
         let Some((w, h)) = self.bar_size(music) else { return };
         let parts = self.bar_parts(music);
         let fonts = &self.gfx.fonts;
@@ -594,6 +609,11 @@ impl App {
                     self.text(time, &fonts.osd, rect(x + dw, 0.0, pw - dw + 2.0, h), WHITE);
                 }
                 BarPart::Record => self.draw_record(w),
+                BarPart::Module(k) => {
+                    if let Some(m) = self.modules.get(k) {
+                        self.draw_face(&m.face(), x, 0.0, pw, h);
+                    }
+                }
             }
             x += pw + gap;
 
@@ -611,6 +631,14 @@ impl App {
         let s = &self.settings;
         let fonts = &self.gfx.fonts;
         let mut parts = Vec::new();
+        // Modules don't fit the half-sun, which has no bar.
+        let modules = |slot| -> Vec<(BarPart, f32)> {
+            if self.shape() == Shape::Sun {
+                return Vec::new();
+            }
+            self.modules.in_slot(slot).map(|(k, m)| (BarPart::Module(k), self.face_width(&m.room()).max(self.face_width(&m.face())))).collect()
+        };
+        parts.extend(modules(crate::modules::Slot::Left));
         if let Some(b) = self.battery.filter(|_| s.bar_battery) {
             let pct = if s.bar_percent { 4.0 + self.width(&format!("{}%", b.percent), &fonts.body) } else { 0.0 };
             parts.push((BarPart::Battery, BATTERY_W + 2.0 + pct));
@@ -621,6 +649,7 @@ impl App {
             let dw = if date.is_empty() { 0.0 } else { self.width(date, &fonts.body) + if time.is_empty() { 0.0 } else { 5.0 } };
             parts.push((BarPart::Clock, tw + dw));
         }
+        parts.extend(modules(crate::modules::Slot::Right));
         if music && s.bar_record {
             parts.push((BarPart::Record, 2.0 * (RING_R + 1.0)));
         }
@@ -708,6 +737,7 @@ impl App {
                 self.draw_title(crate::history::TITLE, None, None);
                 self.draw_history();
             }
+            Page::Studio => self.draw_studio(),
         }
         unsafe { self.gfx.dc.SetTransform(&self.canvas.base.get()) };
         self.canvas.off_x.set(0.0);
