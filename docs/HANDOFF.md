@@ -99,6 +99,7 @@ without the lock. A test that crashes lets go of it by itself. New live scripts 
 | `banner-test.ps1`, `banners-brim-test.ps1` | "Hide Windows banners" |
 | `history-test.ps1` | the Notifications page |
 | `fake-phone.ps1 [-Exe path]` (pwsh 7; `qr-decode.js` reads the QR back) | the Android companion's Brim side on loopback: pairing window and QR, a pwsh "phone" that pairs, sends a notification, battery and media, the close button dismissing on the phone, refused pairings, and resume after a restart; shots in `bench\live\fake-phone\` |
+| `phone-test.ps1 [-Exe path] [-Adb path]` (pwsh 7; the app installed on a phone on adb) | the companion end to end on a real phone: `adb reverse` to a loopback Brim, pairing by link, notification access, a notification shown and dismissed on the phone by the close button, reconnect after a restart; clears the app's access and data afterwards; shots in `bench\live\phone\` |
 | `bubble-test.ps1 -Style split\|below\|bell [-Hover x,y] [-Click x,y]` | how a new notification appears; burst contact sheets |
 | `latency-test.ps1` | ms from toast sent to Brim seeing it (Brim must already run with `BRIM_LOG`) |
 | `dnd-watch.ps1`, `dnd_dump.ps1`, `quiet-check.ps1` | Do Not Disturb state (read-only) |

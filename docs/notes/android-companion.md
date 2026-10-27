@@ -272,6 +272,7 @@ src/companion/            Brim side, off unless paired
   qr.rs                     a small QR encoder (byte mode, levels L and M, versions 1–15)
   pairing.rs                the pairing window
 bench/live/fake-phone.ps1 a pwsh "phone" that pairs and sends notifications, for live tests
+bench/live/phone-test.ps1 the same end to end with the real app on a phone over adb
 ```
 
 **Same repo or a separate one?** The same repo for now.
@@ -301,7 +302,21 @@ and versioned in this doc.
   - junit wasn't cached, so `CryptoTest` didn't run under Gradle. The same checks ran on the plain
     JVM against the compiled classes, and all of them passed. They include a handshake run from
     both ends.
-  - Not yet run on a phone.
+- **On a phone.** `& .\bench\live\run.ps1 .\bench\live\phone-test.ps1` (pwsh 7) runs the app on a
+  real phone over adb, 11 checks. The app has to be installed first.
+  - A test Brim listens on loopback, and `adb reverse` carries the phone's own 127.0.0.1 to it, so
+    the firewall never asks.
+  - The script opens the `brim://pair` link in the app the way the camera would, grants
+    notification access, posts a notification with `cmd notification post`, and closes the toast.
+    Then it restarts Brim and waits for the phone to reconnect.
+  - Afterwards it revokes the app's access and clears its data. The app stays installed.
+  - Passed on 2026-10-27 on a Redmi Note 12 Pro (HyperOS), 11 of 11.
+  - HyperOS quirks found on the way:
+    - A listener granted while the app is stopped (a fresh install, or after `pm clear`) shows as
+      enabled but is never bound. Granting it again while the app runs binds it.
+    - HyperOS blocks `adb install` of a new package, so the APK was installed by hand.
+    - `dumpsys notification` keeps removed notifications in its archive. Use
+      `cmd notification list` to see live ones. There's no `cmd notification cancel`.
 
 ## Open questions
 
