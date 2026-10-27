@@ -132,7 +132,8 @@ impl App {
             self.round_button(Hit::Studio(more), x + 24.0 + 48.0 + 13.0, cy, 11.0, "\u{E710}", CHIP);
         };
         let signed = |v: i32| if v > 0 { format!("+{v}") } else { v.to_string() };
-        let third = cl() + 2.0 * (cr() - cl()) / 3.0 + 12.0;
+        // After the Height stepper, whatever the panel's width leaves.
+        let third = cl() + 334.0;
         let (row1, row2) = (100.0, 130.0);
 
         label("Width", cl(), row1);
@@ -148,7 +149,7 @@ impl App {
         let preset = if s.corner < 0 { Style::Ghost } else { Style::Plain };
         self.pill_button(Hit::Studio(StudioHit::Preset), rect(cl() + 168.0, row2 - 11.0, 140.0, 22.0), None, "Use the preset", preset);
         self.text("Ears", &fonts.osd, rect(third, row2 - 10.0, 60.0, 20.0), WHITE);
-        self.toggle_switch(Hit::Studio(StudioHit::Ears), rect(cr() - 36.0, row2 - 9.0, 36.0, 18.0), s.ears, GREEN, "\u{E7C3}");
+        self.toggle_switch(Hit::Studio(StudioHit::Ears), rect(cr() - 36.0, row2 - 9.0, 36.0, 18.0), s.ears, GREEN, "\u{E73E}");
     }
 
     /// The resting notch at its true size, hanging from a strip that stands for the screen's
@@ -231,7 +232,7 @@ impl App {
                 None => self.text(k.hint(), &fonts.small, line, with_alpha(GREY, 0.8)),
             }
         }
-        let tip = "Left sits before the battery, right after the clock";
+        let tip = "Left or right end of the bar";
         self.text(tip, &fonts.small, rect(cl() + col_w + 16.0, ROW_TOP + 2.0 * ROW_H + 9.0, col_w, 16.0), with_alpha(GREY, 0.7));
     }
 

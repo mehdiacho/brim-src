@@ -55,10 +55,10 @@ impl Kind {
     pub fn hint(self) -> &'static str {
         match self {
             Kind::Stopwatch => "Time anything",
-            Kind::System => "Processor and memory in use",
-            Kind::Network => "Download and upload speed",
-            Kind::Calendar => "Your next event, from an iCal link",
-            Kind::Weather => "Temperature and sky, no key needed",
+            Kind::System => "Processor and memory",
+            Kind::Network => "Download and upload",
+            Kind::Calendar => "Next event, from an iCal link",
+            Kind::Weather => "Temperature and sky",
         }
     }
 
