@@ -1,0 +1,284 @@
+# Brim companion for Android
+
+Design notes for an Android app that pairs with Brim on the PC. The aim, in Mehdi's words: an Android
+app that syncs with Brim, mirrors the phone's notifications and, once it's far enough along, mirrors
+the screen too, so any Android phone gets the Mac/iPhone kind of continuity on Windows.
+
+Written 2026-10-27 (session `f8f9f3cf`). Stage 1 is being built on branch
+`claude/android-companion-fca2f8`. The rest is a plan.
+
+## Ground rules
+
+- **Nothing leaves the LAN.** No cloud relay, no account, no telemetry. The phone and the PC talk
+  to each other directly, or not at all.
+- **Notification text is private.** It is encrypted on the wire, never logged (Brim's log records
+  the package name and the event, never the title or text), and kept only in memory, the same as
+  Windows' own notifications in Brim.
+- **Off unless paired.** Brim opens no port, advertises nothing and starts no thread until the
+  user pairs a phone. "Forget phone" closes it all again.
+- **No copied code.** Phone Link, Nusa, KDE Connect and scrcpy are references for what is
+  possible. scrcpy is Apache-2.0, so code taken from it would have to carry its licence and
+  notices. The plan below doesn't need any of it.
+
+## Pairing
+
+1. In Brim: tray menu → **Pair a phone…**. Brim makes its long-term key if it doesn't have one yet,
+   starts listening, advertises itself over mDNS, and shows a window with a QR code. The window
+   also prints the address and port, for typing in by hand if the camera can't be used.
+2. The QR holds a URI:
+
+   ```
+   brim://pair?v=1&h=192.168.0.10,10.5.0.2&p=47821&k=<Brim's public key>&s=<one-time secret>&n=<PC name>
+   ```
+
+   - `h`: every LAN IPv4 address of the PC, in order. The phone tries each.
+   - `k`: Brim's static P-256 public key (X‖Y, 64 bytes, base64url).
+   - `s`: a 16-byte random secret, base64url. It is good for one pairing and dies when the window
+     closes, or after 10 minutes.
+3. The phone scans the code with the Google code scanner, which needs no CAMERA permission, the
+   same way Tether does it. It connects and runs the handshake in pairing mode with `s` as the
+   pre-shared key. A phone without the secret can't pair. A Brim without the private key for `k`
+   can't finish the handshake, so the phone knows it reached the right PC.
+4. Both sides keep what they learnt:
+   - Brim keeps the phone's public key, its name and a 32-byte pair key.
+   - The phone keeps Brim's public key, its addresses, port and name, and the same pair key.
+
+   Brim says "Paired with Pixel 8" in the notch.
+
+**Reconnecting.** The phone tries the addresses it remembers first. If none answer (DHCP gave the
+PC a new address), it browses mDNS for `_brim._tcp` and picks the instance whose `id` TXT record
+matches the fingerprint of the key it paired with. A name alone proves nothing: the handshake does
+the proving.
+
+**Where keys live.**
+- **Brim:** its private key is stored in `%LOCALAPPDATA%\Brim\companion.txt`, encrypted with
+  DPAPI, so only the same Windows user can read it.
+- **Phone:** in app-private storage, encrypted with a key that never leaves the Android Keystore.
+  A later version can do the ECDH inside the Keystore itself (API 31+).
+
+## Handshake and encryption
+
+The handshake is a Noise-style key agreement, built only from what each platform already has: CNG
+(`bcrypt.dll`) on Windows and `javax.crypto` on Android. That means no new crates or libraries.
+
+- **Primitives.** P-256 ECDH, SHA-256, HKDF-SHA256 and AES-256-GCM.
+- **Framing.** Every frame is a 4-byte big-endian length followed by the payload, at most 1 MiB.
+
+Notation: `P` and `B` are the phone's and Brim's static key pairs; `e` and `f` are fresh ephemeral
+pairs for the phone and for Brim.
+
+1. Phone → Brim, plaintext JSON: `{"v":1,"mode":"pair"|"resume","id":P.pub,"e":e.pub}`.
+2. Brim decides whether to go on:
+   - in **pair** mode, only while the pairing window is open, with the QR secret as `psk`;
+   - in **resume** mode, only if `P.pub` is a paired phone, with that phone's pair key as `psk`.
+
+   Otherwise it closes the connection without saying why.
+3. Brim → phone, plaintext JSON: `{"v":1,"e":f.pub}`.
+4. Both sides compute:
+
+   ```
+   ee = DH(e, f)   es = DH(e, B)   se = DH(P, f)
+   th  = SHA-256("brim-companion/1" ‖ P.pub ‖ e.pub ‖ B.pub ‖ f.pub)
+   okm = HKDF-SHA256(salt = psk, ikm = ee ‖ es ‖ se, info = th, 96 bytes)
+   k_up = okm[0..32]  (phone → Brim)   k_down = okm[32..64]  (Brim → phone)   pair key = okm[64..96]
+   ```
+
+   - `es` proves Brim holds `B`.
+   - `se` proves the phone holds `P`.
+   - `ee` gives forward secrecy.
+   - `psk` binds the pairing to the QR code, and a later session to the earlier pairing.
+
+   The pair key is only stored in pair mode.
+5. From here on, every frame is AES-256-GCM sealed under the sender's key. The nonce is 4 zero
+   bytes followed by a 64-bit big-endian counter, starting at 0 and kept per direction. A counter
+   is never reused, because a new connection means new keys.
+6. The phone's first sealed frame is `hello` and Brim answers `welcome`. If the keys don't match,
+   the first frame fails to open and the connection closes.
+
+**Why not TLS?** TLS with pinned self-signed certificates would also work. In Rust it means rustls
+plus ring (both are in the cargo cache, so they're one approval away), or SChannel, which is
+painful. The handshake above is about 300 lines on each side and has no dependencies. But it is
+hand-rolled, so a review is worth having before release. Moving to Noise proper (`snow` in Rust,
+noise-java on Android) would cost little later, because the framing stays the same.
+
+## Transport
+
+- **Wire.** TCP on the LAN. Brim listens on port 47821, or on any free port if that one is taken;
+  the QR and the mDNS record say which. TCP rather than WebSocket: there's no browser on either end,
+  so WebSocket would only add framing.
+- **Keep-alive.** The phone sends `ping` every 30 s. Brim drops a connection after 75 s of
+  silence, and the phone reconnects with backoff (1, 2, 5, 10, 30 s).
+  - The phone's foreground service holds the socket, and the NotificationListenerService
+    keeps the process alive.
+  - Doze can delay the socket. That's acceptable for stage 1, because Wi-Fi stays up with the
+    screen off on most phones.
+- **Windows Firewall.** The first time Brim listens on all interfaces, Windows asks whether to allow
+  Brim on private networks. Mehdi needs to say yes once. Live tests bind to 127.0.0.1 only
+  (`BRIM_COMPANION_BIND`), so they never raise that dialog.
+- **Bluetooth.** An RFCOMM fallback, for when there's no shared Wi-Fi, comes later. It would carry
+  the same frames, so only the socket changes.
+
+## Messages
+
+JSON objects in sealed frames, each with a `"t"` type.
+
+Phone → Brim:
+
+| `t` | Fields | Stage |
+|---|---|---|
+| `hello` | `name`, `model`, `app` (companion version) | 1 |
+| `notif` | `key`, `pkg`, `app`, `title`, `text`, `when` (ms), `icon` (base64 PNG, 96 px), `actions` (labels), `reply` (index of the action with a RemoteInput, or -1), `sticky` | 1 (actions and reply: 2) |
+| `removed` | `key` | 1 |
+| `battery` | `level` (0–100), `charging` | 1 |
+| `media` | `title`, `artist`, `album`, `playing`, `pos`, `dur` (seconds); no fields means nothing is playing | 1 |
+| `ping` | | 1 |
+| `clip` | `text` | 2 |
+| `file` | `name`, `size`, then chunks | 2 |
+
+Brim → phone:
+
+| `t` | Fields | Stage |
+|---|---|---|
+| `welcome` | `name` (PC name) | 1 |
+| `dismiss` | `key`: cancel it on the phone | 1 |
+| `open` | `key`: fire its content intent | 1 |
+| `media_cmd` | `c`: `toggle`, `next` or `prev` | 1 |
+| `pong` | | 1 |
+| `action` | `key`, `i`, `text` (for a reply) | 2 |
+| `clip` | `text` | 2 |
+
+## Stage 1: notifications, battery, status, now playing (being built)
+
+**Phone.**
+- A `NotificationListenerService` sends `notif` for posted notifications and `removed` when they
+  go. It skips:
+  - ongoing and group-summary notifications;
+  - the companion's own notification;
+  - anything the user turned off per app (the companion's settings list apps with a switch each,
+    all on at first).
+- When Brim says `dismiss`, it calls `cancelNotification(key)`. When Brim says `open`, it sends
+  the content intent. On Android 14+, starting an activity from the background needs the BAL
+  opt-in, so stage 1 only promises the dismiss.
+- Battery comes from the sticky `ACTION_BATTERY_CHANGED` broadcast, sent when the level changes.
+- Now playing comes from `MediaSessionManager.getActiveSessions(listenerComponent)`, which the
+  notification-listener permission allows. Media commands go back through the
+  `MediaController`'s transport controls.
+
+**Brim.** The module is `src/companion/`. It does nothing until a phone is paired.
+- Phone notifications become ordinary `Toast`s, so they get the banner, the bubble styles, the
+  notifications page and Do Not Disturb holding for free.
+  - Each toast's `Activation` is `Phone(..)`.
+  - Its id has the top bit set, so it can't collide with the Windows listener's ids.
+- A click opens the notification on the phone. The close button dismisses it there too. When the
+  phone removes one, Brim drops it.
+- Battery and connection show as a pop-up like Bluetooth's: "Pixel 8 · Connected · 82%", and a
+  warning at 15%.
+- Phone now-playing is used when the PC has no media session of its own. It drives the live
+  activity and media page as usual, with no album art in stage 1, and play/pause/next/prev go back
+  to the phone.
+- Tray (ids 60–69):
+  - **Pair a phone…** (60);
+  - a status line (61: "Pixel 8 · Connected · 82%");
+  - **Forget phone** (62).
+
+## Stage 2: replies, clipboard, files
+
+- **Quick replies.** If a notification has an action with a `RemoteInput`, it maps to the toast's
+  reply box (`Reply` with `Activation::Phone`). The phone fills the RemoteInput through
+  `RemoteInput.addResultsToIntent` and sends the action's PendingIntent. This is how Wear OS and
+  Android Auto reply, and it works for WhatsApp, Messages, Telegram and Signal. The rest of the
+  wire is already in place.
+- **Clipboard.**
+  - **PC → phone:** Brim watches `AddClipboardFormatListener` and sends `clip` for text, if
+    the user turned it on.
+  - **Phone → PC:** Android 10+ blocks background clipboard reads, so it's a share target
+    ("Send to PC") plus a quick-settings tile. Brim puts what arrives on the Windows clipboard.
+- **Files to the shelf.** The share sheet's "Send to Brim" streams the file in sealed 64 KiB
+  chunks. Brim writes it to the shelf folder and it shows in the shelf. Files from the PC to the
+  phone go the other way, by dragging from the shelf onto the phone's tile.
+
+## Stage 3: screen mirroring
+
+**The video path.**
+1. `MediaProjection` gives a virtual display. Android 14+ asks for consent every session and shows
+   the status-bar chip.
+2. That display feeds the input `Surface` of a `MediaCodec` encoder:
+   - H.264 High, or HEVC where the device has a hardware encoder;
+   - 1080p or the phone's own resolution at 30–60 fps;
+   - 4–8 Mbit/s, with `KEY_REPEAT_PREVIOUS_FRAME_AFTER` so a still screen costs nothing.
+3. Access units go over a second TCP stream, sealed the same way, so a large frame never blocks
+   the notification channel.
+4. Brim decodes with Media Foundation's H.264/HEVC decoder MFT, DXVA-accelerated through an
+   `IMFDXGIDeviceManager` on Brim's own D3D11 device. That puts the frames straight into D3D11
+   textures, which go into a DirectComposition visual in a "Phone" window, so there's no copy
+   through the CPU. The Microsoft HEVC decoder needs the "HEVC Video Extensions" from the Store,
+   so H.264 is the default.
+
+**Input back.** Brim turns its pointer events into phone coordinates and sends `tap`, `swipe`,
+`key` and `text` messages.
+
+**How scrcpy does it (as a reference only).**
+- scrcpy pushes a small server jar over adb and starts it with `app_process` as the shell user.
+- The shell user may capture the screen without MediaProjection's consent and inject input
+  directly (`InputManager.injectInputEvent`).
+- Video goes over an adb-forwarded socket, raw H.264/H.265/AV1 with a small header per packet.
+
+The fidelity is excellent, but it needs USB debugging, or wireless debugging on Android 11+, turned
+on by the user.
+
+**Is a no-adb path realistic?** Yes, with limits.
+- **Video:** MediaProjection is a public API and works on every phone from Android 5. The costs are
+  the consent prompt each time and the status-bar chip. Since Android 14 the user may share a
+  single app instead, which is fine.
+- **Input:** an `AccessibilityService` can do it.
+  - `dispatchGesture` (API 24+) does taps, swipes and long presses, and `continueStroke` (API 26+)
+    makes drags continuous.
+  - `performGlobalAction` gives Back, Home and Recents.
+  - `ACTION_SET_TEXT` on the focused node types text. Raw key events (games, Ctrl+A) aren't
+    possible.
+- **The catches:**
+  - Google Play only allows accessibility services that help people with disabilities. That's
+    fine for a sideloaded or F-Droid build, but a Play listing would need a declared, reviewed
+    use.
+  - Android 13+ "restricted settings" stops a sideloaded app's accessibility service from being
+    turned on until the user allows it from the app's info page.
+  - Each gesture adds 20–50 ms.
+
+  It's realistic for viewing the phone and doing taps, scrolls and typing. It isn't for games.
+- **The optional power path:** Brim speaks the adb wire protocol itself (wireless-debugging pairing
+  code, then TLS) and runs its own server, written from scratch, like scrcpy's. That gives shell
+  privileges with nothing installed except the companion. It's for later, and opt-in.
+
+## Repository layout
+
+```
+companion/android/        Kotlin + Jetpack Compose app (Gradle, AGP 9, Kotlin 2.2, compileSdk 37)
+  app/src/main/java/tech/mehdiacho/brim/companion/
+    MainActivity.kt         pairing (scan or type), status, per-app switches
+    BrimLink.kt             connection: handshake, sealed frames, reconnect
+    Crypto.kt               P-256, HKDF, AES-GCM (javax.crypto only)
+    Pairing.kt              QR URI parsing, the stored pairing, mDNS fallback
+    NotifyService.kt        NotificationListenerService: notif / removed / dismiss / media
+    LinkService.kt          foreground service holding the connection
+src/companion/            Brim side, off unless paired
+  mod.rs                    state, settings, the server thread, messages to and from the UI
+  crypto.rs                 CNG: P-256, SHA-256, HKDF, AES-GCM, DPAPI, random
+  qr.rs                     a small QR encoder (byte mode, levels L and M, versions 1–15)
+  pairing.rs                the pairing window
+bench/live/fake-phone.ps1 a pwsh "phone" that pairs and sends notifications, for live tests
+```
+
+**Same repo or a separate one?** The same repo for now.
+- The protocol is changing, and both ends of every change land in one commit.
+- `fake-phone.ps1` tests the Rust side against the same wire spec the Kotlin side implements.
+
+Split it into its own repo (`mehdiacho/brim-companion`) when the app gets its own release
+cadence, with CI signing and Play or F-Droid. At that point the protocol should be frozen as v1
+and versioned in this doc.
+
+## Open questions
+
+- The minimum Android version. The plan is API 26 (Android 8), for adaptive icons, notification
+  channels and `continueStroke`.
+- Whether a Play listing is wanted at all, given the accessibility policy for stage 3.
+- Several paired phones. The store already keeps a list, but stage 1's UI handles one.
