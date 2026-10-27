@@ -7,3 +7,4 @@
 !/bench/live/activator-probe/
 /bench/live/activator-probe/target/
 /bench/live/*.bak
+/bench/bin/
