@@ -4,7 +4,7 @@
 # Notifications tab, click it (straight there, no stepping through; shot mid-slide too), click the
 # Shelf tab, wheel one notch (paging still works) and click Media again. `-Baseline` only shoots each page in turn, for a build without tabs.
 # Messages go to Brim's window only; the cursor is put back where it was, and settings.txt is restored.
-param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [switch]$Baseline, [int[]]$Pages = 0..5)
+param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [switch]$Baseline, [int[]]$Pages = 0..6)
 if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -40,18 +40,44 @@ function point($x, $y) {
   # without any.
   [H]::mouse_event(1, 0, 0, 0, [IntPtr]::Zero)   # MOUSEEVENTF_MOVE
 }
-# The panel is up when the current page's tab glyph is lit white: a notification over it, or a
-# closed panel, must never take a click.
-function panel-up($cx) {
-  $p = screen ($cx - 7) 146; $b = New-Object Drawing.Bitmap 21, 21; $g = [Drawing.Graphics]::FromImage($b)
-  $g.CopyFromScreen($p[0], $p[1], 0, 0, $b.Size); $g.Dispose()
-  $lit = 0; for ($x = 0; $x -lt 21; $x++) { for ($y = 0; $y -lt 21; $y++) { $c = $b.GetPixel($x, $y); if ($c.R -gt 200 -and $c.G -gt 200 -and $c.B -gt 200) { $lit++ } } }
-  $b.Dispose(); $lit -ge 6
+# What Brim has drawn: its page, any OSD over the panel, and every clickable rectangle in window
+# DIPs, from the line it logs for WM_DUMP_HITS (BRIM_LOG on).
+function hits {
+  $from = @(Get-Content $log).Count
+  [H]::PostMessageW((brim), 0x8028, [IntPtr]0, [IntPtr]0) | Out-Null   # WM_DUMP_HITS
+  for ($i = 0; $i -lt 20; $i++) {
+    Start-Sleep -Milliseconds 100
+    $line = Get-Content $log | Select-Object -Skip $from | Where-Object { $_ -match ' hits: ' } | Select-Object -Last 1
+    if ($line) { break }
+  }
+  if (-not $line) { throw 'Brim logged no hits (is BRIM_LOG on?)' }
+  $m = [regex]::Match($line, 'hits: page=(\S+) osd=(\S+) ?(.*)$')
+  $list = foreach ($t in ($m.Groups[3].Value -split ' ' | Where-Object { $_ })) {
+    $name, $box = $t -split '@'; $n = [double[]]($box -split ',')
+    [pscustomobject]@{ Name = $name; L = $n[0]; T = $n[1]; R = $n[2]; B = $n[3] }
+  }
+  [pscustomobject]@{ Page = $m.Groups[1].Value; Osd = $m.Groups[2].Value; List = @($list) }
+}
+# The tabs Brim drew, in order: as many as it has pages, wherever the current page puts them.
+function tabs { @((hits).List | Where-Object { $_.Name -match '^Page\(\d+\)$' } | Sort-Object { [int]($_.Name -replace '\D', '') }) }
+# The centre of tab $i's hit rectangle.
+function tab-at($i) {
+  $t = (hits).List | Where-Object { $_.Name -eq "Page($i)" } | Select-Object -Last 1
+  if (-not $t) { throw "no tab $i drawn; no click" }
+  @((($t.L + $t.R) / 2), (($t.T + $t.B) / 2))
+}
+# Refuses unless nothing covers the panel and the topmost hit under the point is `$expect`: a
+# notification over it, or a closed panel, must never take a click.
+function must-be($x, $y, $expect) {
+  $h = hits
+  if ($h.Osd -ne 'None') { throw "an OSD ($($h.Osd)) covers the panel; no click at $x,$y" }
+  $under = $h.List | Where-Object { $x -ge $_.L -and $x -le $_.R -and $y -ge $_.T -and $y -le $_.B } | Select-Object -Last 1
+  if (-not $under -or $under.Name -ne $expect) { throw "at $x,$y is $(if ($under) { $under.Name } else { 'nothing' }), not $expect; no click" }
 }
 # Down and up back to back: the button isn't really held, so a real move between them drops the press.
-function press($x, $y) {
+function press($x, $y, $expect) {
   point $x $y; Start-Sleep -Milliseconds 150
-  if (-not (panel-up (tab-x $script:on))) { throw "panel not showing; no click at $x,$y" }
+  must-be $x $y $expect
   [H]::PostMessageW((brim), 0x0201, [IntPtr]1, (lpar $x $y)) | Out-Null   # WM_LBUTTONDOWN
   [H]::PostMessageW((brim), 0x0202, [IntPtr]0, (lpar $x $y)) | Out-Null   # WM_LBUTTONUP
   Start-Sleep -Milliseconds 150
@@ -67,30 +93,23 @@ function wheel($x, $y, $notches) {
     Start-Sleep -Milliseconds 120
   }
 }
-$data = "$env:LOCALAPPDATA\Brim"
+$data = "$env:LOCALAPPDATA\Brim"; $log = "$data\brim.log"
 $settings = "$data\settings.txt"; $backup = Join-Path $PSScriptRoot 'settings.txt.bak'
+function stop-brim { $p = Get-Process brim -ErrorAction SilentlyContinue; $p | Stop-Process -Force; $p | Wait-Process -Timeout 30 -ErrorAction SilentlyContinue }
 function page { (Get-Content $settings | Where-Object { $_ -like 'page=*' }) -join '' }
 function start-brim($page) {
-  Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 1500
+  stop-brim
   ((Get-Content $backup) | Where-Object { $_ -notlike 'page=*' -and $_ -notlike 'toast_style=*' -and $_ -notlike 'lyrics_view=*' }) + "page=$page" + 'toast_style=bell' + 'lyrics_view=0' | Set-Content $settings
   $env:BRIM_LOG = '1'; $script:proc = Start-Process $Exe -PassThru; Remove-Item Env:BRIM_LOG
   # A Brim that was only just killed can still hold its single-instance lock; wait for the window.
-  for ($i = 0; $i -lt 40 -and [H]::FindWindowW('BrimWindow', [NullString]::Value) -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250 }
+  for ($i = 0; $i -lt 100 -and [H]::FindWindowW('BrimWindow', [NullString]::Value) -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250 }
   Start-Sleep -Seconds 5
 }
 function open-panel { point 350 12; Start-Sleep -Milliseconds 400; point 350 14; Start-Sleep -Seconds 1.5 }
-# Window DIPs (700 wide, centre 350). The tabs sit in a row centred at y 153 in the order Media,
-# Focus, Water, Shelf, To-do, Notifications: icons 26 wide, 4 apart, and the current tab open by its
-# name (Segoe UI Variable semibold 11.5) plus 6. The row is centred, so it moves with the current page.
-$names = 'Media', 'Focus', 'Water', 'Shelf', 'To-do', 'Notifications'
+# Tabs in Brim's page order (app.rs PAGES); Notifications is the History page. Where each tab sits is
+# read from Brim's hit list, since the row is centred and moves with the open page and its count.
 $tab = @{ media = 0; focus = 1; water = 2; shelf = 3; todo = 4; notifications = 5 }
-$measure = [Drawing.Graphics]::FromImage((New-Object Drawing.Bitmap 1, 1))
-$font = New-Object Drawing.Font 'Segoe UI Semibold', 11.5, ([Drawing.GraphicsUnit]::Pixel)
-function name-w($i) { $measure.MeasureString($names[$i], $font, 1000, [Drawing.StringFormat]::GenericTypographic).Width + 6 }
-# The centre of tab $i's icon while page $on is open.
-function tab-x($i) { $extra = name-w $script:on; $left = 350 - (6 * 26 + 5 * 4 + $extra) / 2; $left + 13 + 30 * $i + $(if ($i -gt $script:on) { $extra } else { 0 }) }
-function click-tab($i) { $x = tab-x $i; press $x 153; $script:on = $i }
-$script:on = 0
+function click-tab($i) { $p = tab-at $i; press $p[0] $p[1] "Page($i)" }
 $cursor = New-Object H+POINT; [H]::GetCursorPos([ref]$cursor) | Out-Null
 Copy-Item $settings $backup -Force
 try {
@@ -98,17 +117,17 @@ try {
     foreach ($i in $Pages) { start-brim $i; open-panel; point 470 60; Start-Sleep -Milliseconds 600; shot "base-$i" }
   } else {
     start-brim 0; open-panel
+    "  tabs drawn: $(@(tabs).Count)"
     point 470 60; Start-Sleep -Milliseconds 500; shot '1-media'
-    point (tab-x $tab.notifications) 153; Start-Sleep -Milliseconds 500; shot '2-hover-notifications'
+    $p = tab-at $tab.notifications; point $p[0] $p[1]; Start-Sleep -Milliseconds 500; shot '2-hover-notifications'
     click-tab $tab.notifications; Start-Sleep -Milliseconds 60; shot '3-sliding'
     Start-Sleep -Milliseconds 700; shot '4-notifications'; "  after Notifications: $(page)"
     click-tab $tab.shelf; Start-Sleep -Milliseconds 700; shot '5-shelf'; "  after Shelf: $(page)"
     wheel 300 20 -1; Start-Sleep -Milliseconds 700; shot '6-wheeled'; "  after a wheel notch: $(page)"
-    $script:on = [int]((page) -replace 'page=', '')
     click-tab $tab.media; Start-Sleep -Milliseconds 700; shot '7-media'; "  after Media: $(page)"
   }
 } finally {
   [H]::SetCursorPos($cursor.X, $cursor.Y) | Out-Null
-  Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force
+  stop-brim
   Copy-Item $backup $settings -Force; Remove-Item $backup
 }
