@@ -1,6 +1,8 @@
 # The download, call and recording live activities, on the pill and the Sun. Fakes all three: a
 # growing `brim-test.zip.crdownload` in Downloads, and two made-up apps marked "in use" in the
-# privacy consent store (HKCU, under NonPackaged, named C:#BrimTest#...). Shoots each activity on
+# privacy consent store (HKCU, under NonPackaged), each with a stand-in process running (a copy of
+# ping.exe named Teams.exe or Obs.exe in %TEMP%\BrimTest), since Brim ignores a record whose app
+# isn't running. Shoots each activity on
 # its own (the other two switched off in settings), then all three for each style (stacked, split,
 # take turns), the open Sun panel, and the download finishing. Everything it made is removed, the
 # cursor put back and settings.txt restored.
@@ -57,13 +59,20 @@ function start-brim($shape, $style, $only) {
 }
 
 $store = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore'
-$fakes = @("$store\microphone\NonPackaged\C:#BrimTest#Teams.exe", "$store\graphicsCaptureWithoutBorder\NonPackaged\C:#BrimTest#Obs.exe")
+$standins = Join-Path $env:TEMP 'BrimTest'
+$fakes = @("$store\microphone\NonPackaged\$("$standins\Teams.exe".Replace('\', '#'))", "$store\graphicsCaptureWithoutBorder\NonPackaged\$("$standins\Obs.exe".Replace('\', '#'))")
+$running = @()
 $downloads = (New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path
 $partial = Join-Path $downloads 'brim-test.zip.crdownload'; $final = Join-Path $downloads 'brim-test.zip'
 $cursor = New-Object W+POINT; [W]::GetCursorPos([ref]$cursor) | Out-Null
 Copy-Item $settings $backup -Force
 $writer = $null
 try {
+  New-Item $standins -ItemType Directory -Force | Out-Null
+  foreach ($n in 'Teams', 'Obs') {
+    Copy-Item "$env:windir\System32\PING.EXE" "$standins\$n.exe" -Force
+    $running += Start-Process "$standins\$n.exe" -ArgumentList '-n', '3600', '127.0.0.1' -WindowStyle Hidden -PassThru
+  }
   foreach ($k in $fakes) {
     New-Item -Path $k -Force | Out-Null
     New-ItemProperty -Path $k -Name LastUsedTimeStart -PropertyType QWord -Value ([DateTime]::UtcNow.AddSeconds(-75).ToFileTimeUtc()) -Force | Out-Null
@@ -100,6 +109,8 @@ try {
 } finally {
   if ($writer) { Stop-Job $writer; Remove-Job $writer }
   foreach ($k in $fakes) { Remove-Item -Path $k -Recurse -Force -ErrorAction SilentlyContinue }
+  $running | Stop-Process -Force -ErrorAction SilentlyContinue; $running | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
+  Remove-Item $standins -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item $partial, $final -Force -ErrorAction SilentlyContinue
   [W]::SetCursorPos($cursor.X, $cursor.Y) | Out-Null
   Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force
