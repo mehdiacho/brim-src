@@ -8,19 +8,26 @@
 //! Brim only touches apps whose notifications it has shown, so an app's first notification after
 //! the switch is turned on still gets a Windows banner. What each app had before is kept in
 //! `banners.txt`, and is put back when the switch is turned off, Brim is hidden, or Brim quits. If
-//! Brim is killed instead, the banners stay off until it next starts and tidies up.
+//! Brim crashes or is killed instead, a watchdog (a second `brim.exe`, started the first time Brim
+//! turns any banners off) puts them back as soon as Brim is gone. Should the watchdog die too,
+//! Brim tidies up when it next starts.
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use windows::Win32::Foundation::ERROR_SUCCESS;
+use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_DWORD, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW};
+use windows::Win32::System::Threading::{INFINITE, OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
+use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
 use windows::core::{HSTRING, w};
 
 use crate::util::{data_dir, log, save_text};
 
 const FILE: &str = "banners.txt";
+
+/// `brim.exe --watch-banners <pid>` runs the watchdog for that Brim.
+pub const WATCH_ARG: &str = "--watch-banners";
 
 /// Brim should be showing notifications in place of Windows' banners: the switch is on and
 /// Brim isn't hidden. The notifications thread applies changes when it's woken.
@@ -47,7 +54,46 @@ fn with_apps<T>(f: impl FnOnce(&mut Apps) -> T) -> T {
     if *apps != before {
         save_text(FILE, &format(apps));
     }
+    if apps.values().any(|a| matches!(a, App::Off(_))) {
+        start_watchdog();
+    }
     out
+}
+
+/// Start the watchdog, once per run. It costs nothing until Brim first turns banners off.
+fn start_watchdog() {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if STARTED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).arg(WATCH_ARG).arg(std::process::id().to_string()).spawn());
+    if let Err(e) = started {
+        log(format!("banners: no watchdog: {e}"));
+    }
+}
+
+/// The watchdog: wait for Brim `pid` to end, then put back any banners it left off. A clean quit
+/// has already put them back, so then there's nothing to do. A Brim that has taken over since (an
+/// update's relaunch) owns them, so it's left alone.
+pub fn watch(pid: u32) {
+    unsafe {
+        if let Ok(brim) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            WaitForSingleObject(brim, INFINITE);
+            let _ = CloseHandle(brim);
+        }
+        if FindWindowW(w!("BrimWindow"), None).is_ok() {
+            return;
+        }
+    }
+    with_apps(|apps| {
+        let left = apps.values().filter(|a| matches!(a, App::Off(_))).count();
+        if left > 0 {
+            log(format!("banners: Brim {pid} ended with {left} apps' banners off; putting them back"));
+        }
+        for (aumid, app) in apps.iter_mut() {
+            *app = restore(aumid, *app);
+        }
+    });
 }
 
 /// Turn banners off for every app Brim knows, or put them all back, to match `on`.
