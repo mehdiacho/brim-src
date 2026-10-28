@@ -295,3 +295,8 @@ Everything up to 0.5.0 is merged into phase3. `git branch --no-merged phase3` li
 - 2026-10-28 (`ce45c7cc`): the site is now an interactive keynote-style demo drawn from Brim's own
   numbers (brim-public `d2e6301`, pushed).
 - 2026-10-28 (`ba220b5d`): this handoff was brought up to date and the dead `brim-wt` batch was removed.
+- 2026-10-28 (`ba220b5d`): Mehdi asked for builder sessions per issue group plus ONE live tester.
+  Every live test now goes through the queue in `X:\Projects\brim-tests\` (its README has the
+  protocol and the table of sessions): builders queue a request and the tester runs it through
+  `run.ps1`. Six builders are working: reliability (#43–#47), perf (#41), studio modules (#32),
+  look (#30, #51), add-ons (#35, #36) and Android stage 2 (#40). The coordinator merges and releases.
