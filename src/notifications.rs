@@ -22,7 +22,7 @@
 //! out apps whose banners the user turned off. Alarms, reminders and calls stay up until they're
 //! answered, as Windows keeps them.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::c_void;
 use std::sync::atomic::Ordering;
 use std::sync::{Condvar, Mutex, OnceLock};
@@ -81,6 +81,17 @@ pub struct Toast {
     pub reply: Option<Reply>,
     /// An alarm, reminder or call: it stays until it's acted on or put away.
     pub sticky: bool,
+}
+
+/// A sticky notification's turn is up and `waiting` are queued behind it: it goes to the back of
+/// the line, so each of them gets its turn and it comes back after them, to stay until it's acted
+/// on. With nothing waiting it stays, and is handed back.
+pub fn give_way<T>(shown: T, waiting: &mut VecDeque<T>) -> Option<T> {
+    if waiting.is_empty() {
+        return Some(shown);
+    }
+    waiting.push_back(shown);
+    None
 }
 
 /// A toast's text box and the button that sends what's typed in it.
@@ -857,6 +868,22 @@ mod tests {
         assert_eq!(percent_decode("C%3A%5CUsers%5Cme%20x.png"), "C:\\Users\\me x.png");
         assert_eq!(percent_decode("C:\\plain.png"), "C:\\plain.png");
         assert_eq!(percent_decode("bad%2"), "bad%2");
+    }
+
+    #[test]
+    fn a_sticky_toast_lets_the_others_through() {
+        // Nothing behind it: the alarm stays up.
+        let mut waiting = VecDeque::new();
+        assert_eq!(give_way("alarm", &mut waiting), Some("alarm"));
+        assert!(waiting.is_empty());
+        // Two chats behind it: they go first, in order, and the alarm comes back after them.
+        let mut waiting = VecDeque::from(["chat 1", "chat 2"]);
+        assert_eq!(give_way("alarm", &mut waiting), None);
+        assert_eq!(waiting, ["chat 1", "chat 2", "alarm"]);
+        // Shown again with nothing else waiting, it stays.
+        let back = waiting.pop_back().unwrap();
+        waiting.clear();
+        assert_eq!(give_way(back, &mut waiting), Some("alarm"));
     }
 
     #[test]

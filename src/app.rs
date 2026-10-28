@@ -1011,6 +1011,7 @@ impl App {
             self.remember(t, None);
         }
         let arrived = !fresh.is_empty();
+        let was_waiting = !self.toasts.is_empty();
         self.toasts.extend(fresh);
         if self.bell_waits() {
             // They wait under the bell, except an alarm or call, which goes first.
@@ -1028,6 +1029,11 @@ impl App {
         }
         if self.osd != Some(Osd::Toast) {
             self.next_toast();
+        } else if arrived && !was_waiting && self.toast_sticky() {
+            // A sticky one on screen gets a normal turn more, then lets these through.
+            unsafe {
+                SetTimer(Some(self.hwnd), T_OSD_HIDE, TOAST_MS, None);
+            }
         }
     }
 
@@ -1068,6 +1074,7 @@ impl App {
         let listed = self.history.entries.iter().find(|e| e.toast.id == t.id).and_then(|e| e.icon.clone());
         self.toast_icon = listed.or_else(|| self.toast_brush(&t));
         let app = t.app.clone();
+        log(format!("toast: showing one{}, {} waiting", if t.sticky { " (sticky)" } else { "" }, self.toasts.len()));
         self.toast = Some(t);
         self.show_osd(Osd::Toast, "\u{EA8F}", app, "");
     }
@@ -1312,6 +1319,28 @@ impl App {
                 if matches!(self.osd, Some(Osd::Prompt | Osd::Toast)) && (typing || self.cursor().is_some_and(|c| c.2)) {
                     unsafe { SetTimer(hwnd, T_OSD_HIDE, 2000, None) };
                     return;
+                }
+                // A sticky notification steps to the back of the line for those waiting behind
+                // it; with none (or under the bell, where they wait anyway) it stays.
+                if self.osd == Some(Osd::Toast)
+                    && self.toast_sticky()
+                    && let Some(t) = self.toast.take()
+                {
+                    if self.bell_waits() {
+                        self.toast = Some(t);
+                    } else {
+                        let waiting = self.toasts.len();
+                        self.toast = notifications::give_way(t, &mut self.toasts);
+                        if self.toast.is_none() {
+                            log(format!("toast: sticky one steps aside for {waiting} waiting"));
+                        }
+                    }
+                    if self.toast.is_some() {
+                        unsafe {
+                            let _ = KillTimer(hwnd, T_OSD_HIDE);
+                        }
+                        return;
+                    }
                 }
                 self.hide_osd();
             }
