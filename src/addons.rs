@@ -218,8 +218,14 @@ impl Addons {
             // Suspended until it's in the job, so it can't outlive Brim.
             CreateProcessW(&HSTRING::from(exe.as_os_str()), Some(PWSTR(cmd.as_mut_ptr())), None, None, false, CREATE_SUSPENDED, None, &dir, &si, &mut pi)
                 .map_err(|e| format!("Couldn't start it: {}", e.message()))?;
+            // Outside the job it could outlive Brim, so it doesn't run at all.
             if let Err(e) = AssignProcessToJobObject(self.job, pi.hProcess) {
-                util::log(format!("addon {}: not in the job: {e}", entry.id));
+                util::log(format!("addon {}: not in the job, not started: {e}", entry.id));
+                let _ = TerminateProcess(pi.hProcess, 1);
+                let _ = CloseHandle(pi.hThread);
+                let _ = CloseHandle(pi.hProcess);
+                pipe.cancel();
+                return Err("Couldn't tie it to Brim, so it wasn't started".into());
             }
             ResumeThread(pi.hThread);
             let _ = CloseHandle(pi.hThread);
