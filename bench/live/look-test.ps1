@@ -76,9 +76,17 @@ function to-page($x, $to) {
 }
 function page { [int](((Get-Content $settings | Where-Object { $_ -like 'page=*' }) -join '') -replace 'page=', '') }
 
+# Kill Brim and wait until it's gone, window and all.
+function stop-brim {
+  $p = Get-Process brim -ErrorAction SilentlyContinue
+  $p | Stop-Process -Force
+  $p | Wait-Process -Timeout 20 -ErrorAction SilentlyContinue
+  for ($i = 0; $i -lt 40 -and [L]::FindWindowW('BrimWindow', [NullString]::Value) -ne [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250 }
+  Start-Sleep -Milliseconds 500
+}
 # Brim with the kept settings plus `$extra` (key=value lines), on top, opening on hover.
 function start-brim([string[]]$extra, [switch]$Log) {
-  Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 1500
+  stop-brim
   $keys = @('page', 'shape', 'ears', 'minimal', 'toast_style', 'notch_edge', 'notch_x', 'open_on', 'keep_history', 'lyrics_view') + ($extra | ForEach-Object { ($_ -split '=')[0] })
   $keep = (Get-Content "$backup\settings.txt") | Where-Object { $k = ($_ -split '=')[0]; $keys -notcontains $k }
   $base = @('page=0', 'ears=0', 'minimal=0', 'toast_style=bell', 'notch_edge=top', 'notch_x=0', 'open_on=hover', 'keep_history=1', 'lyrics_view=0')
@@ -87,7 +95,15 @@ function start-brim([string[]]$extra, [switch]$Log) {
   if ($Log) { $env:BRIM_LOG = '1' }
   Start-Process $Exe | Out-Null
   Remove-Item Env:BRIM_LOG -ErrorAction SilentlyContinue
-  for ($i = 0; $i -lt 40 -and [L]::FindWindowW('BrimWindow', [NullString]::Value) -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250 }
+  # A Brim only just killed can hold the single-instance lock for a while: start again until a window shows.
+  for ($try = 0; $try -lt 3; $try++) {
+    for ($i = 0; $i -lt 40 -and [L]::FindWindowW('BrimWindow', [NullString]::Value) -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250 }
+    if ([L]::FindWindowW('BrimWindow', [NullString]::Value) -ne [IntPtr]::Zero) { break }
+    if ($Log) { $env:BRIM_LOG = '1' }
+    Start-Process $Exe | Out-Null
+    Remove-Item Env:BRIM_LOG -ErrorAction SilentlyContinue
+  }
+  if ([L]::FindWindowW('BrimWindow', [NullString]::Value) -eq [IntPtr]::Zero) { throw 'Brim never showed its window' }
   Start-Sleep -Seconds 4
 }
 function drag($file, $name) {
@@ -105,13 +121,13 @@ try {
     $names = 'Brief.txt', 'Invoice March.txt', 'notes.txt', 'Itinerary.txt', 'todo later.txt', 'Recipe.txt', 'Long name that wraps.txt', 'Dropped in.txt'
     $paths = foreach ($n in $names) { $p = Join-Path $files $n; Set-Content $p "Brim look test: $n"; $p }
     # Empty shelf on the half-sun: the drop zone, then one tile.
-    Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 800
+    stop-brim
     Remove-Item "$data\shelf.txt" -ErrorAction SilentlyContinue
     start-brim @('shape=sun', 'page=3')
     drag $paths[7] 'shelf-sun-empty'
     # Seven tiles: the strip's outline while dragging, then eight after the drop.
     foreach ($s in @('sun', 'pill')) {
-      Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 800
+      stop-brim
       ($paths[0..6] | ForEach-Object { "item=$_" }) | Set-Content "$data\shelf.txt"
       start-brim @("shape=$s", 'page=3')
       drag $paths[7] "shelf-$s-tiles"
@@ -129,7 +145,7 @@ try {
       Start-Sleep -Milliseconds 700
       shot-top "edge-$($l[0])-$($l[2])"
       [L]::SetCursorPos(400, 900) | Out-Null; Start-Sleep -Milliseconds 6500
-      Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 300
+      stop-brim
       "  edge $($l -join ' '):"; Get-Content "$data\brim.log" -Tail 400 | Select-String 'probes' | Select-Object -Last 3 | Out-Host
     }
   }
@@ -160,7 +176,7 @@ try {
   }
 } finally {
   [L]::SetCursorPos($cursor.X, $cursor.Y) | Out-Null
-  Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 300
+  stop-brim
   foreach ($f in $kept) {
     if (Test-Path "$backup\$f") { Copy-Item "$backup\$f" "$data\$f" -Force } else { Remove-Item "$data\$f" -ErrorAction SilentlyContinue }
   }

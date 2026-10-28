@@ -8,7 +8,7 @@ public static class Dpi { [DllImport("user32.dll")] public static extern bool Se
 '@
 [Dpi]::SetProcessDPIAware() | Out-Null
 $f = New-Object Windows.Forms.Form
-$f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'; $f.ShowInTaskbar = $false
+$f.FormBorderStyle = 'None'; $f.StartPosition = 'Manual'; $f.ShowInTaskbar = $false; $f.TopMost = $true
 $f.Bounds = New-Object Drawing.Rectangle 1080, 0, 400, 120
 $rgb = [int[]]($Color -split ','); $f.BackColor = [Drawing.Color]::FromArgb($rgb[0], $rgb[1], $rgb[2])
 $b = New-Object Windows.Forms.Button; $b.Text = 'A button under the notch'; $b.Dock = 'Fill'
