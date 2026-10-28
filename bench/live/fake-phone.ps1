@@ -7,8 +7,15 @@
 #   told to dismiss it), a notification the phone removes, and now playing.
 # - Pairing again without the window, and a resume with the wrong key, are refused. A resume with
 #   the pair key works and replaces the older link, and still works after Brim restarts.
+# - Stage 2 (issue #40): a stage-1 phone still gets the stage-1 welcome; a stage-2 phone gets v2
+#   and caps, with `clip` only while Share clipboard is on. A reply typed in the notch, with an emoji,
+#   reaches the phone as `action`. The clipboard both ways, never what Windows marks private, never
+#   echoed. Files onto the shelf: a good one (safe name, Mark of the Web, on the shelf), and a too
+#   big, an out-of-order and a dropped one, which leave nothing behind.
 # Listens on 127.0.0.1 only (BRIM_COMPANION_BIND), so the firewall never asks. Clicks are posted
-# only to BrimWindow. Restores settings.txt and companion.txt. Needs PowerShell 7 (HKDF, AES-GCM).
+# only to BrimWindow. Restores settings.txt, companion.txt, history.bin, emoji.txt and shelf.txt,
+# removes the files it sent, and puts back the clipboard's text (Windows' clipboard history keeps
+# the test's few lines). Needs PowerShell 7 (HKDF, AES-GCM).
 param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [string]$Zxing = 'X:\Projects\orbit\node_modules\@zxing\library')
 if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'fake-phone.ps1 needs PowerShell 7 (pwsh).' }
@@ -29,6 +36,12 @@ $data = "$env:LOCALAPPDATA\Brim"
 $settings = "$data\settings.txt"; $store = "$data\companion.txt"; $logFile = "$data\brim.log"
 $original = Get-Content $settings -Raw
 $hadStore = Test-Path $store; if ($hadStore) { $storeBackup = Get-Content $store -Raw }
+# Brim's files the stage-2 checks change, kept byte for byte.
+$kept = @{}; foreach ($f in 'history.bin', 'emoji.txt', 'shelf.txt') { if (Test-Path "$data\$f") { $kept[$f] = [IO.File]::ReadAllBytes("$data\$f") } }
+$shelfDir = "$data\Shelf"
+$shelfBefore = @(if (Test-Path $shelfDir) { Get-ChildItem $shelfDir -Force | ForEach-Object Name })
+$clipBefore = Get-Clipboard -Raw
+if ([Threading.Thread]::CurrentThread.ApartmentState -ne 'STA') { throw 'fake-phone.ps1 needs an STA thread for the clipboard (pwsh -STA).' }
 $out = "$PSScriptRoot\fake-phone"; New-Item -ItemType Directory $out -Force | Out-Null
 $linkFile = "$out\link.txt"
 $script:fails = 0
@@ -85,8 +98,9 @@ function send_frame($s, [byte[]]$b) {
   $s.Write($l, 0, 4); $s.Write($b, 0, $b.Length); $s.Flush()
 }
 function nonce([uint64]$n) { $b = [byte[]]::new(12); $c = [BitConverter]::GetBytes($n); [Array]::Reverse($c); [Array]::Copy($c, 0, $b, 4, 8); return , $b }
-function seal($L, $msg) {
-  $p = utf8 ($msg | ConvertTo-Json -Compress -Depth 5); $c = [byte[]]::new($p.Length); $t = [byte[]]::new(16)
+function seal($L, $msg) { seal_raw $L (utf8 ($msg | ConvertTo-Json -Compress -Depth 5)) }
+function seal_raw($L, [byte[]]$p) {
+  $c = [byte[]]::new($p.Length); $t = [byte[]]::new(16)
   $L.Up.Encrypt((nonce $L.NUp), $p, $c, $t); $L.NUp++
   send_frame $L.S ([byte[]]($c + $t))
 }
@@ -106,7 +120,7 @@ function expect($L, $type, [int]$ms = 3000) {
   $null
 }
 # The handshake; returns the link (with its welcome), or $null if Brim hung up.
-function connect($mode, [byte[]]$psk, [string]$name = 'Fake Pixel') {
+function connect($mode, [byte[]]$psk, [string]$name = 'Fake Pixel', [string[]]$caps) {
   $e = newkey
   $tcp = [Net.Sockets.TcpClient]::new(); $tcp.Connect('127.0.0.1', $script:port); $s = $tcp.GetStream(); $s.ReadTimeout = 5000
   send_frame $s (utf8 (@{ v = 1; mode = $mode; id = (b64 $script:me); e = (b64 (pub $e)) } | ConvertTo-Json -Compress))
@@ -120,7 +134,9 @@ function connect($mode, [byte[]]$psk, [string]$name = 'Fake Pixel') {
     Up = [Security.Cryptography.AesGcm]::new([byte[]]$okm[0..31], 16); Down = [Security.Cryptography.AesGcm]::new([byte[]]$okm[32..63], 16)
     PairKey = [byte[]]$okm[64..95]
   }
-  seal $L @{ t = 'hello'; name = $name; model = 'Fake'; v = 1 }
+  $hello = @{ t = 'hello'; name = $name; model = 'Fake'; v = 1 }
+  if ($caps) { $hello.v = 2; $hello.caps = $caps }
+  seal $L $hello
   $L.Welcome = expect $L 'welcome'
   if ($null -eq $L.Welcome) { $tcp.Dispose(); return $null }
   $L
@@ -135,6 +151,23 @@ function closed($L) {
 function icon_png {
   $b = New-Object Drawing.Bitmap 48, 48; $g = [Drawing.Graphics]::FromImage($b); $g.Clear([Drawing.Color]::FromArgb(255, 52, 168, 83)); $g.Dispose()
   $m = New-Object IO.MemoryStream; $b.Save($m, [Drawing.Imaging.ImageFormat]::Png); return , $m.ToArray()
+}
+# A file chunk: 0x01, the transfer id (u32) and offset (u64) big-endian, then the data.
+function chunk([uint32]$id, [uint64]$offset, [byte[]]$data) {
+  $i = [BitConverter]::GetBytes($id); [Array]::Reverse($i); $o = [BitConverter]::GetBytes($offset); [Array]::Reverse($o)
+  return , [byte[]](@([byte]1) + $i + $o + $data)
+}
+function send_chunks($L, [uint32]$id, [byte[]]$data) {
+  for ($at = 0; $at -lt $data.Length; $at += 65536) {
+    $n = [Math]::Min(65536, $data.Length - $at)
+    seal_raw $L (chunk $id $at ([byte[]]$data[$at..($at + $n - 1)]))
+  }
+}
+function parts { @(if (Test-Path $shelfDir) { Get-ChildItem $shelfDir -Force -Filter '.brim-*.part' }) }
+function set_clip_data([hashtable]$formats) {
+  $o = [Windows.Forms.DataObject]::new()
+  foreach ($k in $formats.Keys) { $o.SetData($k, $formats[$k]) }
+  [Windows.Forms.Clipboard]::SetDataObject($o, $true)
 }
 # Post a click to BrimWindow at window DIPs: move there, then down and up back to back.
 function click_dip($x, $y) {
@@ -183,6 +216,7 @@ try {
   check "a wrong secret is refused" ($null -eq (connect 'pair' $wrong))
   $a = connect 'pair' $secret; $links += $a
   check "the right secret gets a welcome from $($a.Welcome.name)" ($a -and $a.Welcome.name -eq $env:COMPUTERNAME)
+  check "a stage-1 phone gets the stage-1 welcome (no v, no caps)" ($a -and $null -eq $a.Welcome.caps -and $null -eq $a.Welcome.v)
   Start-Sleep -Milliseconds 700
   if ($pw -ne [IntPtr]::Zero -and (window 'BrimPairing') -ne [IntPtr]::Zero) { shot (window 'BrimPairing') 'paired' | ForEach-Object Dispose }
   Start-Sleep -Milliseconds 2000
@@ -233,19 +267,128 @@ try {
   check "after a restart Brim listens for the paired phone" ((logged) -match 'companion: listening on 127\.0\.0\.1')
   $c = connect 'resume' $a.PairKey; $links += $c
   check "and the phone resumes" ($null -ne $c)
-  # The tray menu's Phone section, then Brim goes.
+  # The tray menu's Phone section, with Share clipboard off.
   if ($c) { seal $c @{ t = 'battery'; level = 15; charging = $true }; Start-Sleep -Milliseconds 500 }
   [F]::PostMessageW((window 'BrimWindow'), 0x8014, [IntPtr]0, [IntPtr]0x205) | Out-Null
   Start-Sleep -Milliseconds 900
   $sb = [Windows.Forms.Screen]::PrimaryScreen.Bounds
   $m = New-Object Drawing.Bitmap $sb.Width, $sb.Height; $g = [Drawing.Graphics]::FromImage($m); $g.CopyFromScreen(0, 0, 0, 0, $m.Size); $g.Dispose(); $m.Save("$out\menu.png"); $m.Dispose()
+  [F]::PostMessageW((window 'BrimWindow'), 0x0100, [IntPtr]0x1B, [IntPtr]1) | Out-Null
+  Start-Sleep -Milliseconds 400
+
+  'Stage 2, Share clipboard off'
+  $all = @('reply', 'clip', 'file')
+  $d = connect 'resume' $a.PairKey 'Fake Pixel' $all; $links += $d
+  check "a stage-2 phone gets v2 and caps" ($d -and $d.Welcome.v -eq 2 -and $d.Welcome.caps -contains 'file' -and $d.Welcome.caps -contains 'reply')
+  check "without clip while Share clipboard is off" ($d -and $d.Welcome.caps -notcontains 'clip')
+  Set-Clipboard 'brim test: before'
+  seal $d @{ t = 'clip'; text = 'brim test: should not land' }
+  Start-Sleep -Milliseconds 800
+  check "the phone's clip is ignored" ((Get-Clipboard -Raw) -eq 'brim test: before')
+  Set-Clipboard 'brim test: should not leave'
+  check "and the PC's clipboard isn't sent" ($null -eq (expect $d 'clip' 1500))
+  hangup $d
+
+  'Stage 2, Share clipboard on'
+  Remove-Item "$data\history.bin", "$data\emoji.txt" -ErrorAction SilentlyContinue
+  $text = ($original -replace '(?m)^(toast_style|notch_edge|notch_x|page|keep_history|open_on|phone_clipboard)=.*\r?\n', '') + "toast_style=bell`npage=5`nkeep_history=1`nopen_on=hover`nphone_clipboard=1`n"
+  Set-Content $settings $text -NoNewline
+  launch
+  $e = connect 'resume' $a.PairKey 'Fake Pixel' $all; $links += $e
+  check "with Share clipboard on, caps include clip" ($e -and $e.Welcome.caps -contains 'clip')
+  if (-not $e) { throw 'the stage-2 phone could not resume' }
+
+  # A reply from the notifications page, with the first emoji in the row.
+  seal $e @{ t = 'notif'; key = 'chat|reply'; pkg = 'com.example.chat'; app = 'Chat'; title = 'Sam'; text = 'Dinner at six?'; when = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(); icon = (b64 (icon_png)); actions = @('Reply', 'Mark as read'); reply = 0 }
+  Start-Sleep -Seconds 7
+  $h = window 'BrimWindow'; $r = rect $h; $sc = ($r.r - $r.l) / 700; $cx = 350
+  function point_dip($x, $y) { [F]::PostMessageW((window 'BrimWindow'), 0x0200, [IntPtr]0, [IntPtr](((([int]($y * $sc)) -band 0xFFFF) -shl 16) -bor (([int]($x * $sc)) -band 0xFFFF))) | Out-Null }
+  point_dip $cx 12; Start-Sleep -Milliseconds 400; point_dip $cx 14; Start-Sleep -Milliseconds 1500
+  shot $h 's2-1-page' | ForEach-Object Dispose
+  $row = 38 + 10.5
+  click_dip ($cx + 181) $row; Start-Sleep -Milliseconds 900; shot $h 's2-2-reply-open' | ForEach-Object Dispose
+  click_dip ($cx + 75) 79; Start-Sleep -Milliseconds 700; shot $h 's2-3-emoji-row' | ForEach-Object Dispose
+  click_dip ($cx - 117) 110; Start-Sleep -Milliseconds 300
+  foreach ($ch in ' see you'.ToCharArray()) { [F]::PostMessageW($h, 0x0102, [IntPtr][int]$ch, [IntPtr]1) | Out-Null; Start-Sleep -Milliseconds 15 }
+  Start-Sleep -Milliseconds 400; shot $h 's2-4-typed' | ForEach-Object Dispose
+  [F]::PostMessageW($h, 0x0100, [IntPtr]0x0D, [IntPtr]1) | Out-Null
+  $act = expect $e 'action' 4000
+  check "the reply reaches the phone as action 0 on its key" ($act -and $act.key -eq 'chat|reply' -and $act.i -eq 0)
+  check "carrying an emoji and the text ('$($act.text)')" ($act -and $act.text.EndsWith(' see you') -and $act.text.Length -gt ' see you'.Length)
+
+  # The phone's clipboard to the PC.
+  $fromPhone = "brim test: from the phone $([char]0x2713)"
+  seal $e @{ t = 'clip'; text = $fromPhone }
+  Start-Sleep -Milliseconds 900
+  check "the phone's clip lands on the PC's clipboard" ((Get-Clipboard -Raw) -eq $fromPhone)
+  check "marked not for the cloud clipboard" ([Windows.Forms.Clipboard]::GetDataObject().GetFormats() -contains 'CanUploadToCloudClipboard')
+  check "and isn't sent back" ($null -eq (expect $e 'clip' 1500))
+  Start-Sleep -Milliseconds 600
+  shot (window 'BrimWindow') 's2-5-copied' | ForEach-Object Dispose
+
+  # The PC's clipboard to the phone.
+  Set-Clipboard 'brim test: from the PC 42'
+  $cl = expect $e 'clip' 3000
+  check "a copy on the PC reaches the phone" ($cl -and $cl.text -eq 'brim test: from the PC 42')
+  Set-Clipboard 'brim test: from the PC 42'
+  check "the same text again isn't sent twice" ($null -eq (expect $e 'clip' 1500))
+  set_clip_data @{ 'UnicodeText' = 'brim test: a password'; 'ExcludeClipboardContentFromMonitorProcessing' = [IO.MemoryStream]::new([byte[]]@(0)) }
+  check "text marked ExcludeClipboardContentFromMonitorProcessing stays" ($null -eq (expect $e 'clip' 1500))
+  set_clip_data @{ 'UnicodeText' = 'brim test: another password'; 'CanUploadToCloudClipboard' = [IO.MemoryStream]::new([byte[]]@(0, 0, 0, 0)) }
+  check "text marked CanUploadToCloudClipboard=0 stays" ($null -eq (expect $e 'clip' 1500))
+  set_clip_data @{ 'UnicodeText' = 'brim test: a third password'; 'CanIncludeInClipboardHistory' = [IO.MemoryStream]::new([byte[]]@(0, 0, 0, 0)) }
+  check "text marked CanIncludeInClipboardHistory=0 stays" ($null -eq (expect $e 'clip' 1500))
+  Set-Clipboard 'brim test: plain again'
+  $cl = expect $e 'clip' 3000
+  check "plain text after them still goes" ($cl -and $cl.text -eq 'brim test: plain again')
+
+  # Files onto the shelf.
+  $bytes = [byte[]]::new(150000); [Random]::new(5).NextBytes($bytes)
+  seal $e @{ t = 'file'; id = 7; name = '..\..\evil.lnk'; size = $bytes.Length }
+  $ok = expect $e 'file_ok' 3000
+  check "a file is accepted" ($ok -and $ok.id -eq 7)
+  send_chunks $e 7 $bytes
+  seal $e @{ t = 'file_end'; id = 7 }
+  $done = expect $e 'file_done' 5000
+  check "and arrives whole" ($done -and $done.id -eq 7)
+  Start-Sleep -Milliseconds 1200
+  shot (window 'BrimWindow') 's2-6-shelf' | ForEach-Object Dispose
+  $new = @(Get-ChildItem $shelfDir -Force | Where-Object { $_.Name -notin $shelfBefore -and $_.Name -notlike '.brim-*' })
+  check "one new file, inside the shelf folder, with a safe name ($($new.Name -join ', '))" ($new.Count -eq 1 -and $new[0].Name -notmatch '[\\/]' -and $new[0].Name.EndsWith('.lnk_'))
+  if ($new.Count -eq 1) {
+    check "its bytes match" ([Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes($new[0].FullName), $bytes))
+    check "it has the Mark of the Web" ((Get-Content $new[0].FullName -Stream Zone.Identifier -ErrorAction SilentlyContinue) -contains 'ZoneId=3')
+    check "and it's on the shelf" ((Get-Content "$data\shelf.txt" -Raw) -match [regex]::Escape($new[0].Name))
+  }
+  seal $e @{ t = 'file'; id = 8; name = 'huge.bin'; size = 3GB }
+  $no = expect $e 'file_no' 3000
+  check "a 3 GB file is refused ($($no.why))" ($no -and $no.id -eq 8)
+  seal $e @{ t = 'file'; id = 9; name = 'gap.bin'; size = 10 }
+  $null = expect $e 'file_ok' 3000
+  seal_raw $e (chunk 9 5 ([byte[]]@(1, 2, 3)))
+  $no = expect $e 'file_no' 3000
+  check "a chunk out of order ends that transfer ($($no.why))" ($no -and $no.id -eq 9)
+  seal $e @{ t = 'file'; id = 10; name = 'dropped.bin'; size = 200000 }
+  $null = expect $e 'file_ok' 3000
+  seal_raw $e (chunk 10 0 ([byte[]]::new(1000)))
+  Start-Sleep -Milliseconds 400
+  check "a transfer in flight has a .part file" ((parts).Count -eq 1)
+  hangup $e
+  Start-Sleep -Milliseconds 1500
+  check "which is gone when the link drops" ((parts).Count -eq 0)
+  check "Brim is still running" (-not $script:proc.HasExited)
 } finally {
   foreach ($l in $links) { hangup $l }
   Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force
   Set-Content $settings $original -NoNewline
   if ($hadStore) { Set-Content $store $storeBackup -NoNewline } else { Remove-Item $store -ErrorAction SilentlyContinue }
+  foreach ($f in 'history.bin', 'emoji.txt', 'shelf.txt') {
+    if ($kept.ContainsKey($f)) { [IO.File]::WriteAllBytes("$data\$f", $kept[$f]) } else { Remove-Item "$data\$f" -ErrorAction SilentlyContinue }
+  }
+  if (Test-Path $shelfDir) { Get-ChildItem $shelfDir -Force | Where-Object { $_.Name -notin $shelfBefore } | Remove-Item -Force -Recurse }
+  if ($null -ne $clipBefore) { Set-Clipboard $clipBefore } else { Set-Clipboard $null }
   Remove-Item $linkFile -ErrorAction SilentlyContinue
   "log:"; (logged) -split "`n" | Where-Object { $_ -match 'companion' } | ForEach-Object { "  $_" }
-  "settings.txt and companion.txt restored; shots in $out"
+  "settings.txt, companion.txt, history, emoji, shelf and clipboard text restored; shots in $out"
 }
 if ($script:fails) { "$script:fails check(s) failed"; exit 1 } else { 'all checks passed' }

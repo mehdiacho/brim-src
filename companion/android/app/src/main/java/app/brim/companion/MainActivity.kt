@@ -3,6 +3,7 @@ package app.brim.companion
 import android.content.Intent
 import android.os.Bundle
 import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -90,6 +91,21 @@ class MainActivity : ComponentActivity() {
           message?.let { Text(it, color = MaterialTheme.colorScheme.error) }
           if (Link.status !is Status.NotPaired && Link.status !is Status.Failed) {
             TextButton(onClick = { Link.forget(this@MainActivity) }) { Text("Forget this PC") }
+          }
+        }
+      }
+
+      if (Link.status is Status.Connected) {
+        Card(Modifier.fillMaxWidth()) {
+          Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Clipboard and files", style = MaterialTheme.typography.titleMedium)
+            if (Link.has("clip")) {
+              Text("What you copy on the PC lands here. To send this phone's clipboard, use the button, the Clipboard to PC tile, or share text to Send to PC.")
+              Button(onClick = { Toast.makeText(this@MainActivity, Clip.send(Clip.current(this@MainActivity)), Toast.LENGTH_SHORT).show() }) { Text("Send clipboard to PC") }
+            } else {
+              Text("To share the clipboard, turn on Share clipboard in Brim's tray menu, under Phone.")
+            }
+            if (Link.has("file")) Text("Share files to Send to PC and they land on Brim's shelf.")
           }
         }
       }

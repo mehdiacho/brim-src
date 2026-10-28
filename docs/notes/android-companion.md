@@ -4,8 +4,9 @@ Design notes for an Android app that pairs with Brim on the PC. The aim, in Mehd
 app that syncs with Brim, mirrors the phone's notifications and, once it's far enough along, mirrors
 the screen too, so any Android phone gets the Mac/iPhone kind of continuity on Windows.
 
-Written 2026-10-27 (session `f8f9f3cf`). Stage 1 is being built on branch
-`claude/android-companion-fca2f8`. The rest is a plan.
+Written 2026-10-27 (session `f8f9f3cf`). Stage 1 shipped in 0.5.0. Stage 2 (replies, clipboard,
+files) was built on `claude/android-stage2-270dff` on 2026-10-28 (session `1fb3b22f`, issue #40).
+Stage 3 is a plan.
 
 ## Ground rules
 
@@ -123,20 +124,42 @@ noise-java on Android) would cost little later, because the framing stays the sa
 
 ## Messages
 
-JSON objects in sealed frames, each with a `"t"` type.
+JSON objects in sealed frames, each with a `"t"` type. Stage 2 adds one binary frame (file chunks,
+below).
+
+### Versions and capabilities
+
+- The **handshake** stays at `v: 1`, and its plaintext JSON doesn't change. That is what lets a
+  stage-1 phone and a stage-2 Brim (or the other way round) still meet.
+- The **message protocol** is negotiated inside the sealed channel:
+  - `hello` carries `v` (the phone's message protocol, 2 for stage 2) and `caps`, the stage-2
+    features it takes: `reply`, `clip`, `file`.
+  - `welcome` carries `v` and `caps` back, but only to a phone that sent `caps`. A stage-1 phone
+    gets the stage-1 `welcome`, unchanged.
+  - Brim's `clip` cap is there only while its **Share clipboard** switch is on. When the switch
+    changes, Brim sends `caps` again.
+- **Rules.** Nobody sends a message the other side didn't list. Both sides ignore a `t` they don't
+  know, and a binary frame they don't expect. A stage-1 Brim (0.5.0) sends no `caps`, so a stage-2
+  phone sends it no `clip` or `file` and says "Update Brim" in the share sheet.
+- A later stage adds caps, not versions, wherever it can. `v` moves only if an existing message
+  changes meaning.
 
 Phone → Brim:
 
 | `t` | Fields | Stage |
 |---|---|---|
 | `hello` | `name`, `model`, `app` (companion version) | 1 |
-| `notif` | `key`, `pkg`, `app`, `title`, `text`, `when` (ms), `icon` (base64 PNG, 96 px), `actions` (labels), `reply` (index of the action with a RemoteInput, or -1), `sticky` | 1 (actions and reply: 2) |
+| `hello` (stage 2 adds) | `v` (2), `caps` (`["reply","clip","file"]`) | 2 |
+| `notif` | `key`, `pkg`, `app`, `title`, `text`, `when` (ms), `icon` (base64 PNG, 64 px), `actions` (labels), `reply` (index of the action with a free-form RemoteInput, or -1), `sticky` | 1 (actions and reply: sent from 1, used from 2) |
 | `removed` | `key` | 1 |
 | `battery` | `level` (0–100), `charging` | 1 |
 | `media` | `title`, `artist`, `album`, `playing`, `pos`, `dur` (seconds); no fields means nothing is playing | 1 |
 | `ping` | | 1 |
-| `clip` | `text` | 2 |
-| `file` | `name`, `size`, then chunks | 2 |
+| `clip` | `text` (at most 256 KiB of UTF-8): put it on the PC's clipboard | 2, only while Brim lists `clip` |
+| `file` | `id` (u32), `name`, `size` (bytes, at most 2 GiB): may I send this? | 2, only if Brim lists `file` |
+| *chunk* (binary) | `0x01`, `id` (u32 BE), `offset` (u64 BE), then the data (at most 256 KiB; the app sends 64 KiB) | 2 |
+| `file_end` | `id`: that was all of it | 2 |
+| `file_cancel` | `id`: giving up | 2 |
 
 Brim → phone:
 
@@ -147,8 +170,16 @@ Brim → phone:
 | `open` | `key`: fire its content intent | 1 |
 | `media_cmd` | `c`: `toggle`, `next` or `prev` | 1 |
 | `pong` | | 1 |
-| `action` | `key`, `i`, `text` (for a reply) | 2 |
-| `clip` | `text` | 2 |
+| `welcome` (stage 2 adds) | `v` (2), `caps` (`reply`, `file`, and `clip` while Share clipboard is on); only to a phone that sent `caps` | 2 |
+| `caps` | `caps`: Brim's list changed (Share clipboard switched) | 2 |
+| `action` | `key`, `i`, `text` (for a reply) | 1 (used from 2) |
+| `clip` | `text` (at most 256 KiB): put it on the phone's clipboard | 2, only to a phone that lists `clip` |
+| `file_ok` | `id`: go ahead | 2 |
+| `file_no` | `id`, `why`: refused or failed; any partial file is gone | 2 |
+| `file_done` | `id`: it's on the shelf | 2 |
+
+A binary frame's plaintext starts with a byte below `0x20`; a JSON frame's always starts with `{`.
+Only `0x01` (a file chunk) exists.
 
 ## Stage 1: notifications, battery, status, now playing (built; not yet tried on a phone)
 
@@ -185,23 +216,60 @@ Brim → phone:
   - a status line (61: "Pixel 8 · Connected · 82%");
   - **Forget phone** (62).
 
-## Stage 2: replies, clipboard, files
+## Stage 2: replies, clipboard, files (built 2026-10-28)
 
-- **Quick replies.** If a notification has an action with a `RemoteInput`, it maps to the toast's
-  reply box (`Reply` with `Activation::Phone`). The phone fills the RemoteInput through
+- **Quick replies.** A notification's first action with a free-form `RemoteInput` maps to the
+  toast's reply box (`Reply` with `Activation::Phone`), with the same emoji row as Windows
+  replies. Send goes out as `action` with `text`. The phone fills the RemoteInput through
   `RemoteInput.addResultsToIntent` and sends the action's PendingIntent. This is how Wear OS and
-  Android Auto reply, and it works for WhatsApp, Messages, Telegram and Signal. The rest of the
-  wire is already in place.
-- **Clipboard.**
-  - **PC → phone:** Brim watches `AddClipboardFormatListener` and sends `clip` for text, if
-    the user turned it on.
-  - **Phone → PC:** Android 10+ blocks background clipboard reads, so it's a share target
-    ("Send to PC") plus a quick-settings tile. Brim puts what arrives on the Windows clipboard.
-- **Files to the shelf.** The share sheet's "Send to Brim" streams the file in sealed 64 KiB
-  chunks. Brim writes it to the shelf folder and it shows in the shelf. Files from the PC to the
-  phone go the other way, by dragging from the shelf onto the phone's tile.
+  Android Auto reply, and it works for WhatsApp, Messages, Telegram and Signal.
+  - A chat then updates its notification to show the reply. When the newest message in a
+    `MessagingStyle` notification is the user's own, the phone keeps it for actions but doesn't
+    send it, so Brim doesn't pop your own reply back at you.
+  - The phone passes on at most 4000 characters (Brim's box stops well short of that).
+- **Clipboard.** Opt-in, off by default, text only. The one switch is Brim's tray **Share
+  clipboard** (Phone section, ID 63, `phone_clipboard` in settings.txt). With it off, Brim
+  doesn't listen to the clipboard at all, lists no `clip` cap, and ignores `clip` from the phone.
+  - **PC → phone:** `AddClipboardFormatListener` while the switch is on. Brim never sends text
+    Windows marks private: `ExcludeClipboardContentFromMonitorProcessing` or
+    `Clipboard Viewer Ignore` present, or `CanIncludeInClipboardHistory` /
+    `CanUploadToCloudClipboard` set to 0. Password managers set these. The same text twice in a row
+    goes once, and Brim's own write from the phone isn't sent back.
+  - **Phone → PC:** Android 10+ lets an app read the clipboard only while it's in front, so the
+    phone sends it only when asked: sharing text to **Send to PC**, the **Clipboard to PC**
+    quick-settings tile (which opens an invisible activity that reads it once it has focus), or
+    the app's button. Text the phone marks sensitive (`EXTRA_IS_SENSITIVE`, Android 13+) stays on
+    the phone. Brim puts what arrives on the clipboard marked `CanUploadToCloudClipboard = 0`, so
+    it isn't sent on to Microsoft's cloud clipboard. Then it shows "Copied to the clipboard".
+  - Clipboard text is never logged on either side.
+- **Files to the shelf.** **Send to PC** in the share sheet (one file or several, up to 20).
+  - The app opens each file while the share's permission lasts, then sends `file`. It waits for
+    `file_ok`, streams 64 KiB chunks with back-pressure (at most 8 frames queued), then sends
+    `file_end` and waits for `file_done`. A small sheet shows the progress, and closing it doesn't
+    stop the transfer.
+  - Brim writes into `%LOCALAPPDATA%\Brim\Shelf`:
+    - first a hidden `.brim-<id>-<random>.part` file, deleted if the transfer fails, is cancelled,
+      or the link drops;
+    - on `file_end`, if exactly `size` bytes arrived, a rename to the shelf's safe name. That means
+      no path (`..\` and `C:\` can't escape), no device names, no direction overrides, at most 120
+      characters, and `(2)` rather than overwriting.
+    - Shell types that act when Explorer merely lists them (`.lnk`, `.url`, `.scf`, `.library-ms`,
+      …) get a `_` after their extension.
+    - Every file gets the Mark of the Web (`Zone.Identifier`, zone 3), so SmartScreen and
+      Protected View treat it like a download.
+  - **Limits:** 2 GiB a file, 4 transfers open at once, chunks in order with every offset
+    checked. The sealed frames already rule out loss, reordering and replay.
+  - The file then lands on the shelf like a drop: the shelf page opens and the mascot cheers.
+  - Files from the PC to the phone (dragging from the shelf onto a phone tile) are left for later.
 
 ## Stage 3: screen mirroring
+
+**Plan update (2026-10-28).** Nothing is built. Stage 3 should arrive as a `mirror` cap on both
+sides, not a new handshake version. The video goes over a second TCP connection that resumes with
+the same pair key, so the notification link never waits behind a large frame. Its frames reuse the
+binary-frame idea: a kind byte below `0x20`, then the access unit. Input goes back as JSON
+(`tap`, `swipe`, `key`, `text`) on the main link. The first slice to build is a view-only mirror
+(MediaProjection plus MediaCodec, and Media Foundation on Brim), with no input.
 
 **The video path.**
 1. `MediaProjection` gives a virtual display. Android 14+ asks for consent every session and shows
@@ -265,12 +333,21 @@ companion/android/        Kotlin + Jetpack Compose app (Gradle 9.6, AGP 9.2, Kot
     Pairing.kt              the brim://pair link, the stored pairing (sealed by the Keystore)
     NotifyService.kt        NotificationListenerService: notif / removed / battery / media,
                             and Brim's dismiss / open / action / media_cmd
-  app/src/test/.../CryptoTest.kt
+    Wire.kt                 versions and caps, chunk frames, clipboard limits
+    Clip.kt                 the shared clipboard, phone side
+    Files.kt                files to Brim's shelf
+    ShareActivity.kt        "Send to PC" in the share sheet
+    ClipTile.kt             the Clipboard to PC tile and its invisible reader
+  app/src/test/.../CryptoTest.kt, WireTest.kt
+  jvm-checks/               a JUnit stand-in and run.sh, for the tests without junit
 src/companion/            Brim side, off unless paired
   mod.rs                    state, settings, the server thread, messages to and from the UI
   crypto.rs                 CNG: P-256, SHA-256, HKDF, AES-GCM, DPAPI, random
   qr.rs                     a small QR encoder (byte mode, levels L and M, versions 1–15)
   pairing.rs                the pairing window
+  wire.rs                   versions and caps, chunk frames, clipboard limits
+  clip.rs                   the shared clipboard, PC side
+  files.rs                  files from the phone into the shelf folder
 bench/live/fake-phone.ps1 a pwsh "phone" that pairs and sends notifications, for live tests
 bench/live/phone-test.ps1 the same end to end with the real app on a phone over adb
 ```
@@ -294,6 +371,9 @@ and versioned in this doc.
     as a phone and checks the toast, the dismiss, `removed`, media, a refused second pairing, a
     refused wrong key, and resume (including after a restart).
 - **App.** `gradlew assembleDebug testDebugUnitTest` with JDK 21 and the Android SDK.
+  - Until junit is in the Gradle cache, `companion/android/jvm-checks/run.sh` runs CryptoTest and
+    WireTest on the plain JVM. It uses the Kotlin compiler from the Gradle cache and a small JUnit
+    stand-in. Run it with the sandbox off.
   - On 2026-10-27 it was built offline from the Gradle cache. The versions are pinned to what was
     cached: Compose BOM 2025.09.00, core-ktx 1.17.0, activity-compose 1.10.1, lifecycle 2.9.4.
     They can move up once downloads are fine.

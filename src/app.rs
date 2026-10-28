@@ -499,6 +499,8 @@ impl App {
             banners::WANTED.store(settings.banners, std::sync::atomic::Ordering::Relaxed);
             notifications::spawn();
             crate::companion::start();
+            crate::companion::set_clipboard(settings.phone_clipboard);
+            crate::companion::clip::watch(hwnd, settings.phone_clipboard);
             network::watch();
             power::register(hwnd);
             tray::add(hwnd);
@@ -1045,6 +1047,12 @@ impl App {
                 Event::Connected { name, battery: None } => (name, "Connected".to_string()),
                 Event::Disconnected(name) => (name, "Disconnected".to_string()),
                 Event::LowBattery { name, level } => (name, format!("{level}% left")),
+                Event::Clip { name, text } => {
+                    if !self.settings.phone_clipboard || !crate::companion::clip::set(self.hwnd, &text) {
+                        continue;
+                    }
+                    (name, "Copied to the clipboard".to_string())
+                }
             };
             self.show_osd(Osd::Bluetooth, "\u{E8EA}", name, detail);
         }
@@ -2148,6 +2156,12 @@ impl App {
                 self.settings.save();
                 self.retarget();
             }
+            tray::ID_PHONE_CLIPBOARD => {
+                self.settings.phone_clipboard = !self.settings.phone_clipboard;
+                self.settings.save();
+                crate::companion::set_clipboard(self.settings.phone_clipboard);
+                crate::companion::clip::watch(self.hwnd, self.settings.phone_clipboard);
+            }
             tray::ID_LIVE_DOWNLOADS | tray::ID_LIVE_CALLS | tray::ID_LIVE_RECORDING => {
                 let s = &mut self.settings;
                 let flag = match cmd {
@@ -2559,6 +2573,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_PHONE => {
                 a.on_phone();
+                true
+            }
+            WM_CLIPBOARDUPDATE => {
+                crate::companion::clip::changed(hwnd);
                 true
             }
             WM_UPDATE => {

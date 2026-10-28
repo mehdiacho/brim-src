@@ -9,10 +9,17 @@
 //! A phone notification becomes an ordinary `Toast` with `Activation::Phone`, so it gets the
 //! banner, the bubble, the notifications page and Do Not Disturb holding like any other. Clicking
 //! it opens it on the phone and closing it dismisses it there. Notification text is never logged.
+//!
+//! Stage 2 adds replies from the notch's reply box, a shared clipboard (`clip.rs`, off unless
+//! turned on) and files from the phone's share sheet onto the shelf (`files.rs`). Which of these a
+//! phone takes is negotiated in `hello` and `welcome` (`wire.rs`), so stage-1 phones still work.
 
+pub mod clip;
 pub mod crypto;
+pub mod files;
 pub mod pairing;
 pub mod qr;
+pub mod wire;
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -61,6 +68,8 @@ struct Link {
     serial: u64,
     name: String,
     battery: Option<(u32, bool)>,
+    /// The stage-2 features the phone said it takes in its `hello` (none for a stage-1 phone).
+    caps: Vec<String>,
     /// Plain JSON for the writer thread to seal and send.
     tx: Sender<String>,
     stream: TcpStream,
@@ -76,6 +85,8 @@ struct State {
     media: Option<MediaInfo>,
     /// Toast id → the phone's notification key.
     keys: BTreeMap<u32, String>,
+    /// "Share clipboard" is on.
+    clip: bool,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -86,6 +97,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     link: None,
     media: None,
     keys: BTreeMap::new(),
+    clip: false,
 });
 static SERIAL: AtomicU64 = AtomicU64::new(0);
 
@@ -96,6 +108,8 @@ pub enum Event {
     Connected { name: String, battery: Option<(u32, bool)> },
     Disconnected(String),
     LowBattery { name: String, level: u32 },
+    /// Text the phone sent for the clipboard. Never logged.
+    Clip { name: String, text: String },
 }
 
 pub static EVENTS: Mutex<Vec<Event>> = Mutex::new(Vec::new());
@@ -175,6 +189,29 @@ pub fn status() -> Option<String> {
         },
         None => format!("{name} · Not connected"),
     })
+}
+
+/// "Share clipboard" switched on or off: tell the phone, which only sends `clip` while it's on.
+pub fn set_clipboard(on: bool) {
+    let mut s = STATE.lock().unwrap();
+    if s.clip == on {
+        return;
+    }
+    s.clip = on;
+    if s.link.as_ref().is_some_and(|l| !l.caps.is_empty()) {
+        send(&s, format!("{{\"t\":\"caps\",\"caps\":{}}}", wire::caps(on)));
+    }
+}
+
+/// Clipboard text for the phone, if sharing is on and the phone takes it. True if it was queued.
+pub fn send_clip(text: &str) -> bool {
+    let s = STATE.lock().unwrap();
+    let sent = s.clip && s.link.as_ref().is_some_and(|l| l.caps.iter().any(|c| c == "clip")) && send(&s, format!("{{\"t\":\"clip\",\"text\":{}}}", json_string(text)));
+    if sent {
+        // Never the text itself.
+        log(format!("companion: clip sent, {} characters", text.chars().count()));
+    }
+    sent
 }
 
 /// The phone's now playing, for when the PC has none of its own.
@@ -376,6 +413,11 @@ fn serve(mut stream: TcpStream) -> std::io::Result<()> {
     }
     let name = Some(text(&first, "name")).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| "Phone".into());
     let name: String = name.chars().take(40).collect();
+    // A stage-2 phone lists what it takes; a stage-1 phone lists nothing and gets stage-1 messages.
+    let caps: Vec<String> = first
+        .GetNamedArray(&HSTRING::from("caps"))
+        .map(|a| (0..a.Size().unwrap_or(0).min(16)).filter_map(|i| a.GetStringAt(i).ok()).map(|s| s.to_string_lossy()).collect())
+        .unwrap_or_default();
 
     let serial = SERIAL.fetch_add(1, Ordering::Relaxed) + 1;
     let (tx, rx) = mpsc::channel::<String>();
@@ -399,13 +441,18 @@ fn serve(mut stream: TcpStream) -> std::io::Result<()> {
             let _ = old.stream.shutdown(Shutdown::Both);
             clear_phone_state(&mut s);
         }
-        s.link = Some(Link { serial, name: name.clone(), battery: None, tx: tx.clone(), stream: stream.try_clone()? });
+        s.link = Some(Link { serial, name: name.clone(), battery: None, caps: caps.clone(), tx: tx.clone(), stream: stream.try_clone()? });
+        let welcome = if caps.is_empty() {
+            format!("{{\"t\":\"welcome\",\"name\":{}}}", json_string(&pc_name()))
+        } else {
+            format!("{{\"t\":\"welcome\",\"name\":{},\"v\":{},\"caps\":{}}}", json_string(&pc_name()), wire::VERSION, wire::caps(s.clip))
+        };
+        let _ = tx.send(welcome);
     }
     log(format!("companion: {} ({})", if pairing { "paired" } else { "connected" }, fingerprint(&phone)));
     if pairing {
         event(Event::Paired(name.clone()));
     }
-    let _ = tx.send(format!("{{\"t\":\"welcome\",\"name\":{}}}", json_string(&pc_name())));
 
     // The writer seals and sends whatever the UI thread queues.
     let mut out = stream.try_clone()?;
@@ -420,13 +467,26 @@ fn serve(mut stream: TcpStream) -> std::io::Result<()> {
 
     stream.set_read_timeout(Some(IDLE_TIMEOUT))?;
     let mut connected = false;
+    // Files from the share sheet; whatever is unfinished is deleted when this goes.
+    let mut transfers = files::Transfers::new(crate::shelf::shelf_dir());
     let result = loop {
         let frame = match read_frame(&mut stream) {
             Ok(f) => f,
             Err(e) => break Err(e),
         };
         let Ok(plain) = up.open(&frame) else { break Err(bad("frame failed to open")) };
+        if plain.first() == Some(&wire::CHUNK) {
+            if let Some((id, offset, data)) = wire::parse_chunk(&plain)
+                && let Err(why) = transfers.chunk(id, offset, data)
+            {
+                refuse_file(&tx, id, why);
+            }
+            continue;
+        }
         let Some(msg) = parse(&plain) else { continue };
+        if file_message(&msg, &mut transfers, &tx) {
+            continue;
+        }
         if !handle(&msg, serial, &tx) {
             continue;
         }
@@ -446,6 +506,47 @@ fn serve(mut stream: TcpStream) -> std::io::Result<()> {
         event(Event::Disconnected(name));
     }
     result
+}
+
+/// Turn down transfer `id`, saying why.
+fn refuse_file(tx: &Sender<String>, id: u32, why: &str) {
+    log(format!("companion: file {id} refused: {why}"));
+    let _ = tx.send(format!("{{\"t\":\"file_no\",\"id\":{id},\"why\":{}}}", json_string(why)));
+}
+
+/// `file`, `file_end` and `file_cancel`: a file from the phone's share sheet. True if it was one.
+fn file_message(msg: &JsonObject, transfers: &mut files::Transfers, tx: &Sender<String>) -> bool {
+    let t = text(msg, "t");
+    if !matches!(t.as_str(), "file" | "file_end" | "file_cancel") {
+        return false;
+    }
+    let Some(id) = number(msg, "id").filter(|n| *n >= 0.0 && *n <= u32::MAX as f64 && n.fract() == 0.0).map(|n| n as u32) else { return true };
+    match t.as_str() {
+        "file" => {
+            let size = number(msg, "size").filter(|n| *n >= 0.0 && n.fract() == 0.0 && *n <= files::MAX_FILE as f64);
+            let result = match size {
+                Some(size) => transfers.begin(id, &text(msg, "name"), size as u64),
+                None => Err("too big"),
+            };
+            match result {
+                Ok(()) => {
+                    log(format!("companion: file {id} coming, {} bytes", size.unwrap_or(0.0)));
+                    let _ = tx.send(format!("{{\"t\":\"file_ok\",\"id\":{id}}}"));
+                }
+                Err(why) => refuse_file(tx, id, why),
+            }
+        }
+        "file_end" => match transfers.finish(id) {
+            Ok(path) => {
+                log(format!("companion: file {id} on the shelf"));
+                let _ = tx.send(format!("{{\"t\":\"file_done\",\"id\":{id}}}"));
+                crate::shelf::received(path);
+            }
+            Err(why) => refuse_file(tx, id, why),
+        },
+        _ => transfers.cancel(id),
+    }
+    true
 }
 
 /// Act on one message from the phone. True once the phone has said enough to call it connected
@@ -491,6 +592,19 @@ fn handle(msg: &JsonObject, serial: u64, tx: &Sender<String>) -> bool {
                 notifications::QUEUE.lock().unwrap().push(toast);
             }
             post(crate::app::WM_NOTIFICATION);
+            false
+        }
+        "clip" => {
+            let text = text(msg, "text");
+            let clip = wire::clip_text(&text).map(str::to_string);
+            let name = s.link.as_ref().map(|l| l.name.clone()).unwrap_or_default();
+            if s.clip
+                && let Some(text) = clip
+            {
+                drop(s);
+                log(format!("companion: clip from the phone, {} characters", text.chars().count()));
+                event(Event::Clip { name, text });
+            }
             false
         }
         "removed" => {

@@ -58,6 +58,7 @@ pub const ID_KEEP_HISTORY: u32 = 70;
 pub const ID_PAIR_PHONE: u32 = 60;
 pub const ID_PHONE_STATUS: u32 = 61;
 pub const ID_FORGET_PHONE: u32 = 62;
+pub const ID_PHONE_CLIPBOARD: u32 = 63;
 /// The other live activities, each on or off.
 pub const ID_LIVE_DOWNLOADS: u32 = 80;
 pub const ID_LIVE_CALLS: u32 = 81;
@@ -168,6 +169,7 @@ pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, autostart: bool, upda
     match crate::companion::status() {
         Some(status) => items.extend([
             Item::Action { id: ID_PHONE_STATUS, icon: "\u{E8EA}", label: status, accent: false, enabled: false, stay: false },
+            toggle(ID_PHONE_CLIPBOARD, "\u{E77F}", "Share clipboard", settings.phone_clipboard),
             action(ID_FORGET_PHONE, "\u{E74D}", "Forget phone"),
         ]),
         None => items.push(action(ID_PAIR_PHONE, "\u{E8EA}", "Pair a phone…")),

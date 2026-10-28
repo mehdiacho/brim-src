@@ -20,6 +20,7 @@ import android.os.BatteryManager
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import androidx.core.app.NotificationCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -84,7 +85,18 @@ class NotifyService : NotificationListenerService() {
   override fun onNotificationPosted(sbn: StatusBarNotification) {
     if (!worthSending(sbn)) return
     shown[sbn.key] = sbn
+    // A chat updating to show the reply just sent isn't news: keep it for actions, don't send it.
+    if (lastIsMine(sbn.notification)) return
     Link.send(describe(sbn))
+  }
+
+  /** The newest message in a chat notification is the user's own (a reply from Brim or the phone). */
+  private fun lastIsMine(n: Notification): Boolean {
+    val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n) ?: return false
+    val last = style.messages.lastOrNull() ?: return false
+    val person = last.person ?: return true
+    val me = style.user
+    return person.key != null && person.key == me.key || person.name != null && person.name == me.name
   }
 
   override fun onNotificationRemoved(sbn: StatusBarNotification) {
@@ -134,7 +146,7 @@ class NotifyService : NotificationListenerService() {
         val sbn = shown[msg.optString("key")] ?: return
         val action = sbn.notification.actions?.getOrNull(msg.optInt("i", -1)) ?: return
         val inputs = action.remoteInputs?.filter { it.allowFreeFormInput }.orEmpty()
-        val text = msg.optString("text")
+        val text = msg.optString("text").take(MAX_REPLY)
         if (inputs.isNotEmpty() && text.isNotBlank()) {
           val fill = Intent()
           RemoteInput.addResultsToIntent(inputs.toTypedArray(), fill, Bundle().apply { inputs.forEach { putCharSequence(it.resultKey, text) } })
@@ -188,6 +200,11 @@ class NotifyService : NotificationListenerService() {
   private fun sendBattery() {
     val (level, charging) = lastBattery ?: return
     Link.send(JSONObject().put("t", "battery").put("level", level).put("charging", charging))
+  }
+
+  private companion object {
+    /** Longest reply passed on, in characters; Brim's own box stops well short of it. */
+    const val MAX_REPLY = 4000
   }
 
   private fun appName(pkg: String): String = runCatching {
