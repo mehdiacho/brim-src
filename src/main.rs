@@ -20,6 +20,7 @@ mod fx;
 mod gfx;
 mod history;
 mod hooks;
+mod http;
 mod lyrics;
 mod mascot;
 mod media;

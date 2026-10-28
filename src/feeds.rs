@@ -7,14 +7,18 @@ use std::time::{Duration, Instant};
 
 use windows::Data::Json::JsonObject;
 use windows::Foundation::Uri;
-use windows::Win32::Networking::WinHttp::*;
 use windows::Win32::Foundation::SYSTEMTIME;
 use windows::Win32::Globalization::{ENUM_DATE_FORMATS_FLAGS, GetDateFormatEx, GetTimeFormatEx, TIME_NOSECONDS};
 use windows::Win32::System::Time::SystemTimeToTzSpecificLocalTime;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
-use windows::core::{HSTRING, PCWSTR, PWSTR, h, w};
+use windows::core::{HSTRING, h, w};
 
 use crate::modules::{Face, Module, Prefs, bright, dim, glyph};
+
+/// A GET of `url` as text, as Brim's modules.
+fn get(url: &str) -> Result<String, String> {
+    crate::http::get(url, USER_AGENT)
+}
 use crate::util::{from_wide, log};
 
 const USER_AGENT: &str = "Brim/0.1 (Windows notch; mehdiacho.tech/brim)";
@@ -40,62 +44,6 @@ fn fetch_in<T: Send + 'static>(name: &str, inbox: &Inbox<T>, job: impl FnOnce() 
         let got = job();
         *inbox.lock().unwrap() = Some(got);
     });
-}
-
-/// A GET of `url` as text. WinHTTP rather than WinRT's `HttpClient`: that one refuses servers on
-/// Let's Encrypt's newest certificates (Open-Meteo's, for one) with a secure-channel failure that
-/// curl and .NET don't hit.
-fn get(url: &str) -> Result<String, String> {
-    let wide: Vec<u16> = url.encode_utf16().collect();
-    let mut parts = URL_COMPONENTS { dwStructSize: size_of::<URL_COMPONENTS>() as u32, dwHostNameLength: u32::MAX, dwUrlPathLength: u32::MAX, dwExtraInfoLength: u32::MAX, ..Default::default() };
-    unsafe { WinHttpCrackUrl(&wide, 0, &mut parts) }.map_err(|e| failure(&e))?;
-    let piece = |p: PWSTR, n: u32| if p.is_null() { String::new() } else { String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(p.0, n as usize) }) };
-    let host = HSTRING::from(piece(parts.lpszHostName, parts.dwHostNameLength));
-    let path = HSTRING::from(piece(parts.lpszUrlPath, parts.dwUrlPathLength) + &piece(parts.lpszExtraInfo, parts.dwExtraInfoLength));
-    let secure = if parts.nScheme == WINHTTP_INTERNET_SCHEME_HTTPS { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
-    // Each handle is closed however the fetch ends.
-    struct Handle(*mut core::ffi::c_void);
-    impl Drop for Handle {
-        fn drop(&mut self) {
-            if !self.0.is_null() {
-                let _ = unsafe { WinHttpCloseHandle(self.0) };
-            }
-        }
-    }
-    let open = |h: *mut core::ffi::c_void| if h.is_null() { Err(failure(&windows::core::Error::from_thread())) } else { Ok(Handle(h)) };
-    unsafe {
-        let session = open(WinHttpOpen(&HSTRING::from(USER_AGENT), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
-        let _ = WinHttpSetTimeouts(session.0, 10_000, 10_000, 10_000, 20_000);
-        let connect = open(WinHttpConnect(session.0, &host, parts.nPort, 0))?;
-        let request = open(WinHttpOpenRequest(connect.0, w!("GET"), &path, PCWSTR::null(), PCWSTR::null(), std::ptr::null(), secure))?;
-        WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(|e| failure(&e))?;
-        WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(|e| failure(&e))?;
-        let (mut status, mut len) = (0u32, size_of::<u32>() as u32);
-        let _ = WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut status as *mut u32 as _), &mut len, std::ptr::null_mut());
-        if status != 200 {
-            return Err(format!("HTTP {status}"));
-        }
-        let mut body = Vec::new();
-        loop {
-            let mut ready = 0u32;
-            WinHttpQueryDataAvailable(request.0, &mut ready).map_err(|e| failure(&e))?;
-            if ready == 0 {
-                break;
-            }
-            let at = body.len();
-            body.resize(at + ready as usize, 0u8);
-            let mut read = 0u32;
-            WinHttpReadData(request.0, body[at..].as_mut_ptr() as _, ready, &mut read).map_err(|e| failure(&e))?;
-            body.truncate(at + read as usize);
-        }
-        Ok(String::from_utf8_lossy(&body).into_owned())
-    }
-}
-
-/// A Windows error as text, its code when it carries no message.
-fn failure(e: &windows::core::Error) -> String {
-    let message = e.message();
-    if message.is_empty() { format!("Error {:#010x}", e.code().0) } else { message }
 }
 
 fn escape(s: &str) -> String {

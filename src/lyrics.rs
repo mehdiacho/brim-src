@@ -1,9 +1,8 @@
-//! Time-synced lyrics from lrclib.net, fetched with WinRT `HttpClient` on a throwaway thread per
+//! Time-synced lyrics from lrclib.net, fetched over WinHTTP (`http`) on a throwaway thread per
 //! track and parsed from LRC. Each song can be shifted earlier or later (`nudge`).
 
 use windows::Data::Json::{JsonArray, JsonObject, JsonValueType};
 use windows::Foundation::Uri;
-use windows::Web::Http::HttpClient;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::core::{HSTRING, Result, h};
 
@@ -56,8 +55,8 @@ fn escape(s: &str) -> Result<String> {
     Ok(Uri::EscapeComponent(&HSTRING::from(s))?.to_string_lossy())
 }
 
-fn get(client: &HttpClient, url: &str) -> Result<HSTRING> {
-    client.GetStringAsync(&Uri::CreateUri(&HSTRING::from(url))?)?.join()
+fn get(url: &str) -> Result<HSTRING> {
+    crate::http::get(url, USER_AGENT).map(HSTRING::from).map_err(|e| windows::core::Error::new(windows::Win32::Foundation::E_FAIL, e))
 }
 
 fn synced(o: &JsonObject) -> Option<Vec<(f32, String)>> {
@@ -70,9 +69,6 @@ fn synced(o: &JsonObject) -> Option<Vec<(f32, String)>> {
 }
 
 fn query(title: &str, artist: &str, album: &str, duration: f32) -> Result<Vec<(f32, String)>> {
-    let client = HttpClient::new()?;
-    client.DefaultRequestHeaders()?.UserAgent()?.TryParseAdd(&HSTRING::from(USER_AGENT))?;
-
     if duration > 0.0 {
         let url = format!(
             "https://lrclib.net/api/get?track_name={}&artist_name={}&album_name={}&duration={}",
@@ -81,7 +77,7 @@ fn query(title: &str, artist: &str, album: &str, duration: f32) -> Result<Vec<(f
             escape(album)?,
             duration.round() as u32
         );
-        if let Ok(body) = get(&client, &url) {
+        if let Ok(body) = get(&url) {
             if let Some(lines) = JsonObject::Parse(&body).ok().as_ref().and_then(synced) {
                 return Ok(lines);
             }
@@ -91,7 +87,7 @@ fn query(title: &str, artist: &str, album: &str, duration: f32) -> Result<Vec<(f
     // The search may find several releases of the song; the one closest in length is most likely
     // timed like the one playing.
     let url = format!("https://lrclib.net/api/search?track_name={}&artist_name={}", escape(title)?, escape(artist)?);
-    let results = JsonArray::Parse(&get(&client, &url)?)?;
+    let results = JsonArray::Parse(&get(&url)?)?;
     let mut found = Vec::new();
     for i in 0..results.Size()? {
         let Ok(o) = results.GetObjectAt(i) else { continue };
