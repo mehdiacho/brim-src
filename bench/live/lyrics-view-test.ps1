@@ -87,8 +87,10 @@ function start-brim {
   $env:BRIM_LOG = '1'; Start-Process $Exe; Remove-Item Env:BRIM_LOG
   Start-Sleep -Seconds 6
 }
-# Window DIPs (700 wide, centre 350). The lyrics button is the microphone in the transport row: at
-# 494,129 unsplit and 281,129 split. The lyrics column runs 352-624 with its middle at y 93 and
+# Window DIPs (700 wide, centre 350). The lyrics button is the microphone in the transport row, one
+# place further out when the player offers repeat: 540,129 unsplit and 321,129 split (494 and 281
+# without repeat, but that's where the repeat button sits when there is one, so they're never pressed:
+# a player without repeat just fails the test with "changed nothing"). The lyrics column runs 352-624 with its middle at y 93 and
 # the chips at its top right.
 $cursor = New-Object H+POINT; [H]::GetCursorPos([ref]$cursor) | Out-Null
 Copy-Item $settings $backup -Force
@@ -99,7 +101,7 @@ try {
   point 20 186; Start-Sleep -Seconds 1.5; shot '0-live'
   point 350 12; Start-Sleep -Milliseconds 400; point 350 14; Start-Sleep -Seconds 1.5
   point 470 60; Start-Sleep -Milliseconds 400; shot '1-unsplit'
-  toggle 494 129; Start-Sleep -Milliseconds 150; shot '2-morph'
+  toggle 540 129; Start-Sleep -Milliseconds 150; shot '2-morph'
   Start-Sleep -Seconds 1.2; shot '3-split'
   point 480 93; Start-Sleep -Seconds 3; shot '4-chips-scrolled'
   wheel 480 93 -2; Start-Sleep -Milliseconds 500; shot '5-browsed'
@@ -107,7 +109,7 @@ try {
   press 480 127; Start-Sleep -Milliseconds 800; shot '7-seeked'
   point 20 186; Start-Sleep -Seconds 2; shot '8-lyric-pill'
   point 350 12; Start-Sleep -Milliseconds 400; point 350 14; Start-Sleep -Seconds 1.5
-  toggle 281 129; Start-Sleep -Seconds 1.2; shot '9-unsplit-again'
+  toggle 321 129; Start-Sleep -Seconds 1.2; shot '9-unsplit-again'
 } finally {
   [H]::SetCursorPos($cursor.X, $cursor.Y) | Out-Null
   Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force
