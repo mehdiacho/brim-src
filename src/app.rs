@@ -123,6 +123,9 @@ const STATUS_MS: u32 = 2500;
 const TOAST_MS: u32 = 5000;
 /// Notifications with buttons stay longer, to give time to pick one.
 const TOAST_BUTTONS_MS: u32 = 8000;
+/// An alarm, reminder or call that has been up this long steps aside for newer notifications,
+/// and comes back after them.
+const STICKY_ASIDE_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
 /// Longest reply, in characters.
 const MAX_REPLY: usize = 1000;
 /// Reminders with buttons wait this long for an answer; plain notices go sooner.
@@ -312,6 +315,8 @@ pub struct App {
     /// Right-aligned secondary text (a percentage, a link name).
     pub osd_detail: String,
     pub toast: Option<Toast>,
+    /// When the shown toast came up.
+    pub toast_since: Instant,
     /// The shown notification's icon.
     pub toast_icon: Option<ID2D1BitmapBrush1>,
     /// Recent notifications, for the notifications page.
@@ -548,6 +553,7 @@ impl App {
                 osd_text: String::new(),
                 osd_detail: String::new(),
                 toast: None,
+                toast_since: Instant::now(),
                 toast_icon: None,
                 history: History::default(),
                 toasts: VecDeque::new(),
@@ -1028,7 +1034,25 @@ impl App {
         }
         if self.osd != Some(Osd::Toast) {
             self.next_toast();
+        } else if arrived && self.sticky_can_step_aside() {
+            // Rather than hold everything up until it's answered, it goes back in the queue
+            // behind what just arrived.
+            if let Some(t) = self.toast.take() {
+                self.toasts.push_back(t);
+            }
+            self.emoji_open = false;
+            self.next_toast();
         }
+    }
+
+    /// The shown toast is an alarm, reminder or call that has had its moment, and isn't being
+    /// read or answered.
+    fn sticky_can_step_aside(&self) -> bool {
+        self.toast_sticky()
+            && self.toast_since.elapsed() >= STICKY_ASIDE_AFTER
+            && self.reply.is_none()
+            && !self.cursor().is_some_and(|c| c.2)
+            && self.toasts.iter().any(|t| !t.sticky)
     }
 
     /// The paired phone paired, connected, went away or ran low.
@@ -1069,6 +1093,7 @@ impl App {
         self.toast_icon = listed.or_else(|| self.toast_brush(&t));
         let app = t.app.clone();
         self.toast = Some(t);
+        self.toast_since = Instant::now();
         self.show_osd(Osd::Toast, "\u{EA8F}", app, "");
     }
 
@@ -1126,6 +1151,7 @@ impl App {
         self.toast_icon = icon;
         let app = t.app.clone();
         self.toast = Some(t);
+        self.toast_since = Instant::now();
         self.show_osd(Osd::Toast, "\u{EA8F}", app, "");
         self.open_reply();
     }
