@@ -27,13 +27,9 @@ pub fn device(adapter: Option<&IDXGIAdapter>) -> Result<ID3D11Device> {
     unsafe {
         D3D11CreateDevice(adapter, kind, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, Some(&[D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0]), D3D11_SDK_VERSION, Some(&mut device), None, None)?;
         let device: ID3D11Device = device.ok_or(windows::core::Error::from(E_FAIL))?;
-        device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
+        let _ = device.cast::<ID3D11Multithread>()?.SetMultithreadProtected(true);
         Ok(device)
     }
-}
-
-pub fn adapter_luid(device: &ID3D11Device) -> Option<LUID> {
-    unsafe { device.cast::<IDXGIDevice>().ok()?.GetAdapter().ok()?.GetDesc().ok().map(|d| d.AdapterLuid) }
 }
 
 pub struct Capture {

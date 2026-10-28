@@ -6,9 +6,9 @@ description = "Brim: a living notch for Windows"
 license = "MIT"
 
 [workspace]
-members = [".", "addons/sdk", "addons/crosshair"]
+members = [".", "addons/sdk", "addons/crosshair", "addons/clips"]
 # `cargo build --release` builds the add-ons next to brim.exe too.
-default-members = [".", "addons/sdk", "addons/crosshair"]
+default-members = [".", "addons/sdk", "addons/crosshair", "addons/clips"]
 exclude = ["bench/live/activator-probe"]
 
 [dependencies]

@@ -22,6 +22,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "brim-clips"
+version = "0.1.0"
+dependencies = [
+ "brim-addon",
+ "windows",
+]
+
+[[package]]
 name = "brim-crosshair"
 version = "0.1.0"
 dependencies = [

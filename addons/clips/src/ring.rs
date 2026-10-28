@@ -29,6 +29,7 @@ impl Ring {
         Ring { samples: VecDeque::new(), bytes: 0, max_time, max_bytes }
     }
 
+    #[cfg(test)]
     pub fn bytes(&self) -> usize {
         self.bytes
     }

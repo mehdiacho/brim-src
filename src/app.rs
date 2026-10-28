@@ -73,8 +73,8 @@ pub const WM_TRAY: u32 = WM_APP + 20;
 /// An add-on's thread has a message waiting.
 pub const WM_ADDON: u32 = WM_APP + 21;
 /// Switch add-on `wParam` (its place on the Add-ons page) off (`lParam` 0), on (1) or over (2),
-/// or add it (3), remove it (4) or read the catalogue (5): what the Add-ons page does, also used by
-/// the live tests.
+/// add it (3), remove it (4), read the catalogue (5) or run its first action setting (6): what the
+/// Add-ons page does, also used by the live tests.
 pub const WM_ADDON_SWITCH: u32 = WM_APP + 22;
 /// Something happened with the paired phone (`companion::EVENTS`).
 pub const WM_PHONE: u32 = WM_APP + 31;
@@ -2087,6 +2087,7 @@ impl App {
                 return self.save_addons();
             }
             5 => return self.addons.read_catalogue(),
+            6 => return self.addons.first_action(slot),
             _ => !self.addons.slots[slot].wanted,
         };
         self.addons.set_on(slot, on);

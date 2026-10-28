@@ -34,13 +34,16 @@ pub struct Entry {
     pub cost: &'static str,
 }
 
-pub const CATALOG: &[Entry] = &[Entry {
-    id: "crosshair",
-    name: "Crosshair",
-    exe: "brim-crosshair.exe",
-    icon: "\u{E710}",
-    cost: "About 2 MB of memory while on, no CPU while still",
-}];
+pub const CATALOG: &[Entry] = &[
+    Entry { id: "crosshair", name: "Crosshair", exe: "brim-crosshair.exe", icon: "\u{E710}", cost: "About 2 MB of memory while on, no CPU while still" },
+    Entry {
+        id: "clips",
+        name: "Clips",
+        exe: "brim-clips.exe",
+        icon: "\u{E714}",
+        cost: "About 150 MB of memory and a little GPU while on (the last 30 s, kept in memory)",
+    },
+];
 
 /// How long an add-on has to open its pipe after it starts.
 const CONNECT_MS: u32 = 10_000;
@@ -449,6 +452,13 @@ impl Addons {
     /// A button in a notice it showed, or one of its action settings.
     pub fn action(&self, i: usize, id: &str) {
         self.send(i, &obj(&[("type", "action".into()), ("id", id.into())]));
+    }
+
+    /// Runs the first action setting a running add-on declared (Clips' Save), as if clicked.
+    pub fn first_action(&self, i: usize) {
+        if let Some(o) = self.slots[i].options.iter().find(|o| o.kind == "action") {
+            self.action(i, &o.id);
+        }
     }
 
     /// Takes the next message from the add-ons' threads, if any.
