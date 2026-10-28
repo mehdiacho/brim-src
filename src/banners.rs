@@ -8,19 +8,26 @@
 //! Brim only touches apps whose notifications it has shown, so an app's first notification after
 //! the switch is turned on still gets a Windows banner. What each app had before is kept in
 //! `banners.txt`, and is put back when the switch is turned off, Brim is hidden, or Brim quits. If
-//! Brim is killed instead, the banners stay off until it next starts and tidies up.
+//! Brim is killed instead, a guard puts them back: a second brim.exe, started the first time Brim
+//! turns any banners off, that waits for Brim to end (`guard`).
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use windows::Win32::Foundation::ERROR_SUCCESS;
+use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_DWORD, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW};
+use windows::Win32::System::Threading::{INFINITE, OpenMutexW, OpenProcess, PROCESS_SYNCHRONIZE, SYNCHRONIZATION_SYNCHRONIZE, WaitForSingleObject};
 use windows::core::{HSTRING, w};
 
 use crate::util::{data_dir, log, save_text};
 
 const FILE: &str = "banners.txt";
+/// brim.exe's argument for the guard, followed by the pid to wait for.
+pub const GUARD_ARG: &str = "--banner-guard";
+
+/// The guard has been started for this run.
+static GUARDED: AtomicBool = AtomicBool::new(false);
 
 /// Brim should be showing notifications in place of Windows' banners: the switch is on and
 /// Brim isn't hidden. The notifications thread applies changes when it's woken.
@@ -76,6 +83,37 @@ pub fn muted(aumid: &str) -> bool {
     show_banner(aumid) == Some(0) && with_apps(|apps| !matches!(apps.get(aumid), Some(App::Off(_))))
 }
 
+/// Start the guard, once per run, before the first banner goes off.
+fn start_guard() {
+    if GUARDED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let started = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).args([GUARD_ARG, &std::process::id().to_string()]).spawn());
+    if let Err(e) = started {
+        log(format!("banners: no guard: {e}"));
+    }
+}
+
+/// The guard's whole life: wait for Brim (`pid`) to end, then, unless a new Brim is already
+/// running, put back every banner Brim left off. Brim puts them back itself when it quits
+/// normally, which leaves nothing for the guard to do.
+pub fn guard(pid: u32) {
+    unsafe {
+        let Ok(brim) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else { return };
+        WaitForSingleObject(brim, INFINITE);
+        let _ = CloseHandle(brim);
+        // Opened, never created, so the guard can't keep a new Brim from starting.
+        if let Ok(next) = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, crate::INSTANCE) {
+            let _ = CloseHandle(next);
+            return;
+        }
+    }
+    if with_apps(|apps| apps.values().any(|a| matches!(a, App::Off(_)))) {
+        log("banners: Brim ended without putting the banners back; the guard did".to_string());
+        apply(false);
+    }
+}
+
 fn hide(aumid: &str, app: App) -> App {
     match app {
         App::Off(_) => {
@@ -89,6 +127,7 @@ fn hide(aumid: &str, app: App) -> App {
             // Already off by the user's choice: nothing to undo later.
             Some(0) => App::Known,
             before => {
+                start_guard();
                 if set_show_banner(aumid, Some(0)) { App::Off(before) } else { App::Known }
             }
         },

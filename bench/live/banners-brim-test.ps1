@@ -2,7 +2,9 @@
 # on, then: toast 1 (first from the app: Windows' banner still shows, Brim turns it off), toast 2
 # (only Brim), hide/show Brim through its hotkey message (banners back, then off again), a reminder
 # that must stay up, removed from the notification centre (Brim drops it), then WM_CLOSE (banners
-# back). Restores settings.txt and removes everything the test made. Prints the registry each step.
+# back). Then started again, toast 4 turns the banner off, and Brim alone is killed: its banner guard
+# must put the banner back. Restores settings.txt and removes everything the test made. Prints the
+# registry each step.
 param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe')
 if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 $ErrorActionPreference = 'Stop'
@@ -14,6 +16,7 @@ public static class B {
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string c, string n);
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
 }
 '@
 [B]::SetProcessDPIAware() | Out-Null
@@ -79,6 +82,21 @@ try {
   Start-Sleep -Seconds 2
   "brim running after WM_CLOSE: $([bool](Get-Process brim -ErrorAction SilentlyContinue))"
   state 'after quit'
+
+  # Killed rather than quit: only the guard can put the banner back.
+  $env:BRIM_LOG = '1'; Start-Process $Exe; Remove-Item Env:BRIM_LOG
+  Start-Sleep -Seconds 5
+  toast (plain 'Four: before the kill') 'four'
+  Start-Sleep -Seconds 4
+  state 'after toast 4'
+  $brimPid = 0; [B]::GetWindowThreadProcessId((brim), [ref]$brimPid) | Out-Null
+  "guards running: $(@(Get-Process brim | Where-Object Id -ne $brimPid).Count)"
+  Stop-Process -Id $brimPid -Force
+  Start-Sleep -Seconds 2
+  state 'after kill (guard)'
+  $v = (Get-ItemProperty $setKey -ErrorAction SilentlyContinue).ShowBanner
+  if ($v -eq 0) { 'FAIL: the banner is still off after Brim was killed' } else { 'ok: the guard put the banner back' }
+  "brim processes left: $(@(Get-Process brim -ErrorAction SilentlyContinue).Count)"
   "--- banners.txt"; if (Test-Path "$data\banners.txt") { Get-Content "$data\banners.txt" }
 } finally {
   Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force

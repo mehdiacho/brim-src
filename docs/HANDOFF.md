@@ -104,7 +104,7 @@ that one waits for the lock too. To restart Mehdi's Brim at the end, run
 |---|---|
 | `toast-test.ps1`, `toastclick.ps1`, `toast-click-test.ps1`, `toast-icon-test.ps1` | mirroring, clicking, buttons, icons |
 | `reply-test.ps1`, `reply-read-test.ps1`, `activate.ps1`, `activator-probe\` | replies through a toast activator; `activator-probe` is a tiny COM server that logs what it receives (`cargo build --release` in it) |
-| `banner-test.ps1`, `banners-brim-test.ps1` | "Hide Windows banners" |
+| `banner-test.ps1`, `banners-brim-test.ps1` | "Hide Windows banners", including the banner guard putting banners back after Brim is killed |
 | `history-test.ps1` | the Notifications page |
 | `gaps-test.ps1` | a shortcut-only test app (activator and icon from its Start menu shortcut), removal from the notification centre, the list kept across a restart, a reply from the page with an emoji; refuses to click if anything but its own toasts arrived |
 | `fake-phone.ps1 [-Exe path]` (pwsh 7; `qr-decode.js` reads the QR back) | the Android companion's Brim side on loopback: pairing window and QR, a pwsh "phone" that pairs, sends a notification, battery and media, the close button dismissing on the phone, refused pairings, and resume after a restart; shots in `bench\live\fake-phone\` |

@@ -50,16 +50,26 @@ use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError
 use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
-use windows::core::w;
+use windows::core::{PCWSTR, w};
+
+/// The single-instance mutex, held by the running Brim.
+const INSTANCE: PCWSTR = w!("Local\\Brim.SingleInstance");
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if let [_, flag, pid] = args.as_slice()
+        && flag == banners::GUARD_ARG
+    {
+        banners::guard(pid.parse().unwrap_or(0));
+        return;
+    }
     // Started by the updater: the old process may still be on its way out, so give it a moment.
     let tries = if std::env::args().any(|a| a == "--updated") { 50 } else { 1 };
     unsafe {
         // Held for the life of the process; a second instance exits.
         let mut instance = None;
         for i in 0..tries {
-            let h = CreateMutexW(None, true, w!("Local\\Brim.SingleInstance"));
+            let h = CreateMutexW(None, true, INSTANCE);
             if GetLastError() != ERROR_ALREADY_EXISTS {
                 instance = h.ok();
                 break;
