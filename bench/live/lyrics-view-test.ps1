@@ -43,27 +43,53 @@ function point($x, $y) {
   # and Brim closes the panel after 10 s without any.
   [H]::mouse_event(1, 0, 0, 0, [IntPtr]::Zero)   # MOUSEEVENTF_MOVE
 }
-# The panel is up when the Media tab's name (white, left of the tab row's middle) is there: a notification over it,
-# or a closed panel, must never take a click.
-function panel-up {
-  $p = screen 268 147; $b = New-Object Drawing.Bitmap 45, 12; $g = [Drawing.Graphics]::FromImage($b)
-  $g.CopyFromScreen($p[0], $p[1], 0, 0, $b.Size); $g.Dispose()
-  $lit = 0; for ($x = 0; $x -lt 45; $x++) { for ($y = 0; $y -lt 12; $y++) { $c = $b.GetPixel($x, $y); if ($c.R -gt 200 -and $c.G -gt 200 -and $c.B -gt 200) { $lit++ } } }
-  $b.Dispose(); $lit -ge 6
+# What Brim drew last frame (WM_DUMP_HITS, logged): the page, any OSD over it, and each clickable
+# rectangle in window DIPs, topmost last.
+function hits {
+  $from = @(Get-Content $log).Count
+  [H]::PostMessageW((brim), 0x8028, [IntPtr]0, [IntPtr]0) | Out-Null   # WM_DUMP_HITS
+  for ($i = 0; $i -lt 20; $i++) {
+    Start-Sleep -Milliseconds 100
+    $line = Get-Content $log | Select-Object -Skip $from | Where-Object { $_ -match ' hits: ' } | Select-Object -Last 1
+    if ($line) { break }
+  }
+  if (-not $line) { throw 'Brim logged no hits (is BRIM_LOG on?)' }
+  $m = [regex]::Match($line, 'hits: page=(\S+) osd=(\S+) ?(.*)$')
+  $list = foreach ($t in ($m.Groups[3].Value -split ' ' | Where-Object { $_ })) {
+    $name, $box = $t -split '@'; $n = [double[]]($box -split ',')
+    [pscustomobject]@{ Name = $name; L = $n[0]; T = $n[1]; R = $n[2]; B = $n[3] }
+  }
+  [pscustomobject]@{ Page = $m.Groups[1].Value; Osd = $m.Groups[2].Value; List = @($list) }
+}
+# The centre of the named hit on the open Media page; throws unless the panel is open there.
+function where-is($name) {
+  $h = hits
+  if ($h.Page -ne 'Media' -or $h.Osd -ne 'None') { throw "panel not on Media (page $($h.Page), osd $($h.Osd)); no click" }
+  $t = $h.List | Where-Object { $_.Name -eq $name } | Select-Object -Last 1
+  if (-not $t) { throw "no $name drawn; no click" }
+  @((($t.L + $t.R) / 2), (($t.T + $t.B) / 2))
 }
 # Down and up back to back: the button isn't really held, so a real mouse move between them would
-# (rightly) make Brim drop the press.
-function press($x, $y) {
+# (rightly) make Brim drop the press. Refuses unless the topmost hit under the point is `$expect`
+# (a regex) on the open Media page, so a moved button can never be clicked by mistake.
+function press($x, $y, $expect) {
   point $x $y; Start-Sleep -Milliseconds 150
-  if (-not (panel-up)) { throw "panel not showing; no click at $x,$y" }
+  must-be $x $y $expect
   [H]::PostMessageW((brim), 0x0201, [IntPtr]1, (lpar $x $y)) | Out-Null   # WM_LBUTTONDOWN
   [H]::PostMessageW((brim), 0x0202, [IntPtr]0, (lpar $x $y)) | Out-Null   # WM_LBUTTONUP
   Start-Sleep -Milliseconds 150
 }
+function must-be($x, $y, $expect) {
+  $h = hits
+  if ($h.Page -ne 'Media' -or $h.Osd -ne 'None') { throw "panel not on Media (page $($h.Page), osd $($h.Osd)); no click at $x,$y" }
+  $under = $h.List | Where-Object { $x -ge $_.L -and $x -le $_.R -and $y -ge $_.T -and $y -le $_.B } | Select-Object -Last 1
+  if (-not $under -or $under.Name -notmatch "^$expect$") { throw "at $x,$y is $(if ($under) { $under.Name } else { 'nothing' }), not $expect; no click" }
+}
 # Wheel notches over a window point (negative: down, ahead in the song). Wheel messages carry
-# screen coordinates.
+# screen coordinates. Only over the lyrics column.
 function wheel($x, $y, $notches) {
   point $x $y; Start-Sleep -Milliseconds 100
+  must-be $x $y 'Lyrics\(.*\)'
   $p = screen $x $y; $l = [IntPtr](($p[1] -shl 16) -bor ($p[0] -band 0xFFFF))
   for ($i = 0; $i -lt [math]::Abs($notches); $i++) {
     $d = if ($notches -lt 0) { -120 } else { 120 }
@@ -72,24 +98,27 @@ function wheel($x, $y, $notches) {
   }
 }
 $data = "$env:LOCALAPPDATA\Brim"
+$log = "$data\brim.log"
 $settings = "$data\settings.txt"; $backup = Join-Path $PSScriptRoot 'settings.txt.bak'
 function view { (Get-Content $settings | Where-Object { $_ -like 'lyrics_view=*' }) -join '' }
-# The lyrics button, checked by the setting it flips; retried twice if a press was still dropped.
-function toggle($x, $y) {
+# The lyrics button (the microphone, found where Brim drew it), checked by the setting it flips;
+# retried twice if a press was still dropped.
+function toggle {
   for ($try = 0; $try -lt 3; $try++) {
-    $before = view; press $x $y
+    $x, $y = where-is 'LyricsView'
+    $before = view; press $x $y 'LyricsView'
     if ((view) -ne $before) { "  $(view)$(if ($try) { " (took $($try + 1) tries)" })"; return }
   }
-  "  button at $x changed nothing"
+  "  the lyrics button changed nothing"
 }
 function start-brim {
   Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 400
   $env:BRIM_LOG = '1'; Start-Process $Exe; Remove-Item Env:BRIM_LOG
   Start-Sleep -Seconds 6
 }
-# Window DIPs (700 wide, centre 350). The lyrics button is the microphone in the transport row: at
-# 494,129 unsplit and 281,129 split. The lyrics column runs 352-624 with its middle at y 93 and
-# the chips at its top right.
+# Window DIPs (700 wide, centre 350). The lyrics button is looked up from Brim's own hit list,
+# since shuffle and repeat move it when the player has them. The lyrics column runs 352-624 with
+# its middle at y 93 and the chips at its top right.
 $cursor = New-Object H+POINT; [H]::GetCursorPos([ref]$cursor) | Out-Null
 Copy-Item $settings $backup -Force
 try {
@@ -99,15 +128,15 @@ try {
   point 20 186; Start-Sleep -Seconds 1.5; shot '0-live'
   point 350 12; Start-Sleep -Milliseconds 400; point 350 14; Start-Sleep -Seconds 1.5
   point 470 60; Start-Sleep -Milliseconds 400; shot '1-unsplit'
-  toggle 494 129; Start-Sleep -Milliseconds 150; shot '2-morph'
+  toggle; Start-Sleep -Milliseconds 150; shot '2-morph'
   Start-Sleep -Seconds 1.2; shot '3-split'
   point 480 93; Start-Sleep -Seconds 3; shot '4-chips-scrolled'
   wheel 480 93 -2; Start-Sleep -Milliseconds 500; shot '5-browsed'
   Start-Sleep -Seconds 3.5; shot '6-glided-back'
-  press 480 127; Start-Sleep -Milliseconds 800; shot '7-seeked'
+  press 480 127 'Lyrics\(.*\)'; Start-Sleep -Milliseconds 800; shot '7-seeked'
   point 20 186; Start-Sleep -Seconds 2; shot '8-lyric-pill'
   point 350 12; Start-Sleep -Milliseconds 400; point 350 14; Start-Sleep -Seconds 1.5
-  toggle 281 129; Start-Sleep -Seconds 1.2; shot '9-unsplit-again'
+  toggle; Start-Sleep -Seconds 1.2; shot '9-unsplit-again'
 } finally {
   [H]::SetCursorPos($cursor.X, $cursor.Y) | Out-Null
   Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force

@@ -77,6 +77,9 @@ pub const WM_ADDON: u32 = WM_APP + 21;
 pub const WM_ADDON_SWITCH: u32 = WM_APP + 22;
 /// Something happened with the paired phone (`companion::EVENTS`).
 pub const WM_PHONE: u32 = WM_APP + 31;
+/// For the live tests: log the open page and every clickable rectangle drawn last frame, in
+/// window DIPs, so a script clicks where things are rather than where they used to be.
+pub const WM_DUMP_HITS: u32 = WM_APP + 40;
 
 // Lives in Win32_UI_Controls, which is otherwise unneeded.
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -2529,6 +2532,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_ADDON_SWITCH => {
                 a.switch_addon(wp.0, lp.0);
+                true
+            }
+            WM_DUMP_HITS => {
+                let hits: Vec<String> = a.canvas.hits.borrow().iter().map(|(h, r)| format!("{h:?}@{:.0},{:.0},{:.0},{:.0}", r.left, r.top, r.right, r.bottom)).collect();
+                log(format!("hits: page={:?} osd={:?} {}", PAGES[a.page], a.osd, hits.join(" ")));
                 true
             }
             WM_ART => {
