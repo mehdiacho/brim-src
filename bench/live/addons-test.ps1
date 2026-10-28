@@ -2,10 +2,13 @@
 # on, then switches the crosshair on from Brim (WM_ADDON_SWITCH to Brim's window, as the Add-ons
 # page does): its process starts, the overlay shows at the screen's centre and the notch says
 # "Crosshair on". Then: kill the add-on (Brim starts it again), switch it off (the process ends
-# and the overlay goes), switch it on and kill Brim (the job object ends the add-on with it).
+# and the overlay goes), switch it on and kill Brim (the job object ends the add-on with it). That
+# last step runs `-Kills` times, restarting Brim in between (the saved setting starts the add-on
+# again), and times the add-on's end from Brim's: Brim itself can take a while to go after a kill,
+# and only then does the job let go.
 # Messages go to Brim's window only; the crosshair's window is only looked at. settings.txt is
 # restored, and the add-on's folder is removed if this test made it.
-param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe')
+param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [int]$Kills = 5)
 if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -18,6 +21,7 @@ public static class A {
   [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
 }
 '@
 [A]::SetProcessDPIAware() | Out-Null
@@ -49,12 +53,17 @@ $data = "$env:LOCALAPPDATA\Brim"
 $settings = "$data\settings.txt"; $backup = Join-Path $PSScriptRoot 'settings.txt.bak'
 $dir = "$data\addons\crosshair"; $made = -not (Test-Path $dir)
 $fails = 0
+function brim-window { [A]::FindWindowW('BrimWindow', [NullString]::Value) -ne [IntPtr]::Zero }
+function start-brim {
+  $env:BRIM_LOG = '1'; Start-Process $Exe; Remove-Item Env:BRIM_LOG
+  if (-not (wait-for 'Brim started' 25 { brim-window })) { throw 'Brim did not start' }
+}
 Copy-Item $settings $backup -Force
 try {
-  Get-Process brim, brim-crosshair -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 400
+  $p = Get-Process brim, brim-crosshair -ErrorAction SilentlyContinue; $p | Stop-Process -Force; $p | Wait-Process -Timeout 30 -ErrorAction SilentlyContinue
   ((Get-Content $settings) | Where-Object { $_ -notlike 'addons=*' }) + 'addons=' | Set-Content $settings
-  $env:BRIM_LOG = '1'; Start-Process $Exe; Remove-Item Env:BRIM_LOG
-  Start-Sleep -Seconds 5
+  start-brim
+  Start-Sleep -Seconds 4
   if (crosshair) { "FAIL: the crosshair runs while off"; $fails++ } else { "off: no add-on process" }
 
   "switch on"
@@ -85,11 +94,23 @@ try {
   "switch on, then kill Brim"
   switch-crosshair 1
   if (-not (wait-for 'process started' 5 { crosshair })) { $fails++ }
-  Start-Sleep -Milliseconds 500
-  Get-Process brim | Stop-Process -Force
-  if (-not (wait-for 'add-on ended with Brim' 3 { -not (crosshair) })) { $fails++ }
+  for ($k = 1; $k -le $Kills; $k++) {
+    if ($k -gt 1) {
+      start-brim
+      if (-not (wait-for 'add-on started from the saved setting' 10 { crosshair })) { $fails++; continue }
+    }
+    Start-Sleep -Milliseconds 500
+    # Brim's own process, not the banner watchdog, which is a brim.exe too.
+    $id = [uint32]0; [A]::GetWindowThreadProcessId((brim), [ref]$id) | Out-Null
+    $b = Get-Process -Id $id; $t = [Diagnostics.Stopwatch]::StartNew()
+    $b | Stop-Process -Force; $b | Wait-Process -Timeout 30 -ErrorAction SilentlyContinue
+    $gone = $t.Elapsed.TotalSeconds
+    if (Get-Process -Id $b.Id -ErrorAction SilentlyContinue) { "  FAIL: kill $k, Brim still there after 30 s"; $fails++; continue }
+    # The job ends the add-on as Brim's last handle closes, so it should be all but at once.
+    if (-not (wait-for "kill ${k}: Brim gone after $([int]($gone * 1000)) ms, add-on ended" 2 { -not (crosshair) })) { $fails++ }
+  }
 } finally {
-  Get-Process brim, brim-crosshair -ErrorAction SilentlyContinue | Stop-Process -Force
+  $p = Get-Process brim, brim-crosshair -ErrorAction SilentlyContinue; $p | Stop-Process -Force; $p | Wait-Process -Timeout 30 -ErrorAction SilentlyContinue
   Copy-Item $backup $settings -Force; Remove-Item $backup
   if ($made) { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue; if (-not (Get-ChildItem "$data\addons" -Force -ErrorAction SilentlyContinue)) { Remove-Item "$data\addons" -ErrorAction SilentlyContinue } }
 }
