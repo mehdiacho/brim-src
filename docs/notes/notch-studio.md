@@ -105,7 +105,7 @@ view now has two pages of six, with a "1 of 2" chip beside the view chips.
 
 | Module | Shows | Source | Held while on |
 |---|---|---|---|
-| GPU | `GPU 12%  VRAM 2.1G` | `GPU Engine(*)\Utilization Percentage` (PDH): each engine's load summed over its processes, and the busiest engine wins, as in Task Manager. Memory from DXGI `QueryVideoMemoryInfo` on the card with the most memory of its own | one PDH query, closed on drop |
+| GPU | `GPU 12%  VRAM 2.1G` | `GPU Engine(*)\Utilization Percentage` (PDH): each engine's load summed over its processes, and the busiest engine wins, as in Task Manager. Memory from `GPU Adapter Memory(*)\Dedicated Usage` on the fullest card (DXGI's `QueryVideoMemoryInfo` counts only Brim's own) | one PDH query, closed on drop |
 | Battery | `82%  3h 12m left  8W`, `82%  40m to full  15W`, `100% Full` | `GetSystemPowerStatus` for the charge, the plug and Windows' time-left estimate; the `Windows.Devices.Power` battery report for the rate and the capacities (time to full) | nothing |
 | Now playing | a note (or pause bars), the title (22 characters) and the artist (16) | `media::SHARED`, which the media thread already fills | nothing |
 | Microphone | `Live Teams`, `Muted Teams`, `Idle` | the app from `capture::NOW` (the consent store, already watched); Windows' mute of the default communications mic through `IAudioEndpointVolume`, asked only while something listens | nothing |

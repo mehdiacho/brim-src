@@ -1,55 +1,54 @@
-//! GPU: how busy the graphics card is and how much of its memory is in use. The load comes from
-//! the `GPU Engine` performance counters, the same ones Task Manager reads; the memory from DXGI.
-//! The counter query is opened when the module is turned on and closed when it's dropped.
+//! GPU: how busy the graphics card is and how much of its memory is in use, from the same
+//! performance counters Task Manager reads (`GPU Engine` and `GPU Adapter Memory`). DXGI's
+//! memory numbers are only the calling process's, so they aren't used. The counter query is
+//! opened when the module is turned on and closed when it's dropped.
 
-use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, DXGI_QUERY_VIDEO_MEMORY_INFO, IDXGIAdapter3, IDXGIFactory1};
 use windows::Win32::System::Performance::*;
-use windows::core::{Interface, w};
+use windows::core::{PCWSTR, w};
 
 use super::{Face, Module, bright, dim};
 
 pub struct Gpu {
     query: PDH_HQUERY,
-    counter: PDH_HCOUNTER,
-    /// The card with the most memory of its own (not the software adapter).
-    card: Option<IDXGIAdapter3>,
+    engines: PDH_HCOUNTER,
+    memory: PDH_HCOUNTER,
     busy: Option<u32>,
     used: String,
 }
 
 impl Gpu {
     pub fn new() -> Self {
-        let (mut query, mut counter) = (PDH_HQUERY::default(), PDH_HCOUNTER::default());
+        let (mut query, mut engines, mut memory) = (PDH_HQUERY::default(), PDH_HCOUNTER::default(), PDH_HCOUNTER::default());
         unsafe {
-            if PdhOpenQueryW(windows::core::PCWSTR::null(), 0, &mut query) == 0 {
-                // Every engine of every process; the instances are listed again at each collect.
-                if PdhAddEnglishCounterW(query, w!(r"\GPU Engine(*)\Utilization Percentage"), 0, &mut counter) == 0 {
-                    PdhCollectQueryData(query);
-                }
+            if PdhOpenQueryW(PCWSTR::null(), 0, &mut query) == 0 {
+                // Every instance of each; they're listed again at each collect.
+                PdhAddEnglishCounterW(query, w!(r"\GPU Engine(*)\Utilization Percentage"), 0, &mut engines);
+                PdhAddEnglishCounterW(query, w!(r"\GPU Adapter Memory(*)\Dedicated Usage"), 0, &mut memory);
+                PdhCollectQueryData(query);
             }
         }
-        Self { query, counter, card: card(), busy: None, used: String::new() }
+        Self { query, engines, memory, busy: None, used: String::new() }
     }
+}
 
-    /// (instance name, percent) for every engine instance.
-    fn read(&self) -> Option<Vec<(String, f64)>> {
-        unsafe {
-            if self.counter.is_invalid() || PdhCollectQueryData(self.query) != 0 {
-                return None;
-            }
-            let (mut size, mut count) = (0u32, 0u32);
-            if PdhGetFormattedCounterArrayW(self.counter, PDH_FMT_DOUBLE, &mut size, &mut count, None) != PDH_MORE_DATA {
-                return None;
-            }
-            // Room for the items and the names they point at, in u64s to keep it aligned.
-            let mut buf = vec![0u64; (size as usize).div_ceil(8)];
-            let items = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
-            if PdhGetFormattedCounterArrayW(self.counter, PDH_FMT_DOUBLE, &mut size, &mut count, Some(items)) != 0 {
-                return None;
-            }
-            let items = std::slice::from_raw_parts(items, count as usize);
-            Some(items.iter().filter(|i| i.FmtValue.CStatus == 0).map(|i| (i.szName.to_string().unwrap_or_default(), i.FmtValue.Anonymous.doubleValue)).collect())
+/// (instance name, value) for every instance of `counter`, as of the last collect.
+fn instances(counter: PDH_HCOUNTER) -> Option<Vec<(String, f64)>> {
+    unsafe {
+        if counter.is_invalid() {
+            return None;
         }
+        let (mut size, mut count) = (0u32, 0u32);
+        if PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut size, &mut count, None) != PDH_MORE_DATA {
+            return None;
+        }
+        // Room for the items and the names they point at, in u64s to keep it aligned.
+        let mut buf = vec![0u64; (size as usize).div_ceil(8)];
+        let items = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
+        if PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &mut size, &mut count, Some(items)) != 0 {
+            return None;
+        }
+        let items = std::slice::from_raw_parts(items, count as usize);
+        Some(items.iter().filter(|i| i.FmtValue.CStatus == 0).map(|i| (i.szName.to_string().unwrap_or_default(), i.FmtValue.Anonymous.doubleValue)).collect())
     }
 }
 
@@ -63,24 +62,9 @@ impl Drop for Gpu {
     }
 }
 
-fn card() -> Option<IDXGIAdapter3> {
-    unsafe {
-        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
-        let mut best: Option<(usize, IDXGIAdapter3)> = None;
-        for i in 0.. {
-            let Ok(a) = factory.EnumAdapters1(i) else { break };
-            let Ok(d) = a.GetDesc1() else { continue };
-            if d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
-                continue;
-            }
-            if best.as_ref().is_none_or(|b| d.DedicatedVideoMemory > b.0)
-                && let Ok(a3) = a.cast::<IDXGIAdapter3>()
-            {
-                best = Some((d.DedicatedVideoMemory, a3));
-            }
-        }
-        best.map(|b| b.1)
-    }
+/// Dedicated memory in use on the card that uses the most: one instance per adapter.
+pub fn most_used(items: &[(String, f64)]) -> u64 {
+    items.iter().map(|i| i.1).fold(0.0, f64::max) as u64
 }
 
 /// The busiest engine's load in whole percent. Each instance is one process on one engine
@@ -112,11 +96,9 @@ pub fn size_text(bytes: u64) -> String {
 
 impl Module for Gpu {
     fn poll(&mut self) -> bool {
-        let busy = self.read().map(|items| busiest(&items));
-        let used = self.card.as_ref().and_then(|c| {
-            let mut info = DXGI_QUERY_VIDEO_MEMORY_INFO::default();
-            unsafe { c.QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &mut info) }.ok().map(|_| size_text(info.CurrentUsage))
-        });
+        let collected = !self.query.is_invalid() && unsafe { PdhCollectQueryData(self.query) } == 0;
+        let busy = collected.then(|| instances(self.engines)).flatten().map(|items| busiest(&items));
+        let used = collected.then(|| instances(self.memory)).flatten().filter(|items| !items.is_empty()).map(|items| size_text(most_used(&items)));
         let (busy, used) = (busy.or(self.busy), used.unwrap_or_else(|| self.used.clone()));
         let changed = busy != self.busy || used != self.used;
         (self.busy, self.used) = (busy, used);
@@ -136,7 +118,7 @@ impl Module for Gpu {
     }
 
     fn note(&self) -> Option<String> {
-        self.counter.is_invalid().then(|| "Windows' GPU counters aren't available".into())
+        self.engines.is_invalid().then(|| "Windows' GPU counters aren't available".into())
     }
 }
 
@@ -156,6 +138,13 @@ mod tests {
         assert_eq!(busiest(&items), 35);
         assert_eq!(busiest(&[]), 0);
         assert_eq!(busiest(&[i("pid_1_luid_0x0_0x1_phys_0_eng_0_engtype_3D", 140.0)]), 100);
+    }
+
+    #[test]
+    fn memory_is_the_fullest_card() {
+        let i = |n: &str, v: f64| (n.to_string(), v);
+        assert_eq!(most_used(&[i("luid_0x0_0xD1_phys_0", 2.1e9), i("luid_0x0_0xE2_phys_0", 3.0e8)]), 2_100_000_000);
+        assert_eq!(most_used(&[]), 0);
     }
 
     #[test]
