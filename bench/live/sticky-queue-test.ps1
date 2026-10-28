@@ -12,13 +12,14 @@ using System; using System.Runtime.InteropServices;
 public static class S {
   [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string c, string n);
 }
 '@
 [S]::SetProcessDPIAware() | Out-Null
 $sw = [S]::GetSystemMetrics(0)
 [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
 [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null
-$test = 'Brim.StickyTest'
+$test = 'Test.BrimSticky'
 $aumKey = "HKCU:\Software\Classes\AppUserModelId\$test"
 $setKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Notifications\Settings\$test"
 $data = "$env:LOCALAPPDATA\Brim"
@@ -44,11 +45,14 @@ try {
   Set-ItemProperty $aumKey DisplayName 'Sticky test'
   foreach ($style in $Styles) {
     "=== style $style"
-    Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 400
+    # A killed Brim can take a while to let go of its single-instance mutex.
+    $p = Get-Process brim -ErrorAction SilentlyContinue; $p | Stop-Process -Force; $p | Wait-Process -Timeout 30 -ErrorAction SilentlyContinue
     try { [Windows.UI.Notifications.ToastNotificationManager]::History.Clear($test) } catch {}
     ((Get-Content $backup) | Where-Object { $_ -notlike 'toast_style=*' }) + "toast_style=$style" | Set-Content $settings
     $from = @(Get-Content "$data\brim.log" -ErrorAction SilentlyContinue).Count
     $env:BRIM_LOG = '1'; Start-Process $Exe; Remove-Item Env:BRIM_LOG
+    for ($i = 0; $i -lt 100 -and [S]::FindWindowW('BrimWindow', [NullString]::Value) -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250 }
+    if ([S]::FindWindowW('BrimWindow', [NullString]::Value) -eq [IntPtr]::Zero) { throw 'Brim did not start' }
     Start-Sleep -Seconds 5
     toast $reminder 'reminder'
     Start-Sleep -Seconds 8; shot "sticky-$style-00-reminder-alone"
@@ -58,7 +62,7 @@ try {
     $lines | ForEach-Object { "  $_" }
     $want = @('toast: showing one (sticky), 0 waiting', 'toast: sticky one steps aside for 2 waiting', 'toast: showing one, 2 waiting', 'toast: showing one, 1 waiting', 'toast: showing one (sticky), 0 waiting')
     $ok = ($lines.Count -eq $want.Count) -and -not (Compare-Object $lines $want -SyncWindow 0)
-    if ($ok) { "PASS  $style" } else { "FAIL  $style: expected`n    $($want -join "`n    ")"; $fails++ }
+    if ($ok) { "PASS  $style" } else { "FAIL  ${style}: expected`n    $($want -join "`n    ")"; $fails++ }
   }
 } finally {
   Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force
