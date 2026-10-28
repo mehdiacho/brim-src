@@ -322,6 +322,8 @@ pub struct App {
     pub bubble: Bubble,
     /// The bell was clicked: show what was waiting one after another, until none are left.
     pub reading: bool,
+    /// Notifications came in since the Notifications page was last open: its tab shows a dot.
+    pub history_unread: bool,
     /// What's being typed into the shown toast's reply box, once it's open.
     pub reply: Option<TextLine>,
     /// The emoji row is out under the reply box.
@@ -553,6 +555,7 @@ impl App {
                 toasts: VecDeque::new(),
                 bubble: Bubble::default(),
                 reading: false,
+                history_unread: false,
                 reply: None,
                 emoji_open: false,
                 emoji: crate::emoji::Emoji::load(),
@@ -1011,6 +1014,7 @@ impl App {
             self.remember(t, None);
         }
         let arrived = !fresh.is_empty();
+        self.history_unread |= arrived;
         self.toasts.extend(fresh);
         if self.bell_waits() {
             // They wait under the bell, except an alarm or call, which goes first.
@@ -1547,6 +1551,10 @@ impl App {
             return;
         }
         self.page_dir = if i > self.page { 1.0 } else { -1.0 };
+        // Arriving on the Notifications page, or leaving it, means it's been seen.
+        if PAGES[i] == Page::History || PAGES[self.page] == Page::History {
+            self.history_unread = false;
+        }
         self.release_focus();
         self.page = i;
         self.page_t.x = 0.0;

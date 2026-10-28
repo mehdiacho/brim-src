@@ -819,6 +819,9 @@ impl App {
                 Icon::Drop => self.drop_icon(cx, y, 11.0, colour),
                 icon => self.icon(icon, cx, y, 7.0, colour),
             }
+            if *page == Page::History && self.history_unread && i != self.page {
+                self.circle(cx + 6.0, y - 5.0, 2.5, RED);
+            }
             // The name comes in over the second half of the opening, so it never spills out.
             let k = ((open - 0.5) * 2.0).clamp(0.0, 1.0);
             if k > 0.01 {

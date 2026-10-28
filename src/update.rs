@@ -111,6 +111,7 @@ fn check(manual: bool) {
         }
     };
     let Some(r) = release.filter(|r| newer(&r.version, env!("CARGO_PKG_VERSION"))) else {
+        log(format!("update: up to date ({})", env!("CARGO_PKG_VERSION")));
         if manual {
             post_with(WM_UPDATE, UP_TO_DATE);
         }
