@@ -5,11 +5,14 @@
 #   bench\live\run.ps1 perf-test.ps1 '-Rounds 5'
 # Each target's process name is its file name, so copy builds to distinct names
 # (bench\bin\brimpar.exe, bench\bin\brimopt.exe).
+# -Log starts each one with BRIM_LOG and keeps its fps lines from each round in <Out>.log: they say
+# what each frame was drawn for. Logging costs a little, so leave it off for the table's numbers.
 param(
   [int]$Rounds = 5, [int]$Seconds = 15, [int]$Warmup = 6,
   [string[]]$States = @('rest', 'music', 'open'),
   [string[]]$Exes = @("$env:LOCALAPPDATA\Programs\Nusa\nusa.exe", "$PSScriptRoot\..\bin\brimpar.exe", "$PSScriptRoot\..\bin\brimopt.exe"),
-  [string]$Out = "$PSScriptRoot\perf\results.csv"
+  [string]$Out = "$PSScriptRoot\perf\results.csv",
+  [switch]$Log
 )
 if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 $ErrorActionPreference = 'Stop'
@@ -85,11 +88,20 @@ try {
         [P]::SetCursorPos($home0.X, [math]::Max($home0.Y, 300)) | Out-Null
         # One only just killed can still hold Brim's single-instance lock, so the new one quits;
         # start it again until it stays.
+        $logFile = "$data\brim.log"; $from = if (Test-Path $logFile) { (Get-Item $logFile).Length } else { 0 }
+        if ($Log) { $env:BRIM_LOG = '1' }
         for ($try = 0; $try -lt 10; $try++) {
           $proc = Start-Process $Exes[$i] -PassThru; Start-Sleep -Seconds 2
           if (-not $proc.HasExited) { break }
         }
+        Remove-Item Env:BRIM_LOG -ErrorAction SilentlyContinue
         $m = Measure-One $names[$i] $state
+        if ($Log -and (Test-Path $logFile)) {
+          $fs = [IO.File]::Open($logFile, 'Open', 'Read', 'ReadWrite'); $fs.Seek($from, 'Begin') | Out-Null
+          $new = (New-Object IO.StreamReader $fs).ReadToEnd(); $fs.Close()
+          "== $state round $r $($names[$i])" | Add-Content "$Out.log"
+          $new -split "`n" | Where-Object { $_ -match ' fps ' } | Add-Content "$Out.log"
+        }
         $m | Add-Member Round $r
         $rows += $m
         Write-Host ("{0,-5} round {1} {2,-8} cpu {3,6:N1} ms/s  t1 {4,5:N1}  t2 {5,5:N1}  wake {6,5:N0}/s  gpu {7,5:N2}%" -f $state, $r, $names[$i], $m.CpuMs, $m.Thread1, $m.Thread2, $m.Wakeups, $m.GpuPct)

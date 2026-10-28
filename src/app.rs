@@ -290,6 +290,8 @@ pub struct App {
     last_frame: Instant,
     /// (frames, window start) for the `BRIM_LOG` frame-rate line.
     fps: (u32, Instant),
+    /// Frames since the last fps line, by what asked for them (`full_reason`, or "ambient").
+    why: Vec<(&'static str, u32)>,
 
     pub w: Spring,
     pub h: Spring,
@@ -544,6 +546,7 @@ impl App {
                 start: now,
                 last_frame: now,
                 fps: (0, now),
+                why: Vec::new(),
                 w: Spring::new(SIZE_IDLE.0, preset::DEFAULT),
                 h: Spring::new(SIZE_IDLE.1, preset::DEFAULT),
                 intro: Spring::new(0.0, preset::INTRO),
@@ -795,19 +798,30 @@ impl App {
         if self.hidden {
             return Pace::Idle;
         }
-        let moving = CONTINUOUS
-            || self.dirty
-            || self.history.animating()
-            || self.bubble.ringing()
-            || self.nudge.animating()
-            || self.sheet.animating()
-            || self.mascot.moving()
-            || self.ambient.moving()
-            || self.shelf.moving()
-            || self.todo.moving()
-            || self.springs().iter().any(|s| !s.settled());
+        if self.full_reason().is_some() { Pace::Full } else { Pace::Ambient }
+    }
+
+    /// What needs every frame right now, if anything; the fps line counts frames by it.
+    fn full_reason(&mut self) -> Option<&'static str> {
         let shows_media = self.a_live.target > 0.0 || self.a_exp.target > 0.0;
-        if moving || (self.playing() && shows_media) || (self.marquee && self.hover) { Pace::Full } else { Pace::Ambient }
+        let why = [
+            (CONTINUOUS, "continuous"),
+            (self.dirty, "dirty"),
+            (self.history.animating(), "history"),
+            (self.bubble.ringing(), "bell"),
+            (self.nudge.animating(), "nudge"),
+            (self.sheet.animating(), "sheet"),
+            (self.mascot.moving(), "mascot"),
+            (self.ambient.moving(), "glow"),
+            (self.shelf.moving(), "shelf"),
+            (self.todo.moving(), "todo"),
+            (self.playing() && shows_media, "music"),
+            (self.marquee && self.hover, "marquee"),
+        ];
+        if let Some(&(_, w)) = why.iter().find(|w| w.0) {
+            return Some(w);
+        }
+        self.springs().iter().any(|s| !s.settled()).then_some("springs")
     }
 
     /// How long to wait for a message before the next ambient frame or pointer check.
@@ -835,8 +849,14 @@ impl App {
             self.disc = (self.disc + dt.min(0.1) * std::f32::consts::TAU / 3.0) % std::f32::consts::TAU;
         }
         self.fps.0 += 1;
+        let why = self.full_reason().unwrap_or("ambient");
+        match self.why.iter_mut().find(|w| w.0 == why) {
+            Some(w) => w.1 += 1,
+            None => self.why.push((why, 1)),
+        }
         if now - self.fps.1 >= std::time::Duration::from_secs(5) {
-            log(format!("fps {:.1}{}", self.fps.0 as f32 / (now - self.fps.1).as_secs_f32(), self.reach.take_stats()));
+            let why: Vec<String> = self.why.drain(..).map(|(w, n)| format!("{w} {n}")).collect();
+            log(format!("fps {:.1} ({}){}", self.fps.0 as f32 / (now - self.fps.1).as_secs_f32(), why.join(", "), self.reach.take_stats()));
             self.fps = (0, now);
         }
         self.reach_poll();
