@@ -18,10 +18,13 @@ use windows::core::{HSTRING, PWSTR};
 
 use crate::app::WM_ADDON;
 use crate::menu::Item;
+use crate::store::{self, Installed, Listing};
+use crate::trust::Held;
 use crate::util::{self, data_dir, wide};
 
-/// An add-on Brim knows about. For now each is built in this workspace and installed from the
-/// build next to brim.exe; later from a signed release download (see the protocol notes).
+/// An add-on Brim knows about. Each is built in this workspace; a developer's build next to
+/// brim.exe is used as it is, and everyone else downloads a signed one from the catalogue
+/// (`store`). Add-ons the catalogue lists but this Brim doesn't are added as they're found.
 pub struct Entry {
     pub id: &'static str,
     pub name: &'static str,
@@ -47,8 +50,12 @@ const CRASH_WINDOW: Duration = Duration::from_secs(60);
 /// Thumbnails are decoded to this many pixels square.
 pub const THUMB_PX: u32 = 96;
 /// Ids of the Add-ons page's rows: `PAGE + slot * 256 + n`, where n is 0 for the switch, 1 for
-/// Remove and 2 onwards for the add-on's own settings. Only used inside the page's menu.
+/// Remove, `ADD` for Add or Update, and 2 onwards for the add-on's own settings. Only used inside
+/// the page's menu.
 const PAGE: u32 = 0x10000;
+const ADD: u32 = 250;
+/// The catalogue is read again when the page opens this long after the last read.
+const CATALOGUE_AGE: Duration = Duration::from_secs(3600);
 
 /// One of an add-on's own settings, as it declared it.
 pub struct Opt {
@@ -141,6 +148,25 @@ pub struct Slot {
     /// A dot in the resting notch while it's busy (recording, say).
     pub dot: Option<[u8; 3]>,
     last_show: Option<Instant>,
+    /// What the catalogue says of it, once it's been read.
+    pub listing: Option<Listing>,
+    /// Installed from a download: what was checked when it was.
+    pub record: Option<Installed>,
+    /// A download is under way.
+    adding: bool,
+}
+
+/// What came back from the catalogue's threads.
+enum Fetched {
+    Catalogue(Result<Vec<Listing>, String>),
+    Added(usize, Result<Installed, String>),
+}
+
+enum Catalogue {
+    Unread,
+    Reading,
+    Read(Instant),
+    Failed(String),
 }
 
 pub struct Addons {
@@ -150,21 +176,43 @@ pub struct Addons {
     tx: Sender<Note>,
     rx: Receiver<Note>,
     run_id: u32,
+    catalogue: Catalogue,
+    fetched_tx: Sender<Fetched>,
+    fetched: Receiver<Fetched>,
+}
+
+fn new_slot(entry: &'static Entry) -> Slot {
+    let record = store::installed(&addon_dir(entry)).filter(|r| r.id == entry.id);
+    Slot { entry, run: None, wanted: false, status: String::new(), options: Vec::new(), crashes: Vec::new(), given_up: false, dot: None, last_show: None, listing: None, record, adding: false }
+}
+
+/// An `Entry` for an add-on only the catalogue (or an earlier download) knows. Made once per id.
+fn entry_for(id: &str, name: &str, icon: &str, cost: &str) -> &'static Entry {
+    let icon = if icon.is_empty() { "\u{E74C}" } else { intern(icon) };
+    Box::leak(Box::new(Entry { id: intern(id), name: intern(name), exe: intern(&store::exe_name(id)), icon, cost: intern(cost) }))
 }
 
 impl Addons {
     pub fn new() -> Self {
         let (tx, rx) = channel();
-        Addons {
-            slots: CATALOG
-                .iter()
-                .map(|entry| Slot { entry, run: None, wanted: false, status: String::new(), options: Vec::new(), crashes: Vec::new(), given_up: false, dot: None, last_show: None })
-                .collect(),
+        let (fetched_tx, fetched) = channel();
+        let mut a = Addons {
+            slots: CATALOG.iter().map(new_slot).collect(),
             job: make_job().inspect_err(|e| util::log(format!("addons: no job object: {e}"))).unwrap_or_default(),
             tx,
             rx,
             run_id: 0,
+            catalogue: Catalogue::Unread,
+            fetched_tx,
+            fetched,
+        };
+        // Downloads of add-ons this Brim doesn't list itself.
+        for r in store::all_installed() {
+            if a.find(&r.id).is_none() {
+                a.slots.push(new_slot(entry_for(&r.id, &r.name, &r.icon, &r.cost)));
+            }
         }
+        a
     }
 
     pub fn find(&self, id: &str) -> Option<usize> {
@@ -199,14 +247,28 @@ impl Addons {
 
     fn launch(&mut self, i: usize) {
         let entry = self.slots[i].entry;
-        let started = install(entry).and_then(|exe| self.spawn(i, &exe));
+        let started = if local_build(entry).is_some() {
+            install(entry).and_then(|exe| self.spawn(i, &exe, None))
+        } else if let Some(r) = self.slots[i].record.clone() {
+            // A download: checked again, and held so it can't change before it starts.
+            match store::open_verified(&addon_dir(entry), &r) {
+                Ok(held) => {
+                    let exe = held.path.clone();
+                    self.spawn(i, &exe, Some(held))
+                }
+                Err(e) => Err(format!("Refused to start it: {e}")),
+            }
+        } else {
+            Err("Not installed".into())
+        };
         if let Err(e) = started {
             util::log(format!("addon {}: {e}", entry.id));
             self.slots[i].status = e;
         }
     }
 
-    fn spawn(&mut self, i: usize, exe: &std::path::Path) -> Result<(), String> {
+    /// Starts the add-on's exe. A download comes `held`, and must be the very file that starts.
+    fn spawn(&mut self, i: usize, exe: &std::path::Path, held: Option<Held>) -> Result<(), String> {
         let entry = self.slots[i].entry;
         let name = format!(r"\\.\pipe\brim-addon-{}-{}-{:016x}", std::process::id(), entry.id, nonce());
         let pipe = Pipe::serve(&name).map_err(|e| format!("Couldn't open its pipe: {e}"))?;
@@ -218,6 +280,12 @@ impl Addons {
             // Suspended until it's in the job, so it can't outlive Brim.
             CreateProcessW(&HSTRING::from(exe.as_os_str()), Some(PWSTR(cmd.as_mut_ptr())), None, None, false, CREATE_SUSPENDED, None, &dir, &si, &mut pi)
                 .map_err(|e| format!("Couldn't start it: {}", e.message()))?;
+            if held.as_ref().is_some_and(|h| !h.is_image_of(pi.hProcess)) {
+                let _ = TerminateProcess(pi.hProcess, 1);
+                let _ = CloseHandle(pi.hThread);
+                let _ = CloseHandle(pi.hProcess);
+                return Err("Refused to start it: it changed as it started".into());
+            }
             if let Err(e) = AssignProcessToJobObject(self.job, pi.hProcess) {
                 util::log(format!("addon {}: not in the job: {e}", entry.id));
             }
@@ -289,6 +357,80 @@ impl Addons {
             }
         });
         self.slots[i].status = "Removed".into();
+        self.slots[i].record = None;
+    }
+
+    /// Reads the catalogue on a thread of its own, unless it's being read already.
+    pub fn read_catalogue(&mut self) {
+        if matches!(self.catalogue, Catalogue::Reading) {
+            return;
+        }
+        self.catalogue = Catalogue::Reading;
+        let tx = self.fetched_tx.clone();
+        let _ = std::thread::Builder::new().name("addons-catalogue".into()).spawn(move || {
+            let _ = tx.send(Fetched::Catalogue(store::catalogue()));
+            util::post(WM_ADDON);
+        });
+    }
+
+    /// Downloads the catalogue's build of an add-on (Add, or Update) on a thread of its own.
+    pub fn add(&mut self, i: usize) {
+        let s = &mut self.slots[i];
+        let Some(listing) = s.listing.clone().filter(|_| !s.adding) else { return };
+        s.adding = true;
+        s.status = if s.record.is_some() { "Updating…".into() } else { "Adding…".into() };
+        let tx = self.fetched_tx.clone();
+        let _ = std::thread::Builder::new().name("addons-add".into()).spawn(move || {
+            let _ = tx.send(Fetched::Added(i, store::install(&listing)));
+            util::post(WM_ADDON);
+        });
+    }
+
+    fn on_fetched(&mut self, f: Fetched) -> Reaction {
+        match f {
+            Fetched::Catalogue(Ok(list)) => {
+                for l in list {
+                    let i = self.find(&l.id).unwrap_or_else(|| {
+                        self.slots.push(new_slot(entry_for(&l.id, &l.name, &l.icon, &l.cost)));
+                        self.slots.len() - 1
+                    });
+                    self.slots[i].listing = Some(l);
+                }
+                self.catalogue = Catalogue::Read(Instant::now());
+                Reaction::Redraw
+            }
+            Fetched::Catalogue(Err(e)) => {
+                util::log(format!("addons: catalogue: {e}"));
+                self.catalogue = Catalogue::Failed(e);
+                Reaction::Redraw
+            }
+            Fetched::Added(i, got) => {
+                let s = &mut self.slots[i];
+                s.adding = false;
+                let entry = s.entry;
+                let (text, detail) = match got {
+                    Ok(r) => {
+                        util::log(format!("addon {}: installed {}", r.id, r.version));
+                        let wanted = s.wanted;
+                        let detail = if wanted { format!("Now on version {}", r.version) } else { "Switch it on from the Add-ons page".into() };
+                        s.record = Some(r);
+                        s.status.clear();
+                        if wanted {
+                            // An update: the old one stops and the new one starts.
+                            self.stop(i);
+                            self.launch(i);
+                        }
+                        (format!("{} added", entry.name), detail)
+                    }
+                    Err(e) => {
+                        util::log(format!("addon {}: not added: {e}", entry.id));
+                        s.status = format!("Not added: {e}");
+                        (format!("Couldn't add {}", entry.name), e)
+                    }
+                };
+                Reaction::Show(Show { slot: i, icon: entry.icon, color: None, text: short(&text, 80), detail: short(&detail, 80), actions: Vec::new(), thumb: None })
+            }
+        }
     }
 
     pub fn stop_all(&mut self) {
@@ -311,6 +453,9 @@ impl Addons {
 
     /// Takes the next message from the add-ons' threads, if any.
     pub fn next(&mut self) -> Option<Reaction> {
+        if let Ok(f) = self.fetched.try_recv() {
+            return Some(self.on_fetched(f));
+        }
         let note = self.rx.try_recv().ok()?;
         let s = &mut self.slots[note.slot];
         if s.run.as_ref().is_none_or(|r| r.run_id != note.run_id) {
@@ -410,17 +555,42 @@ impl Addons {
     }
 
     /// The Add-ons page: each add-on's switch, what it costs (or is using now), and, while it
-    /// runs, its own settings.
-    pub fn page(&self) -> Vec<Item> {
+    /// runs, its own settings. One not installed yet offers Add, with its cost and size. Opening
+    /// the page reads the catalogue if it hasn't been read lately.
+    pub fn page(&mut self) -> Vec<Item> {
+        let stale = match self.catalogue {
+            Catalogue::Unread | Catalogue::Failed(_) => true,
+            Catalogue::Read(t) => t.elapsed() > CATALOGUE_AGE,
+            Catalogue::Reading => false,
+        };
+        if stale {
+            self.read_catalogue();
+        }
         let mut items = vec![Item::Header { id: 0, title: "Add-ons".into(), detail: "Each runs on its own, only while it's on".into() }];
         for (i, s) in self.slots.iter().enumerate() {
             let base = PAGE + i as u32 * 256;
             let built = local_build(s.entry).is_some();
-            let installed = installed_exe(s.entry).exists();
+            let installed = built || s.record.is_some();
             items.push(Item::Separator);
-            if !built && !installed {
-                items.push(Item::Action { id: 0, icon: s.entry.icon, label: s.entry.name.into(), accent: false, enabled: false, stay: false });
-                items.push(Item::Note("Not built yet (cargo build --release)".into()));
+            if !installed {
+                match &s.listing {
+                    Some(l) => {
+                        let label = if s.adding { format!("Adding {}…", s.entry.name) } else { format!("Add {}", s.entry.name) };
+                        items.push(Item::Action { id: base + ADD, icon: s.entry.icon, label, accent: true, enabled: !s.adding, stay: false });
+                        let cost = if l.cost.is_empty() { s.entry.cost } else { l.cost.as_str() };
+                        let size = if l.size > 0 { format!(" · {:.1} MB download", l.size as f32 / (1024.0 * 1024.0)) } else { String::new() };
+                        let note = if s.status.is_empty() || s.adding { format!("{cost}{size}") } else { s.status.clone() };
+                        items.push(Item::Note(note));
+                    }
+                    None => {
+                        items.push(Item::Action { id: 0, icon: s.entry.icon, label: s.entry.name.into(), accent: false, enabled: false, stay: false });
+                        let note = match self.catalogue {
+                            Catalogue::Reading | Catalogue::Unread => "Looking in the catalogue…",
+                            _ => "Not in the catalogue yet",
+                        };
+                        items.push(Item::Note(note.into()));
+                    }
+                }
                 continue;
             }
             items.push(Item::Toggle { id: base, icon: s.entry.icon, label: s.entry.name.into(), on: s.wanted && !s.given_up });
@@ -441,9 +611,18 @@ impl Addons {
                     _ => Item::Action { id, icon, label: o.label.clone(), accent: false, enabled: true, stay: true },
                 });
             }
-            if installed && !s.wanted {
+            let update = s.record.as_ref().zip(s.listing.as_ref()).filter(|(r, l)| !built && store::newer(&l.version, &r.version));
+            if let Some((_, l)) = update {
+                let label = if s.adding { "Updating…".into() } else { format!("Update to {}", l.version) };
+                items.push(Item::Action { id: base + ADD, icon: "\u{E896}", label, accent: true, enabled: !s.adding, stay: false });
+            }
+            if installed_exe(s.entry).exists() && !s.wanted {
                 items.push(Item::Action { id: base + 1, icon: "\u{E74D}", label: format!("Remove {}", s.entry.name), accent: false, enabled: true, stay: false });
             }
+        }
+        if let Catalogue::Failed(e) = &self.catalogue {
+            items.push(Item::Separator);
+            items.push(Item::Note(short(&format!("Couldn't read the catalogue: {e}"), 80)));
         }
         items
     }
@@ -465,6 +644,10 @@ impl Addons {
             1 => {
                 self.remove(i);
                 true
+            }
+            ADD => {
+                self.add(i);
+                false
             }
             n => {
                 let Some(o) = self.slots[i].options.get_mut(n as usize - 2) else { return false };

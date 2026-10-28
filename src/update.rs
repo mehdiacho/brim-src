@@ -193,7 +193,7 @@ fn fetch_verified(r: &Release) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn sha256(data: &[u8]) -> Result<String> {
+pub fn sha256(data: &[u8]) -> Result<String> {
     let mut out = [0u8; 32];
     unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut out).ok()? };
     Ok(out.iter().map(|b| format!("{b:02x}")).collect())
@@ -253,7 +253,7 @@ pub fn open(target: &str) {
 }
 
 /// Dotted numeric comparison; anything unparsable counts as zero.
-fn newer(candidate: &str, current: &str) -> bool {
+pub fn newer(candidate: &str, current: &str) -> bool {
     let parse = |v: &str| -> Vec<u32> { v.trim_start_matches('v').split('.').map(|p| p.parse().unwrap_or(0)).collect() };
     let (a, b) = (parse(candidate), parse(current));
     let n = a.len().max(b.len());

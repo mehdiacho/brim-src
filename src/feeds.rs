@@ -46,6 +46,11 @@ fn fetch_in<T: Send + 'static>(name: &str, inbox: &Inbox<T>, job: impl FnOnce() 
 /// Let's Encrypt's newest certificates (Open-Meteo's, for one) with a secure-channel failure that
 /// curl and .NET don't hit.
 fn get(url: &str) -> Result<String, String> {
+    get_bytes(url, usize::MAX).map(|body| String::from_utf8_lossy(&body).into_owned())
+}
+
+/// A GET of `url`, refused once the body passes `limit` bytes.
+pub fn get_bytes(url: &str, limit: usize) -> Result<Vec<u8>, String> {
     let wide: Vec<u16> = url.encode_utf16().collect();
     let mut parts = URL_COMPONENTS { dwStructSize: size_of::<URL_COMPONENTS>() as u32, dwHostNameLength: u32::MAX, dwUrlPathLength: u32::MAX, dwExtraInfoLength: u32::MAX, ..Default::default() };
     unsafe { WinHttpCrackUrl(&wide, 0, &mut parts) }.map_err(|e| failure(&e))?;
@@ -82,13 +87,16 @@ fn get(url: &str) -> Result<String, String> {
             if ready == 0 {
                 break;
             }
+            if body.len() + ready as usize > limit {
+                return Err("Too big".into());
+            }
             let at = body.len();
             body.resize(at + ready as usize, 0u8);
             let mut read = 0u32;
             WinHttpReadData(request.0, body[at..].as_mut_ptr() as _, ready, &mut read).map_err(|e| failure(&e))?;
             body.truncate(at + read as usize);
         }
-        Ok(String::from_utf8_lossy(&body).into_owned())
+        Ok(body)
     }
 }
 

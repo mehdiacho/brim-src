@@ -53,6 +53,9 @@ foreach ($f in "$dist\Brim.msix", "$dist\Brim-portable.exe") {
 }
 Copy-Item packaging\Brim.cer $dist
 
+# The add-ons, signed the same way, and their catalogue.
+& "$PSScriptRoot\addons.ps1" -Out $dist -Pfx $Pfx -PasswordFile $PasswordFile -Repo $Repo -NoBuild
+
 # Checksums and the update feed the app polls.
 $hash = @{}
 foreach ($f in Get-ChildItem $dist -File) { $hash[$f.Name] = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower() }

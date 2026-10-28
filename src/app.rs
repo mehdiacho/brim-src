@@ -72,8 +72,9 @@ pub const WM_DOWNLOADS: u32 = WM_APP + 18;
 pub const WM_TRAY: u32 = WM_APP + 20;
 /// An add-on's thread has a message waiting.
 pub const WM_ADDON: u32 = WM_APP + 21;
-/// Switch add-on `wParam` (its place in `addons::CATALOG`) off (`lParam` 0), on (1) or over (2);
-/// what the Add-ons page's switch does, also used by the live tests.
+/// Switch add-on `wParam` (its place on the Add-ons page) off (`lParam` 0), on (1) or over (2),
+/// or add it (3), remove it (4) or read the catalogue (5): what the Add-ons page does, also used by
+/// the live tests.
 pub const WM_ADDON_SWITCH: u32 = WM_APP + 22;
 /// Something happened with the paired phone (`companion::EVENTS`).
 pub const WM_PHONE: u32 = WM_APP + 31;
@@ -2071,7 +2072,8 @@ impl App {
         }
     }
 
-    /// Switches an add-on off (0), on (1) or over (2), and remembers it.
+    /// Switches an add-on off (0), on (1) or over (2), and remembers it. Also, as the Add-ons
+    /// page's buttons do: add it from the catalogue (3), remove it (4), read the catalogue (5).
     pub fn switch_addon(&mut self, slot: usize, how: isize) {
         if slot >= self.addons.slots.len() {
             return;
@@ -2079,6 +2081,12 @@ impl App {
         let on = match how {
             0 => false,
             1 => true,
+            3 => return self.addons.add(slot),
+            4 => {
+                self.addons.remove(slot);
+                return self.save_addons();
+            }
+            5 => return self.addons.read_catalogue(),
             _ => !self.addons.slots[slot].wanted,
         };
         self.addons.set_on(slot, on);

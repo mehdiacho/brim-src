@@ -5,6 +5,12 @@ edition = "2024"
 description = "Brim add-on: a click-through crosshair over games, with no injection"
 license = "MIT"
 
+# For the catalogue (packaging\addons.ps1); the cost line is what the Add-ons page promises.
+[package.metadata.brim]
+name = "Crosshair"
+icon = "\uE710"
+cost = "About 2 MB of memory while on, no CPU while still"
+
 [dependencies]
 brim-addon = { path = "../sdk" }
 
