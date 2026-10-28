@@ -197,62 +197,53 @@ OSD) fade between each other with alpha springs. The window's shape and its clic
 | `tray.rs`, `menu.rs`, `ui.rs`, `feedback.rs`, `update.rs` | tray icon and Brim's own dark menu, feedback box, self-update |
 | `settings.rs`, `util.rs`, `textline.rs`, `spring.rs`, `gfx.rs` | settings (`key=value`), logging/data dir/post helpers, text field, springs, D3D/D2D setup and the text formats (`gfx::Font`; research in `docs/fonts.md`) |
 
-## Work in flight (2026-10-24)
+## Branches and worktrees (2026-10-28)
 
-Mehdi turned on "ultracode" and asked for as much as possible concurrently. Seven branches are being
-built by background workflows (implement, then two reviewers, then verify-and-fix). Each has its own
-git worktree off `478261b` (Version 0.3.0):
+Everything up to 0.5.0 is merged into phase3. `git branch --no-merged phase3` lists only these two:
 
-| Branch | Worktree | What |
+| Branch | Where | State |
 |---|---|---|
-| ~~`feat/lyrics`~~ | merged 2026-10-26, worktree removed | §3: closest-duration LRCLIB match, per-song timing nudge |
-| `feat/out-of-way` | `X:\Projects\brim-wt\out-of-way` | §6, never started (no commits). Superseded by `feat/keep-out-of-way` (worktree `X:\Projects\brim\.claude\worktrees\elastic-borg-f30b5b`, 2026-10-26): open on click, step aside, hold Ctrl, tight hover area, tested live |
-| `feat/notif-extras` | `X:\Projects\brim-wt\notif-extras` | §2 leftovers: remove from Windows' centre when acted on; priority apps under DND |
-| `feat/multi-activity` | `X:\Projects\brim-wt\multi-activity` | §4: music + timer as Split / Stacked / Rotate |
-| `feat/idle-render` | `X:\Projects\brim-wt\idle-render` | stop rendering every vsync (`CONTINUOUS`), event-driven frames |
-| `feat/review-fixes` | `X:\Projects\brim-wt\review-fixes` | fixes from a three-lens review of what shipped in 0.3.0 |
-| `feat/addons` | `X:\Projects\brim-wt\addons` | §7: add-on groundwork (catalogue, download + SHA-256, named-pipe IPC, lifecycle) and the Crosshair add-on |
+| `wip/perf-pass` | local only, not pushed. The worktree `.claude\worktrees\perf-pass-8039ec` holds the same files uncommitted | Frame pacer (full / ambient ~30 fps / none) and lower idle CPU, on top of `a827f95`. Not built yet: `cargo check` fails in a worktree nested inside this checkout's Cargo workspace, so build it from a worktree outside `X:\Projects\brim`. Then `cargo test`, the live tests, and the 5 x 15 s three-way benchmark with the desktop showing (Nusa hides behind a maximised window). The plan is in the work log (`fc5a4058`, `f63c3138`). |
+| `mascot-packs` | origin | Parked: downloadable SVG mascot packs. Spec in `docs/notes/mascot-pack-spec.md`. |
 
-The plan for each one: merge it into phase3, build, test it live with the scripts above, then
-release (0.3.x for fixes, 0.4.0 when the bigger features land). The "Live status" section at the end
-of this file and the work log say how far it got.
-
-**If the session that started them ended mid-way:** the workflows stop with it, but the worktrees
-keep everything the agents committed, plus any uncommitted edits. For each branch:
-
-```powershell
-git -C X:\Projects\brim-wt\<name> log --oneline 478261b..HEAD   # what got committed
-git -C X:\Projects\brim-wt\<name> status --short               # uncommitted work in progress
-```
-
-The agents' full transcripts and their specs are on disk:
-- `C:\Users\mehdi\.claude\projects\X--Soft\ba220b5d-a458-4743-956c-04d4f5736556\subagents\workflows\wf_*\`
-  holds each agent's `.jsonl` and a `journal.jsonl` with the results.
-- The workflow scripts are in `...\ba220b5d-...\workflows\scripts\`; each spec is that script's
-  `args`, recorded in the journal.
-
-A new session can't resume another session's workflow. Either finish a branch by hand from its
-transcript, or start a fresh workflow on it with the same spec. The main session's transcript is
-`C:\Users\mehdi\.claude\projects\X--Soft\ba220b5d-a458-4743-956c-04d4f5736556.jsonl`.
-
-Other branches:
-- `mascot-packs`: parked work in progress (downloadable SVG mascot packs). Spec in
-  `docs/notes/mascot-pack-spec.md`.
-- `X:\Projects\windows-notch-p1`: a detached worktree at `parity-phase1`, kept for the three-way
+- `X:\Projects\windows-notch-p1` is a detached worktree at `parity-phase1`, kept for the three-way
   benchmark.
+- Every other branch, local and on origin (`feat/*`, `claude/*`), is fully merged. Its worktree
+  under `.claude\worktrees\` is kept only as history and can go once Mehdi agrees:
+  `git worktree remove <path>; git branch -d <branch>; git push origin --delete <branch>`.
+- The 2026-10-24 batch (seven `feat/*` branches in `X:\Projects\brim-wt`, off 0.3.0) never got a
+  commit, because that session hit its limit. Later branches covered the same ground, and the
+  batch was removed on 2026-10-28, local and origin. Its two leftover uncommitted diffs are in
+  `X:\Projects\brim-wt\_abandoned\`; both are superseded (`together.rs`, the add-ons merge).
 
-To clean up a merged worktree: `git worktree remove X:\Projects\brim-wt\<name>; git branch -d feat/<name>`.
+## What's next
 
-## What's next after this batch
-
-From `docs/roadmap.md`, roughly in order:
-- §1 Shapes: arc layouts on the half-sun for the timer and the shelf while dragging. Nusa's soft
-  shadow under the open panel waits for a decision, because its band would catch clicks.
-- §5 Position anywhere along the edge: triple-click-hold to move, turn to face the edge, float in
-  corners. This is big and touches every layout, so do it after the batch above is merged.
-- §7 Add-ons: separate signed programs over a local pipe, starting with screen/game clips and a
-  crosshair.
-- The notch studio modules (calendar, weather, CPU/GPU, ...).
+- **The perf pass**, above.
+- **For Mehdi to try by hand.** None of these has been driven by hand yet:
+  - moving the notch: triple-click and hold, the edges and corners, wrap or island;
+  - the Studio page and its modules;
+  - Hold Ctrl and Open on click;
+  - the width slider and the Font switch;
+  - the three "Several at once" styles;
+  - the Add-ons page and the crosshair;
+  - emoji replies.
+- **Android companion:**
+  - The first real pairing needs a firewall OK for private networks.
+  - The newer AndroidX, junit and the Google code scanner need an OK to download.
+  - Stages 2 and 3 are planned in `docs/notes/android-companion.md`.
+- **Decisions waiting:**
+  - Nusa's soft shadow. The options are in the work log's `2b291934` entry; (b) or (c) with NCHITTEST look best.
+  - The shelf's arc layout while dragging on the Sun.
+  - Whether the download row shows its rate.
+  - Bundling Inter or Geist (needs a download OK).
+- **Designs only, in `docs/notes/`:**
+  - Studio's heavier modules (GPU, media mini, battery detail);
+  - signed add-on downloads (`addons.json`);
+  - clips;
+  - Spotify extras.
+- **HTTP chain risk.** Lyrics and the updater still use WinRT `HttpClient`, which fails on Let's
+  Encrypt's newest chain (0x80072F8F). Move them to WinHTTP, as `feeds::get` was, if their hosts
+  change chain.
 - An opt-in usage-data switch through the feedback Worker.
 
 ## Live status
@@ -297,3 +288,10 @@ From `docs/roadmap.md`, roughly in order:
   `toast_style=bell` while testing and check the panel is showing before each click, as
   `nudge-test.ps1` does. A posted button-down isn't backed by the real button, so a real mouse
   move before the button-up makes Brim drop the press; post down and up back to back.
+- 2026-10-27 (cloud session "Brim repository merge and release"): the Studio, add-ons, Android
+  companion, notification gaps, Sun arcs and live activities, CPU benchmark and the live-test lock
+  are merged into phase3. 0.5.0 is released, and `packaging\ship.ps1` was added (`8376fd1`, also
+  tagged `v0.5.0`). master = phase3 = `8376fd1`, pushed.
+- 2026-10-28 (`ce45c7cc`): the site is now an interactive keynote-style demo drawn from Brim's own
+  numbers (brim-public `d2e6301`, pushed).
+- 2026-10-28 (`ba220b5d`): this handoff was brought up to date and the dead `brim-wt` batch was removed.
