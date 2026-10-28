@@ -288,6 +288,8 @@ pub struct App {
     /// open to show its name (the current one is).
     pub tab_x: Spring,
     pub tab_open: [Spring; PAGES.len()],
+    /// The unread dot on the Notifications tab: 1 shown, 0 gone.
+    pub unread_dot: Spring,
 
     pub hover: bool,
     tracking: bool,
@@ -532,6 +534,7 @@ impl App {
                 page_t: Spring::new(1.0, preset::CRITICAL),
                 tab_x: Spring::new(page as f32, preset::DEFAULT),
                 tab_open: std::array::from_fn(|i| Spring::new(if i == page { 1.0 } else { 0.0 }, preset::DEFAULT)),
+                unread_dot: Spring::new(0.0, preset::FAST),
                 hover: false,
                 tracking: false,
                 mover: Default::default(),
@@ -620,7 +623,7 @@ impl App {
         }
     }
 
-    fn springs(&mut self) -> [&mut Spring; 28] {
+    fn springs(&mut self) -> [&mut Spring; 29] {
         let [float, wrap] = self.mover.springs();
         let [bl, bt, bw, bh, ba] = self.bubble.springs();
         let [lit, aside, cue] = self.reach.springs();
@@ -637,6 +640,7 @@ impl App {
             &mut self.level,
             &mut self.page_t,
             &mut self.tab_x,
+            &mut self.unread_dot,
             o0,
             o1,
             o2,
@@ -1398,6 +1402,7 @@ impl App {
             self.on_phase_end(ended);
         }
         self.follow_live();
+        self.mark_read();
         let now = local_now();
         if now != self.now {
             self.now = now;
@@ -1557,6 +1562,7 @@ impl App {
             open.set(if k == i { 1.0 } else { 0.0 });
         }
         self.hot = None;
+        self.mark_read();
         self.settings.page = i;
         self.settings.save();
         self.dirty = true;

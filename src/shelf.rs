@@ -52,6 +52,7 @@ use windows_numerics::Matrix3x2;
 use crate::app::{App, Hit, WM_DRAG, WM_SHELF};
 use crate::draw::{Align, CHIP, cl, cr, CX, DIM, FAINT, GREY, Icon, RED, Style, WHITE};
 use crate::gfx::Gfx;
+use crate::shape::{Outline, SUN_DOME, Shape};
 use crate::util::{self, contains, data_dir, from_wide, load_pairs, local_now, log, rect, rgba, save_text, utf16, with_alpha};
 
 /// Clickable parts of the shelf page; wrapped in `Hit::Shelf`.
@@ -72,7 +73,10 @@ const THUMB: f32 = 44.0;
 /// Tiles that fit across the content column; more scroll sideways.
 const VISIBLE: usize = 6;
 const TILE_Y: f32 = 58.0;
+const TILE_H: f32 = 82.0;
 const THUMB_Y: f32 = 63.0;
+/// On the half-sun, the smallest a tile gets as it tucks into the dome's corner.
+const TUCK_MIN: f32 = 0.7;
 
 /// From one tile's left edge to the next, so `VISIBLE` tiles span the content column.
 fn pitch() -> f32 {
@@ -1089,8 +1093,69 @@ impl App {
             self.fill(rect(CX - tw / 2.0 + at, ty, thumb, 2.0), 1.0, GREY);
         }
         if self.drag_over {
-            self.outline(rect(cl() - 5.0, TILE_Y - 3.0, cr() - cl() + 10.0, 88.0), 12.0, ACCENT, 1.5);
+            let zone = self.shelf_zone(rect(cl() - 5.0, TILE_Y - 3.0, cr() - cl() + 10.0, 88.0), 12.0);
+            self.zone_stroke(&zone, ACCENT, 1.5, false);
         }
+    }
+
+    /// How far the shelf follows the half-sun's dome: 0 on the pill, 1 once the dome is open.
+    /// It goes with the outline's own roundness spring, so the zone bends as the panel opens.
+    fn dome(&self) -> f32 {
+        if self.shape() == Shape::Sun { (self.round.x / SUN_DOME).clamp(0.0, 1.0) } else { 0.0 }
+    }
+
+    /// The rounded rectangle `r` as an outline. On the half-sun its bottom corners sweep wide
+    /// like the dome's, running alongside them, so the zone is a small dome inside the panel.
+    fn shelf_zone(&self, r: D2D_RECT_F, radius: f32) -> Outline {
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let (pw, ph) = (crate::draw::panel_w(), crate::app::SIZE_EXPANDED.1);
+        let pr = crate::shape::corner_radius(self.settings.roundness, self.settings.corner, pw, ph);
+        let (drx, dry) = (pr + (pw / 2.0 - pr) * SUN_DOME, pr + (ph - pr) * SUN_DOME);
+        // The dome's corner pulled in to this rectangle's side and bottom.
+        let rx = (drx - (r.left - (CX - pw / 2.0))).clamp(radius, w / 2.0);
+        let ry = (dry - (ph - r.bottom)).clamp(radius, h - radius);
+        let k = self.dome();
+        Outline {
+            x: r.left,
+            w,
+            h: r.bottom,
+            rx: radius + (rx - radius) * k,
+            ry: radius + (ry - radius) * k,
+            e: 0.0,
+            y: r.top,
+            top: radius,
+            sq: (0.0, 0.0),
+        }
+    }
+
+    /// Fill or stroke a zone, dashed or solid.
+    fn zone_stroke(&self, o: &Outline, color: D2D1_COLOR_F, width: f32, dashed: bool) {
+        let Ok(path) = o.path(&self.gfx.dc, true) else { return };
+        let style = if dashed { self.dash_style() } else { None };
+        unsafe {
+            self.brush.SetColor(&with_alpha(color, self.canvas.alpha.get()));
+            self.gfx.dc.DrawGeometry(&path, &self.brush, width, style.as_ref());
+        }
+    }
+
+    fn zone_fill(&self, o: &Outline, color: D2D1_COLOR_F) {
+        let Ok(path) = o.path(&self.gfx.dc, true) else { return };
+        unsafe {
+            self.brush.SetColor(&with_alpha(color, self.canvas.alpha.get()));
+            self.gfx.dc.FillGeometry(&path, &self.brush, None);
+        }
+    }
+
+    /// How big the tile at `x` is: on the half-sun the end ones shrink, top edge fixed, so their
+    /// bottoms follow the dome's curve up into its corners.
+    fn tile_scale(&self, x: f32) -> f32 {
+        if self.dome() < 0.01 {
+            return 1.0;
+        }
+        let zone = self.shelf_zone(rect(cl() - 5.0, TILE_Y - 3.0, cr() - cl() + 10.0, 88.0), 12.0);
+        // The tile's outer edge, a little in: its name is centred, so its corners are empty.
+        let outer = if x + TILE_W / 2.0 < CX { x + 8.0 } else { x + TILE_W - 8.0 };
+        ((zone.bottom_at(outer) - 2.0 - TILE_Y) / TILE_H).clamp(TUCK_MIN, 1.0)
     }
 
     fn draw_tile(&self, i: usize, x: f32) {
@@ -1100,7 +1165,24 @@ impl App {
         let item = Hit::Shelf(ShelfHit::Item(i as u16));
         let remove = Hit::Shelf(ShelfHit::Remove(i as u16));
         let hot = self.hot(item) || self.hot(remove);
-        let cell = rect(x, TILE_Y, TILE_W, 82.0);
+        // Drawn full size about its top middle and scaled; hits and the badge are placed scaled.
+        let s = self.tile_scale(x);
+        let (ox, oy) = (x + TILE_W / 2.0, TILE_Y);
+        let map = |r: D2D_RECT_F| D2D_RECT_F {
+            left: ox + (r.left - ox) * s,
+            top: oy + (r.top - oy) * s,
+            right: ox + (r.right - ox) * s,
+            bottom: oy + (r.bottom - oy) * s,
+        };
+        let mut base = Matrix3x2::identity();
+        unsafe {
+            self.gfx.dc.GetTransform(&mut base);
+            if s < 1.0 {
+                let scale = Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: ox * (1.0 - s), M32: oy * (1.0 - s) };
+                self.gfx.dc.SetTransform(&(scale * base));
+            }
+        }
+        let cell = rect(x, TILE_Y, TILE_W, TILE_H);
         if hot {
             self.fill(cell, 10.0, rgba(255, 255, 255, 0.08));
         }
@@ -1117,11 +1199,15 @@ impl App {
             self.text_at(second, &fonts.small, rect(x + 1.0, y + 13.0, TILE_W - 2.0, 14.0), ink, Align::Centre);
         }
 
-        if let Some(r) = in_strip(cell) {
+        drop(lines);
+        unsafe { self.gfx.dc.SetTransform(&base) };
+
+        if let Some(r) = in_strip(map(cell)) {
             self.hit(item, r);
         }
         // The badge only exists while it's shown, so a click on an unmarked corner never removes.
-        let (bx, by) = (thumb.right - 1.0, thumb.top + 1.0);
+        let corner = map(thumb);
+        let (bx, by) = (corner.right - 1.0, corner.top + 1.0);
         if hot && bx - 9.5 >= strip().left && bx + 9.5 <= strip().right {
             self.circle(bx, by, 9.5, rgba(0, 0, 0, 1.0));
             let fill = if self.hot(remove) { RED } else { rgba(78, 78, 84, 1.0) };
@@ -1184,11 +1270,11 @@ impl App {
 
     fn draw_shelf_empty(&self) {
         let fonts = &self.gfx.fonts;
-        let zone = rect(cl(), 40.0, cr() - cl(), 100.0);
+        let zone = self.shelf_zone(rect(cl(), 40.0, cr() - cl(), 100.0), 14.0);
         let (edge, wash, ink) =
             if self.drag_over { (ACCENT, with_alpha(ACCENT, 0.1), ACCENT) } else { (DIM, rgba(255, 255, 255, 0.03), GREY) };
-        self.fill(zone, 14.0, wash);
-        self.dashed(zone, 14.0, edge, 1.5);
+        self.zone_fill(&zone, wash);
+        self.zone_stroke(&zone, edge, 1.5, true);
         self.text_at("\u{E896}", &fonts.icon_huge, rect(cl(), 50.0, cr() - cl(), 34.0), ink, Align::Centre);
         let (title, hint) = if self.drag_over {
             ("Let go to keep it here", "It stays on the shelf until you drag it out")
@@ -1197,15 +1283,6 @@ impl App {
         };
         self.text_at(title, &fonts.body, rect(cl(), 88.0, cr() - cl(), 18.0), WHITE, Align::Centre);
         self.text_at(hint, &fonts.small, rect(cl(), 107.0, cr() - cl(), 16.0), GREY, Align::Centre);
-    }
-
-    fn dashed(&self, r: D2D_RECT_F, radius: f32, color: D2D1_COLOR_F, width: f32) {
-        let Some(style) = self.dash_style() else { return self.outline(r, radius, color, width) };
-        unsafe {
-            self.brush.SetColor(&with_alpha(color, self.canvas.alpha.get()));
-            let rr = D2D1_ROUNDED_RECT { rect: r, radiusX: radius, radiusY: radius };
-            self.gfx.dc.DrawRoundedRectangle(&rr, &self.brush, width, &style);
-        }
     }
 
     /// Stroke styles belong to the factory that made them, which changes with the device.

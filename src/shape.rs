@@ -179,6 +179,16 @@ impl Outline {
         self.x + inward(self.rx, self.ry, self.h, y)
     }
 
+    /// Bottom of the body at `x` (it rises through the bottom corners).
+    pub fn bottom_at(&self, x: f32) -> f32 {
+        let d = (x - self.x).min(self.x + self.w - x);
+        if self.rx <= 0.0 || d >= self.rx {
+            return self.h;
+        }
+        let k = ((self.rx - d.max(0.0)) / self.rx).min(1.0);
+        self.h - self.ry * (1.0 - (1.0 - k * k).sqrt())
+    }
+
     /// Height at which the ears meet the body (0 without ears).
     fn attach(&self) -> f32 {
         if self.e > 0.5 { self.e.min(self.h) } else { 0.0 }
@@ -420,8 +430,10 @@ impl App {
         Some(path)
     }
 
-    /// While clicks pass through, the top edge stays solid with a coloured line under it: the
-    /// place to push the pointer to open the notch. `k` fades it in and out.
+    /// While clicks pass through, the top edge stays solid with a light line under it: the place
+    /// to push the pointer to open the notch. Under the line a dark keyline and a soft shadow, so
+    /// it reads like the pointer does: light over dark windows, outlined over light or coloured
+    /// ones. `k` fades it in and out.
     pub fn draw_edge_cue(&self, o: &Outline, k: f32) {
         if k < 0.01 || self.push_body(o, k).is_none() {
             return;
@@ -432,14 +444,17 @@ impl App {
         unsafe {
             self.brush.SetColor(&rgba(0, 0, 0, 1.0));
             dc.FillRectangle(&rect(left, 0.0, width, EDGE_BAND), &self.brush);
-            // A soft glow under the line, then the line itself.
+            // A soft shadow under the keyline, then the keyline, then the line itself.
+            let under = EDGE_BAND + EDGE_LINE + EDGE_KEY;
             for i in 0..6 {
                 let f = 1.0 - i as f32 / 6.0;
-                self.brush.SetColor(&with_alpha(EDGE_COLOR, 0.22 * f * f * pulse));
-                dc.FillRectangle(&rect(left, EDGE_BAND + 1.5 + i as f32 * 1.5, width, 1.5), &self.brush);
+                self.brush.SetColor(&rgba(0, 0, 0, 0.3 * f * f));
+                dc.FillRectangle(&rect(left, under + i as f32 * 1.5, width, 1.5), &self.brush);
             }
+            self.brush.SetColor(&rgba(0, 0, 0, 0.8));
+            dc.FillRectangle(&rect(left, EDGE_BAND + EDGE_LINE, width, EDGE_KEY), &self.brush);
             self.brush.SetColor(&with_alpha(EDGE_COLOR, pulse));
-            dc.FillRectangle(&rect(left, EDGE_BAND, width, 1.5), &self.brush);
+            dc.FillRectangle(&rect(left, EDGE_BAND, width, EDGE_LINE), &self.brush);
         }
         self.end_body();
     }
@@ -677,7 +692,10 @@ pub const SEE_THROUGH: f32 = 0.4;
 /// How tall the notch is while it steps aside for a window button.
 pub const ASIDE_H: f32 = 3.0;
 const EDGE_BAND: f32 = 3.0;
-const EDGE_COLOR: D2D1_COLOR_F = rgba(110, 180, 255, 1.0);
+/// The line, nearly white with a touch of blue, and the dark keyline under it.
+const EDGE_COLOR: D2D1_COLOR_F = rgba(232, 242, 255, 1.0);
+const EDGE_LINE: f32 = 1.5;
+const EDGE_KEY: f32 = 1.0;
 
 /// The half-sun's rim at size (w, h), moved `inset` inwards.
 fn sun_rim((w, h): (f32, f32), inset: f32) -> Curve {
@@ -727,6 +745,9 @@ mod tests {
         assert!(odd.contains(320.0, 30.0));
         assert_eq!(o.left_at(0.0), 245.0);
         assert!((o.left_at(50.0) - 320.0).abs() < 1e-3);
+        assert_eq!(o.bottom_at(320.0), 50.0);
+        assert!(o.bottom_at(250.0) < 20.0);
+        assert!((o.bottom_at(245.0) - 0.0).abs() < 1e-3);
     }
 
     #[test]

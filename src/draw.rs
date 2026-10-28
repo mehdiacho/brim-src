@@ -103,6 +103,8 @@ const TAB_H: f32 = 22.0;
 const TAB_NAME_PAD: f32 = 10.0;
 /// How far the tab row's ends rise on the half-sun's dome.
 const TAB_BEND: f32 = 9.0;
+/// The unread dot on the Notifications tab.
+const UNREAD_R: f32 = 3.0;
 
 /// Middle of the record at the right end of a bar `w` wide.
 fn record_centre(w: f32) -> (f32, f32) {
@@ -818,6 +820,14 @@ impl App {
             match page.icon() {
                 Icon::Drop => self.drop_icon(cx, y, 11.0, colour),
                 icon => self.icon(icon, cx, y, 7.0, colour),
+            }
+            // Something new on the Notifications page: a dot at the bell's shoulder, cut out of
+            // the bell by a ring of the panel's black. It pops in and out on its spring.
+            let dot = self.unread_dot.x.max(0.0);
+            if *page == Page::History && dot > 0.01 {
+                let (dx, dy) = (cx + 6.0, y - 5.5);
+                self.circle(dx, dy, (UNREAD_R + 1.5) * dot, rgba(0, 0, 0, 1.0));
+                self.circle(dx, dy, UNREAD_R * dot, RED);
             }
             // The name comes in over the second half of the opening, so it never spills out.
             let k = ((open - 0.5) * 2.0).clamp(0.0, 1.0);

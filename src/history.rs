@@ -68,6 +68,8 @@ pub struct History {
     wheel: i32,
     /// Changed since it was last kept.
     pub unsaved: bool,
+    /// Something came in since the page was last looked at: a dot on its tab.
+    pub unread: bool,
 }
 
 impl History {
@@ -86,6 +88,7 @@ impl History {
         let at = self.entries.iter().position(|e| e.toast.when <= toast.when).unwrap_or(self.entries.len());
         self.entries.insert(at, Entry { toast, icon });
         self.entries.truncate(KEEP);
+        self.unread = true;
         self.scroll_to(self.scroll);
         self.unsaved = true;
     }
@@ -93,6 +96,7 @@ impl History {
     pub fn remove(&mut self, id: u32) -> Option<Entry> {
         let i = self.entries.iter().position(|e| e.toast.id == id)?;
         let e = self.entries.remove(i);
+        self.unread &= !self.entries.is_empty();
         self.scroll_to(self.scroll);
         self.unsaved = true;
         e
@@ -100,6 +104,7 @@ impl History {
 
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.unread = false;
         self.scroll_to(0);
         self.unsaved = true;
     }
@@ -370,6 +375,8 @@ impl App {
             }
             None => log("history: kept list unreadable, starting afresh"),
         }
+        // What was kept from last time isn't new.
+        self.history.unread = false;
         self.history.unsaved = false;
     }
 
@@ -378,6 +385,14 @@ impl App {
         let icon = icon.or_else(|| self.toast_brush(&toast));
         self.history.add(toast, icon);
         self.dirty |= self.on_history();
+    }
+
+    /// The page is open in front of the user, so what's on it has been seen.
+    pub fn mark_read(&mut self) {
+        if self.history.unread && self.hover && self.osd.is_none() && self.on_history() {
+            self.history.unread = false;
+        }
+        self.unread_dot.set(self.history.unread as u8 as f32);
     }
 
     fn on_history(&self) -> bool {
