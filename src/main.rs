@@ -46,11 +46,38 @@ mod update;
 mod util;
 mod water;
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0};
 use windows::Win32::System::Ole::OleInitialize;
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, WaitForSingleObject};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+use windows::Win32::UI::WindowsAndMessaging::FindWindowW;
 use windows::core::w;
+
+/// Longest a start waits for a Brim that's on its way out.
+const OUTGOING: Duration = Duration::from_secs(20);
+
+/// Take the single-instance mutex, held for the life of the process. A Brim that's quitting, was
+/// just killed, or is being replaced by an update holds it until its last thread is gone, which
+/// after a kill can be many seconds; its window goes first. So while no Brim window is up, wait
+/// for the mutex. Another Brim that's really running (its window is up) means this one exits.
+unsafe fn single_instance() -> Option<HANDLE> {
+    let mutex = unsafe { CreateMutexW(None, false, w!("Local\\Brim.SingleInstance")) }.ok()?;
+    let start = Instant::now();
+    loop {
+        let got = unsafe { WaitForSingleObject(mutex, 250) };
+        if got == WAIT_OBJECT_0 || got == WAIT_ABANDONED {
+            return Some(mutex);
+        }
+        if unsafe { FindWindowW(w!("BrimWindow"), None) }.is_ok() || start.elapsed() > OUTGOING {
+            unsafe {
+                let _ = CloseHandle(mutex);
+            }
+            return None;
+        }
+    }
+}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -60,25 +87,8 @@ fn main() {
         banners::watch(pid.parse().unwrap_or(0));
         return;
     }
-    // Started by the updater: the old process may still be on its way out, so give it a moment.
-    let tries = if std::env::args().any(|a| a == "--updated") { 50 } else { 1 };
     unsafe {
-        // Held for the life of the process; a second instance exits.
-        let mut instance = None;
-        for i in 0..tries {
-            let h = CreateMutexW(None, true, w!("Local\\Brim.SingleInstance"));
-            if GetLastError() != ERROR_ALREADY_EXISTS {
-                instance = h.ok();
-                break;
-            }
-            if let Ok(h) = h {
-                let _ = CloseHandle(h);
-            }
-            if i + 1 < tries {
-                std::thread::sleep(std::time::Duration::from_millis(200));
-            }
-        }
-        let Some(_instance) = instance else { return };
+        let Some(_instance) = single_instance() else { return };
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // OLE rather than plain COM: the shelf is a drag-and-drop target.
         let _ = OleInitialize(None);
