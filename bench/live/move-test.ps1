@@ -12,7 +12,8 @@
 #   sides, opening out of its corner when the pointer is pushed against the screen's edge beside it.
 # - A restart puts the notch back where it was left. Dragging back to the top puts it back.
 # - A short triple click (let go before 2 s) doesn't start it.
-# The cursor is only moved; clicks and drags are posted only to BrimWindow. Restores settings.txt.
+# Runs with the pill shape and the default bar height, whatever is set; restores settings.txt after.
+# The cursor is only moved; clicks and drags are posted only to BrimWindow.
 param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe')
 if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 Add-Type -AssemblyName System.Drawing, System.Windows.Forms
@@ -65,10 +66,13 @@ function post($msg, $wp, $x, $y) {
 }
 # The same, at a screen point.
 function post_at($msg, $wp, $x, $y) { $w = win; post $msg $wp ($x - $w.l) ($y - $w.t) }
+# Waits for a killed Brim to be really gone, which can take seconds, so the next start isn't turned
+# away by it.
+function stop-brim { $p = Get-Process brim -ErrorAction SilentlyContinue; $p | Stop-Process -Force; $p | Wait-Process -Timeout 30 -ErrorAction SilentlyContinue }
 function launch {
-  Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 400
+  stop-brim
   $script:proc = Start-Process $Exe -PassThru
-  for ($i = 0; $i -lt 40 -and [M]::FindWindowW('BrimWindow', [NullString]::Value) -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250 }
+  for ($i = 0; $i -lt 100 -and [M]::FindWindowW('BrimWindow', [NullString]::Value) -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250 }
   if ($script:proc.HasExited) { throw "Brim exited at once (code $($script:proc.ExitCode))" }
   Start-Sleep -Milliseconds 2500
 }
@@ -108,13 +112,15 @@ function drag_to($x, $y) {
 }
 # Restart Brim with a setting changed.
 function relaunch_with($key, $value) {
-  Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 400
+  stop-brim
   $t = (Get-Content $settings -Raw) -replace "(?m)^$key=.*\r?\n", ''
   Set-Content $settings ($t + "$key=$value`n") -NoNewline
   launch
 }
 try {
-  $text = ($original -replace '(?m)^(open_on|notch_x|notch_edge|toast_style|together|corner_island)=.*\r?\n', '') + "open_on=hover`ntoast_style=notch`ntogether=stacked`n"
+  # The heights below are the pill's, under 60 px at rest even with music playing; the sun and a
+  # taller bar stand higher, so they're set back to the defaults for the test.
+  $text = ($original -replace '(?m)^(open_on|notch_x|notch_edge|toast_style|together|corner_island|shape|bar_height)=.*\r?\n', '') + "open_on=hover`ntoast_style=notch`ntogether=stacked`nshape=pill`nbar_height=0`n"
   Set-Content $settings $text -NoNewline
   launch
   $w0 = win; $mid = [int](($w0.l + $w0.r) / 2); $s = ($w0.r - $w0.l) / 700
@@ -265,7 +271,7 @@ try {
   check "notch_edge saved as $(saved 'notch_edge'), notch_x $(saved 'notch_x')" (((saved 'notch_edge') -eq 'top') -and ([double](saved 'notch_x') -eq 0))
   check "the window is back where it started ($($w.l),$($w.t) vs $($w0.l),$($w0.t))" (($w.l -eq $w0.l) -and ($w.t -eq $w0.t) -and ($w.r -eq $w0.r))
 } finally {
-  Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 300
+  stop-brim
   Set-Content $settings $original -NoNewline
   [M]::SetCursorPos($cur.x, $cur.y) | Out-Null
 }
