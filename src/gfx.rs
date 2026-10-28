@@ -3,9 +3,10 @@
 //!
 //! Baseline choices match Nusa: default adapter (HARDWARE, then WARP), BGRA support, flip-sequential
 //! two-buffer swap chain with premultiplied alpha and a frame-latency waitable object (default
-//! latency 1) that each frame waits on before drawing. Like Nusa, every frame re-wraps the back
-//! buffer as a D2D target and releases it before presenting.
+//! latency 1) that each frame waits on before drawing. Unlike Nusa, the back buffer is wrapped as a
+//! D2D target once per size and stays bound across frames.
 
+use std::cell::RefCell;
 use std::mem::ManuallyDrop;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE, HWND};
@@ -38,6 +39,9 @@ pub struct Gfx {
     /// Round line caps, for progress arcs.
     pub round_caps: Option<ID2D1StrokeStyle>,
     pub fx: Fx,
+    /// The back buffer wrapped as a D2D target, made once per size. With a flip-sequential swap
+    /// chain buffer 0 is always the one to draw into, so the same bitmap serves every frame.
+    back: RefCell<Option<ID2D1Bitmap1>>,
 }
 
 /// Gradient brushes for the ambient effects. Their end points are set each frame.
@@ -304,12 +308,13 @@ impl Gfx {
             };
             let round_caps = d2d.CreateStrokeStyle(&caps, None).ok().and_then(|s| s.cast::<ID2D1StrokeStyle>().ok());
             let fx = Fx::new(&dc)?;
-            let gfx = Self { _d3d: d3d, dc, dwrite, swap, latency, _dcomp: dcomp, _target: target, _visual: visual, width, height, scale, fonts, round_caps, fx };
+            let gfx = Self { _d3d: d3d, dc, dwrite, swap, latency, _dcomp: dcomp, _target: target, _visual: visual, width, height, scale, fonts, round_caps, fx, back: RefCell::new(None) };
             Ok(gfx)
         }
     }
 
-    /// Wait for the swap chain (at most 100 ms), bind the current back buffer and begin drawing.
+    /// Wait for the swap chain (at most 100 ms), make sure the back buffer is bound and begin
+    /// drawing.
     pub fn begin_frame(&self) -> Result<()> {
         unsafe {
             WaitForSingleObjectEx(self.latency, 100, true);
@@ -320,6 +325,10 @@ impl Gfx {
     }
 
     fn bind_target(&self) -> Result<()> {
+        let mut back = self.back.borrow_mut();
+        if back.is_some() {
+            return Ok(());
+        }
         unsafe {
             let surface: IDXGISurface = self.swap.GetBuffer(0)?;
             let dpi = 96.0 * self.scale;
@@ -333,6 +342,7 @@ impl Gfx {
             let bmp = self.dc.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
             self.dc.SetTarget(&bmp);
             self.dc.SetDpi(dpi, dpi);
+            *back = Some(bmp);
         }
         Ok(())
     }
@@ -347,6 +357,8 @@ impl Gfx {
         if (width, height, scale) == (self.width, self.height, self.scale) {
             return Ok(());
         }
+        // The swap chain can only resize once nothing holds its buffers.
+        self.back.borrow_mut().take();
         unsafe {
             self.dc.SetTarget(None);
             self.swap.ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, SWAP_FLAGS)?;
@@ -357,13 +369,10 @@ impl Gfx {
         Ok(())
     }
 
-    /// End the D2D frame, unbind the back buffer and present after `interval` vblanks. An error
-    /// means the device was lost.
+    /// End the D2D frame and present after `interval` vblanks. An error means the device was lost.
     pub fn end_frame(&self, interval: u32) -> Result<()> {
         unsafe {
-            let ended = self.dc.EndDraw(None, None);
-            self.dc.SetTarget(None);
-            ended?;
+            self.dc.EndDraw(None, None)?;
             self.swap.Present(interval, DXGI_PRESENT(0)).ok()?;
         }
         Ok(())

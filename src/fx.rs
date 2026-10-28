@@ -50,6 +50,11 @@ impl Default for Ambient {
 }
 
 impl Ambient {
+    /// Whether a spring or the drop ripple is moving.
+    pub fn moving(&self) -> bool {
+        !(self.media.settled() && self.drag.settled() && self.progress.settled()) || self.dropped.is_some_and(|at| at.elapsed().as_secs_f32() < RIPPLE_S)
+    }
+
     pub fn step(&mut self, dt: f32) {
         self.media.step(dt);
         self.drag.step(dt);

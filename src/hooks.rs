@@ -4,8 +4,9 @@
 //!   rendering can never stall system input). It only observes: every event is passed on with
 //!   `CallNextHookEx`. Volume keys, Caps Lock and layout-switch chords are posted to the window,
 //!   and it notes whether Ctrl is being held by itself (for seeing through the notch).
-//! * Out-of-context WinEvent hooks for foreground changes and move/size ends, which trigger the
-//!   fullscreen check. These are delivered on the main thread through its message loop.
+//! * Out-of-context WinEvent hooks for foreground changes, move/size ends and other topmost windows
+//!   appearing, which trigger the fullscreen check and keep the notch on top. These are delivered
+//!   on the main thread through its message loop.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
@@ -96,7 +97,7 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
 
 pub fn install_win_events() {
     unsafe {
-        for event in [EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND] {
+        for event in [EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND, EVENT_OBJECT_SHOW] {
             let h = SetWinEventHook(event, event, None, Some(win_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
             if h.is_invalid() {
                 log("SetWinEventHook failed");
@@ -105,6 +106,16 @@ pub fn install_win_events() {
     }
 }
 
-unsafe extern "system" fn win_event(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+unsafe extern "system" fn win_event(_: HWINEVENTHOOK, event: u32, hwnd: HWND, object: i32, child: i32, _: u32, _: u32) {
+    // Of the windows being shown, only a top-level topmost one can get above the notch.
+    if event == EVENT_OBJECT_SHOW {
+        let window = object == OBJID_WINDOW.0 && child == CHILDID_SELF as i32;
+        if !window || unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd {
+            return;
+        }
+        if unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 == 0 {
+            return;
+        }
+    }
     post(WM_FULLSCREEN);
 }

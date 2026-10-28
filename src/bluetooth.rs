@@ -22,7 +22,6 @@ use windows::core::{GUID, IInspectable, PCWSTR, Result, w};
 use crate::app::WM_BLUETOOTH;
 use crate::util::{log, post};
 
-const POLL: Duration = Duration::from_millis(500);
 const BATTERY_RETRY_MS: [u64; 3] = [1500, 2500, 4000];
 const DEVPKEY_BLUETOOTH_BATTERY: DEVPROPKEY =
     DEVPROPKEY { fmtid: GUID::from_u128(0x104ea319_6ee2_4701_bd47_8ddbf425bbe5), pid: 2 };
@@ -73,8 +72,13 @@ fn run() -> Result<()> {
     // (address, connected at, next retry index) for connects whose battery isn't known yet.
     let mut pending: Vec<(u64, Instant, usize)> = Vec::new();
     loop {
-        std::thread::sleep(POLL);
-        for (addr, connected) in rx.try_iter() {
+        // Sleep until a device connects or disconnects, or the next battery retry is due.
+        let due = pending.iter().map(|(_, since, next)| (*since + Duration::from_millis(BATTERY_RETRY_MS[*next])).saturating_duration_since(Instant::now())).min();
+        let first = match due {
+            Some(d) => rx.recv_timeout(d).ok(),
+            None => Some(rx.recv().map_err(|_| windows::core::Error::from(windows::Win32::Foundation::E_ABORT))?),
+        };
+        for (addr, connected) in first.into_iter().chain(rx.try_iter()) {
             pending.retain(|p| p.0 != addr);
             let battery = if connected { battery(addr) } else { None };
             if connected && battery.is_none() {

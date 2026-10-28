@@ -233,6 +233,11 @@ impl Shelf {
         self.glide.0 + (self.scroll as f32 - self.glide.0) * ease
     }
 
+    /// Whether the strip or the clear button's confirm is still moving on its own.
+    pub fn moving(&self) -> bool {
+        self.glide.1.elapsed().as_secs_f32() < GLIDE || self.confirming()
+    }
+
     fn confirming(&self) -> bool {
         self.confirm.is_some_and(|t| t.elapsed().as_secs_f32() < CONFIRM)
     }

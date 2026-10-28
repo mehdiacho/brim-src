@@ -518,6 +518,11 @@ impl Todo {
         }
     }
 
+    /// Whether the list is still gliding to its row.
+    pub fn moving(&self) -> bool {
+        self.glide.is_some_and(|(_, at)| at.elapsed().as_secs_f32() < GLIDE)
+    }
+
     /// How far the list is scrolled, DIPs, gliding towards the current row.
     fn offset(&self) -> f32 {
         let to = self.scroll as f32 * ROW_H;

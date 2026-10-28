@@ -92,6 +92,12 @@ impl Mascot {
         });
     }
 
+    /// Whether a glance, blink, smile, doze or hop is under way. The glow breathes all the time,
+    /// slowly, so it doesn't count.
+    pub fn moving(&self) -> bool {
+        [&self.gx, &self.gy, &self.open, &self.joy, &self.sleep, &self.hop].iter().any(|s| !s.settled())
+    }
+
     pub fn step(&mut self, dt: f32) {
         for s in [&mut self.gx, &mut self.gy, &mut self.open, &mut self.joy, &mut self.sleep, &mut self.hop, &mut self.glow] {
             s.step(dt);

@@ -20,7 +20,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::SystemServices::MK_LBUTTON;
-use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, SetProcessWorkingSetSize};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Result, w};
@@ -97,9 +97,26 @@ const T_BLINK: usize = 0x15;
 pub const T_MOVE: usize = 0x16;
 
 /// Nusa's "still moving" predicate effectively never goes false, so it renders every vsync even
-/// when nothing changes (≈4% of a core at idle). The baseline reproduces that; turning this off is
-/// the first optimisation.
-pub const CONTINUOUS: bool = true;
+/// when nothing changes. The parity build did the same; on, this brings that back.
+pub const CONTINUOUS: bool = false;
+
+/// How often the window needs a frame.
+#[derive(Clone, Copy, PartialEq)]
+enum Pace {
+    /// Something is moving: every vblank the present interval allows.
+    Full,
+    /// Only slow, time-driven things are changing (the underglow's sway, the breathing glows,
+    /// a caret, a pulse): a frame every `AMBIENT` looks the same and costs far less.
+    Ambient,
+    /// Hidden: wait for a message.
+    Idle,
+}
+
+/// Frame spacing while only the slow ambient effects change.
+const AMBIENT: std::time::Duration = std::time::Duration::from_millis(33);
+/// Between ambient frames the pointer is still checked this often, so the click-through notch
+/// notices it as quickly as before.
+const POLL_MS: u32 = 16;
 
 /// Wide enough for the panel split for the lyrics (`sheet::EXTRA`), swelling under a drag.
 pub const WIN_W: f32 = 700.0;
@@ -422,7 +439,12 @@ pub fn run() -> Result<()> {
     let mut msg = MSG::default();
     'outer: loop {
         unsafe {
-            if with_app(|a| a.animating()).unwrap_or(false) {
+            let pace = with_app(|a| a.pace()).unwrap_or(Pace::Idle);
+            if pace != Pace::Idle {
+                if pace == Pace::Ambient {
+                    let wait = with_app(|a| a.ambient_wait()).unwrap_or(POLL_MS);
+                    MsgWaitForMultipleObjectsEx(None, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                }
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                     if msg.message == WM_QUIT {
                         break 'outer;
@@ -430,7 +452,7 @@ pub fn run() -> Result<()> {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
-                with_app(|a| a.frame());
+                with_app(|a| if pace == Pace::Full || a.last_frame.elapsed() >= AMBIENT { a.frame() } else { a.between_frames() });
             } else {
                 if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
                     break;
@@ -766,14 +788,42 @@ impl App {
     }
 
     fn animating(&mut self) -> bool {
+        self.pace() == Pace::Full
+    }
+
+    fn pace(&mut self) -> Pace {
         if self.hidden {
-            return false;
+            return Pace::Idle;
         }
-        if CONTINUOUS || self.dirty || self.history.animating() || self.bubble.ringing() || self.nudge.animating() || self.sheet.animating() || self.springs().iter().any(|s| !s.settled()) {
-            return true;
-        }
+        let moving = CONTINUOUS
+            || self.dirty
+            || self.history.animating()
+            || self.bubble.ringing()
+            || self.nudge.animating()
+            || self.sheet.animating()
+            || self.mascot.moving()
+            || self.ambient.moving()
+            || self.shelf.moving()
+            || self.todo.moving()
+            || self.springs().iter().any(|s| !s.settled());
         let shows_media = self.a_live.target > 0.0 || self.a_exp.target > 0.0;
-        (self.playing() && shows_media) || (self.marquee && self.hover)
+        if moving || (self.playing() && shows_media) || (self.marquee && self.hover) { Pace::Full } else { Pace::Ambient }
+    }
+
+    /// How long to wait for a message before the next ambient frame or pointer check.
+    fn ambient_wait(&self) -> u32 {
+        let left = AMBIENT.saturating_sub(self.last_frame.elapsed()).as_millis() as u32;
+        left.min(POLL_MS)
+    }
+
+    /// Between ambient frames: what the pointer is doing, and whether that starts something
+    /// moving (the next turn of the loop then draws at once).
+    fn between_frames(&mut self) {
+        self.reach_poll();
+        self.aim_mascot();
+        self.aim_ambient();
+        self.aim_nudge();
+        self.aim_sheet();
     }
 
     fn frame(&mut self) {
@@ -1375,8 +1425,7 @@ impl App {
         }
     }
 
-    /// 1 s heartbeat: clock, lyric line, timers and reminders, and re-asserting topmost over
-    /// other topmost windows.
+    /// 1 s heartbeat: clock, lyric line, timers and reminders.
     fn tick(&mut self) {
         self.save_history();
         let clock = clock_strings();
@@ -1408,9 +1457,27 @@ impl App {
             self.dirty = true;
             self.retarget();
         }
-        if !self.hidden {
-            unsafe {
-                let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+
+    /// Back to the top of the topmost band, but only when another app's visible window has got
+    /// above it: asking is a cheap read, while moving the window wakes the window manager every
+    /// time. Called on the WinEvents for a new foreground window or a topmost one being shown,
+    /// rather than polled.
+    fn stay_on_top(&self) {
+        if self.hidden {
+            return;
+        }
+        unsafe {
+            let me = GetCurrentProcessId();
+            let mut above = GetWindow(self.hwnd, GW_HWNDPREV).ok();
+            while let Some(w) = above {
+                let mut pid = 0;
+                GetWindowThreadProcessId(w, Some(&mut pid));
+                if pid != me && IsWindowVisible(w).as_bool() {
+                    let _ = SetWindowPos(self.hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    return;
+                }
+                above = GetWindow(w, GW_HWNDPREV).ok();
             }
         }
     }
@@ -1519,6 +1586,8 @@ impl App {
             unsafe {
                 let _ = ShowWindow(self.hwnd, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE });
             }
+            // Other topmost windows may have come up while it was hidden.
+            self.stay_on_top();
             self.dirty = true;
         }
     }
@@ -2304,6 +2373,11 @@ fn show_addons_page(hwnd: HWND) {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    // What's under the pointer is drawn from where it is, so input always gets a frame straight
+    // away rather than waiting for the next ambient one.
+    if (WM_MOUSEFIRST..=WM_MOUSELAST).contains(&msg) || matches!(msg, WM_MOUSELEAVE | WM_KEYDOWN | WM_KEYUP | WM_CHAR) {
+        with_app(|a| a.dirty = true);
+    }
     let handled = match msg {
         WM_DESTROY => {
             with_app(|a| a.save_history());
@@ -2571,6 +2645,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_FULLSCREEN => {
                 a.check_fullscreen();
+                a.stay_on_top();
                 true
             }
             WM_DPICHANGED | WM_DISPLAYCHANGE => {

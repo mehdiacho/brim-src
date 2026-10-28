@@ -1,0 +1,42 @@
+rest  round 1 nusa     cpu   11.7 ms/s  t1   7.8  t2   3.9  wake   349/s  gpu  0.00%
+rest  round 1 brimpar  cpu  125.5 ms/s  t1  62.2  t2  48.6  wake   914/s  gpu  1.94%
+rest  round 2 nusa     cpu    7.8 ms/s  t1   6.8  t2   1.0  wake   322/s  gpu  0.00%
+rest  round 2 brimpar  cpu  106.1 ms/s  t1  52.6  t2  40.9  wake   849/s  gpu  1.82%
+rest  round 3 nusa     cpu   17.5 ms/s  t1  12.6  t2   2.9  wake   365/s  gpu  0.07%
+rest  round 3 brimpar  cpu  114.7 ms/s  t1  61.3  t2  43.8  wake   918/s  gpu  1.80%
+rest  round 4 nusa     cpu    8.8 ms/s  t1   6.8  t2   1.9  wake   319/s  gpu  0.00%
+rest  round 4 brimpar  cpu  145.9 ms/s  t1  66.1  t2  65.2  wake   935/s  gpu  1.97%
+rest  round 5 nusa     cpu    8.8 ms/s  t1   7.8  t2   1.0  wake   318/s  gpu  0.00%
+rest  round 5 brimpar  cpu  131.2 ms/s  t1  61.2  t2  57.4  wake   941/s  gpu  1.49%
+music round 1 nusa     cpu  100.2 ms/s  t1  47.6  t2  36.0  wake   875/s  gpu  0.54%
+music round 1 brimpar  cpu   97.3 ms/s  t1  48.6  t2  27.2  wake   888/s  gpu  0.88%
+music round 2 nusa     cpu   94.2 ms/s  t1  50.5  t2  23.3  wake   852/s  gpu  0.80%
+music round 2 brimpar  cpu  141.1 ms/s  t1  60.3  t2  60.3  wake 1,101/s  gpu  1.06%
+music round 3 nusa     cpu  143.0 ms/s  t1  73.0  t2  56.4  wake   928/s  gpu  1.08%
+music round 3 brimpar  cpu  131.1 ms/s  t1  62.2  t2  55.4  wake   971/s  gpu  1.67%
+music round 4 nusa     cpu  137.1 ms/s  t1  59.3  t2  58.4  wake   943/s  gpu  1.13%
+music round 4 brimpar  cpu  321.9 ms/s  t1 203.3  t2  99.2  wake 2,373/s  gpu  5.55%
+music round 5 nusa     cpu  134.2 ms/s  t1  59.3  t2  56.4  wake   893/s  gpu  1.14%
+music round 5 brimpar  cpu   95.2 ms/s  t1  46.6  t2  29.2  wake 1,026/s  gpu  1.63%
+open  round 1 nusa     cpu   11.7 ms/s  t1   6.8  t2   4.9  wake   302/s  gpu  0.00%
+open  round 1 brimpar  cpu  445.5 ms/s  t1 319.1  t2 114.8  wake 2,936/s  gpu 10.89%
+open  round 2 nusa     cpu   12.6 ms/s  t1   8.8  t2   1.0  wake   359/s  gpu  0.00%
+open  round 2 brimpar  cpu  462.0 ms/s  t1 332.6  t2 114.8  wake 2,463/s  gpu 11.59%
+open  round 3 nusa     cpu   16.5 ms/s  t1  10.7  t2   1.9  wake   330/s  gpu  0.00%
+open  round 3 brimpar  cpu  415.5 ms/s  t1 250.1  t2 152.8  wake 2,266/s  gpu 11.05%
+open  round 4 nusa     cpu    9.7 ms/s  t1   8.8  t2   1.0  wake   318/s  gpu  0.00%
+open  round 4 brimpar  cpu  122.6 ms/s  t1  54.5  t2  53.5  wake   970/s  gpu  0.72%
+open  round 5 nusa     cpu   41.8 ms/s  t1  24.3  t2  10.7  wake   526/s  gpu  0.18%
+open  round 5 brimpar  cpu  222.8 ms/s  t1 104.1  t2 100.2  wake 1,197/s  gpu  7.23%
+
+Medians over 5 rounds (15 s each, 6 s warm-up):
+
+State App     CPU ms/s Top thread 2nd thread Wakeups/s GPU % Private MB Threads
+----- ---     -------- ---------- ---------- --------- ----- ---------- -------
+music brimpar   131.10      60.30      55.40   1026.00  1.63      66.10      56
+music nusa      134.20      59.30      56.40    893.00  1.08      66.60      55
+open  brimpar   415.50     250.10     114.80   2266.00 10.89      70.50      54
+open  nusa       12.60       8.80       1.90    330.00  0.00      67.30      53
+rest  brimpar   125.50      61.30      48.60    918.00  1.82      68.70      59
+rest  nusa        8.80       7.80       1.90    322.00  0.00      66.90      56
+
