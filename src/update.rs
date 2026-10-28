@@ -14,10 +14,6 @@ use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::time::Duration;
 
 use windows::Data::Json::JsonObject;
-use windows::Foundation::Uri;
-use windows::Storage::Streams::DataReader;
-use windows::Web::Http::Filters::{HttpBaseProtocolFilter, HttpCacheReadBehavior};
-use windows::Web::Http::HttpClient;
 use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::Win32::UI::Shell::ShellExecuteW;
@@ -25,6 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{Error, HSTRING, PCWSTR, Result, h, w};
 
 use crate::app::WM_UPDATE;
+use crate::feeds::get_bytes;
 use crate::util::{self, log, post_with};
 
 pub const FEED: &str = "https://github.com/mehdiacho/brim/releases/latest/download/latest.json";
@@ -111,6 +108,7 @@ fn check(manual: bool) {
         }
     };
     let Some(r) = release.filter(|r| newer(&r.version, env!("CARGO_PKG_VERSION"))) else {
+        log(format!("update: up to date ({})", env!("CARGO_PKG_VERSION")));
         if manual {
             post_with(WM_UPDATE, UP_TO_DATE);
         }
@@ -151,13 +149,9 @@ fn download(r: Release, manual: bool) {
     }
 }
 
-fn client() -> Result<HttpClient> {
-    // WinRT's HttpClient goes through the WinINet cache; the feed must always be fresh.
-    let filter = HttpBaseProtocolFilter::new()?;
-    filter.CacheControl()?.SetReadBehavior(HttpCacheReadBehavior::NoCache)?;
-    let client = HttpClient::Create(&filter)?;
-    client.DefaultRequestHeaders()?.UserAgent()?.TryParseAdd(&HSTRING::from(USER_AGENT))?;
-    Ok(client)
+/// A GET over WinHTTP (`feeds::get_bytes`), its failure as a Windows error.
+fn fetch(url: &str) -> Result<Vec<u8>> {
+    get_bytes(url, USER_AGENT).map_err(|e| Error::new(windows::Win32::Foundation::E_FAIL, e))
 }
 
 /// `BRIM_UPDATE_FEED` points the updater at a test feed.
@@ -167,8 +161,8 @@ fn feed() -> String {
 
 /// The newest release for this kind of install (portable or MSIX), if the feed lists one.
 fn latest() -> Result<Option<Release>> {
-    let body = client()?.GetStringAsync(&Uri::CreateUri(&HSTRING::from(feed()))?)?.join()?;
-    let feed = JsonObject::Parse(&body)?;
+    let body = String::from_utf8_lossy(&fetch(&feed())?).into_owned();
+    let feed = JsonObject::Parse(&HSTRING::from(body))?;
     let version = feed.GetNamedString(h!("version"))?.to_string_lossy();
     let kind = if util::packaged() { h!("msix") } else { h!("portable") };
     let Ok(asset) = feed.GetNamedObject(kind) else { return Ok(None) };
@@ -180,9 +174,7 @@ fn latest() -> Result<Option<Release>> {
 }
 
 fn fetch_verified(r: &Release) -> Result<PathBuf> {
-    let buf = client()?.GetBufferAsync(&Uri::CreateUri(&HSTRING::from(r.url.as_str()))?)?.join()?;
-    let mut bytes = vec![0u8; buf.Length()? as usize];
-    DataReader::FromBuffer(&buf)?.ReadBytes(&mut bytes)?;
+    let bytes = fetch(&r.url)?;
     let got = sha256(&bytes)?;
     if got != r.sha256 {
         return Err(Error::new(windows::Win32::Foundation::E_FAIL, format!("checksum mismatch: {got}")));

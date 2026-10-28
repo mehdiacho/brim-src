@@ -42,10 +42,15 @@ fn fetch_in<T: Send + 'static>(name: &str, inbox: &Inbox<T>, job: impl FnOnce() 
     });
 }
 
-/// A GET of `url` as text. WinHTTP rather than WinRT's `HttpClient`: that one refuses servers on
-/// Let's Encrypt's newest certificates (Open-Meteo's, for one) with a secure-channel failure that
-/// curl and .NET don't hit.
-fn get(url: &str) -> Result<String, String> {
+/// A GET of `url` as text.
+pub fn get(url: &str) -> Result<String, String> {
+    get_bytes(url, USER_AGENT).map(|body| String::from_utf8_lossy(&body).into_owned())
+}
+
+/// A GET of `url`, sent as `agent`. WinHTTP rather than WinRT's `HttpClient`: that one refuses
+/// servers on Let's Encrypt's newest certificates (Open-Meteo's, for one) with a secure-channel
+/// failure that curl and .NET don't hit. WinHTTP keeps no cache, so every answer is fresh.
+pub fn get_bytes(url: &str, agent: &str) -> Result<Vec<u8>, String> {
     let wide: Vec<u16> = url.encode_utf16().collect();
     let mut parts = URL_COMPONENTS { dwStructSize: size_of::<URL_COMPONENTS>() as u32, dwHostNameLength: u32::MAX, dwUrlPathLength: u32::MAX, dwExtraInfoLength: u32::MAX, ..Default::default() };
     unsafe { WinHttpCrackUrl(&wide, 0, &mut parts) }.map_err(|e| failure(&e))?;
@@ -64,7 +69,7 @@ fn get(url: &str) -> Result<String, String> {
     }
     let open = |h: *mut core::ffi::c_void| if h.is_null() { Err(failure(&windows::core::Error::from_thread())) } else { Ok(Handle(h)) };
     unsafe {
-        let session = open(WinHttpOpen(&HSTRING::from(USER_AGENT), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
+        let session = open(WinHttpOpen(&HSTRING::from(agent), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0))?;
         let _ = WinHttpSetTimeouts(session.0, 10_000, 10_000, 10_000, 20_000);
         let connect = open(WinHttpConnect(session.0, &host, parts.nPort, 0))?;
         let request = open(WinHttpOpenRequest(connect.0, w!("GET"), &path, PCWSTR::null(), PCWSTR::null(), std::ptr::null(), secure))?;
@@ -88,17 +93,18 @@ fn get(url: &str) -> Result<String, String> {
             WinHttpReadData(request.0, body[at..].as_mut_ptr() as _, ready, &mut read).map_err(|e| failure(&e))?;
             body.truncate(at + read as usize);
         }
-        Ok(String::from_utf8_lossy(&body).into_owned())
+        Ok(body)
     }
 }
 
 /// A Windows error as text, its code when it carries no message.
-fn failure(e: &windows::core::Error) -> String {
+pub fn failure(e: &windows::core::Error) -> String {
     let message = e.message();
     if message.is_empty() { format!("Error {:#010x}", e.code().0) } else { message }
 }
 
-fn escape(s: &str) -> String {
+/// `s` escaped for a URL's query string.
+pub fn escape(s: &str) -> String {
     Uri::EscapeComponent(&HSTRING::from(s)).map_or_else(|_| String::new(), |s| s.to_string_lossy())
 }
 
