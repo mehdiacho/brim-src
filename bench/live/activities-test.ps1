@@ -1,9 +1,10 @@
 # The download, call and recording live activities, on the pill and the Sun. Fakes all three: a
-# growing `brim-test.zip.crdownload` in Downloads, and two made-up apps marked "in use" in the
-# privacy consent store (HKCU, under NonPackaged, named C:#BrimTest#...). Shoots each activity on
-# its own (the other two switched off in settings), then all three for each style (stacked, split,
-# take turns), the open Sun panel, and the download finishing. Everything it made is removed, the
-# cursor put back and settings.txt restored.
+# growing `brim-test.zip.crdownload` in Downloads, and two stand-in apps (copies of ping.exe in
+# %TEMP%\BrimTest, named Teams.exe and Obs.exe, left running) marked "in use" in the privacy consent
+# store (HKCU, under NonPackaged). Shoots each activity on its own (the other two switched off in
+# settings), then all three for each style (stacked, split, take turns), the open Sun panel, the
+# download finishing, and the call going once its app is killed with its record still open. Everything
+# it made is removed, the cursor put back and settings.txt restored.
 param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [string[]]$Shapes = ('pill', 'sun'), [string[]]$Styles = ('stacked', 'split', 'rotate'))
 if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 $ErrorActionPreference = 'Stop'
@@ -57,13 +58,22 @@ function start-brim($shape, $style, $only) {
 }
 
 $store = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore'
-$fakes = @("$store\microphone\NonPackaged\C:#BrimTest#Teams.exe", "$store\graphicsCaptureWithoutBorder\NonPackaged\C:#BrimTest#Obs.exe")
+# Brim only counts a record while its app runs, so each fake has a real process behind it.
+$fakeDir = Join-Path $env:TEMP 'BrimTest'
+$teams = Join-Path $fakeDir 'Teams.exe'; $obs = Join-Path $fakeDir 'Obs.exe'
+$fakes = @("$store\microphone\NonPackaged\$($teams.Replace('\', '#'))", "$store\graphicsCaptureWithoutBorder\NonPackaged\$($obs.Replace('\', '#'))")
+$standIns = @()
 $downloads = (New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path
 $partial = Join-Path $downloads 'brim-test.zip.crdownload'; $final = Join-Path $downloads 'brim-test.zip'
 $cursor = New-Object W+POINT; [W]::GetCursorPos([ref]$cursor) | Out-Null
 Copy-Item $settings $backup -Force
 $writer = $null
 try {
+  New-Item -ItemType Directory $fakeDir -Force | Out-Null
+  foreach ($e in $teams, $obs) {
+    Copy-Item "$env:WINDIR\System32\PING.EXE" $e -Force
+    $standIns += Start-Process $e -ArgumentList '-n', '3600', '127.0.0.1' -WindowStyle Hidden -PassThru
+  }
   foreach ($k in $fakes) {
     New-Item -Path $k -Force | Out-Null
     New-ItemProperty -Path $k -Name LastUsedTimeStart -PropertyType QWord -Value ([DateTime]::UtcNow.AddSeconds(-75).ToFileTimeUtc()) -Force | Out-Null
@@ -97,9 +107,18 @@ try {
   Move-Item $partial $final -Force
   Start-Sleep -Seconds 1.5
   shot "$($Shapes[-1])-download-done"
+  # The call's app dies without writing its stop: the call should go within Brim's 10 s recheck.
+  start-brim $Shapes[-1] 'stacked' 'call'
+  shot "$($Shapes[-1])-call-before-crash"
+  $standIns[0] | Stop-Process -Force
+  Start-Sleep -Seconds 12
+  shot "$($Shapes[-1])-call-after-crash"
 } finally {
   if ($writer) { Stop-Job $writer; Remove-Job $writer }
   foreach ($k in $fakes) { Remove-Item -Path $k -Recurse -Force -ErrorAction SilentlyContinue }
+  $standIns | Stop-Process -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Milliseconds 300
+  Remove-Item $fakeDir -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item $partial, $final -Force -ErrorAction SilentlyContinue
   [W]::SetCursorPos($cursor.X, $cursor.Y) | Out-Null
   Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force
