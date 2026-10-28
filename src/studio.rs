@@ -2,9 +2,11 @@
 //! modules the bar shows are picked. Its Shape view starts with a true-size preview of the
 //! resting bar, since the open panel hides the real one. See `docs/notes/notch-studio.md`.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_ALIASED;
+use windows::Win32::Graphics::Direct2D::{D2D1_ANTIALIAS_MODE_ALIASED, D2D1_BITMAP_BRUSH_PROPERTIES1, D2D1_EXTEND_MODE_CLAMP, D2D1_INTERPOLATION_MODE_LINEAR, ID2D1BitmapBrush1};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows_numerics::Matrix3x2;
 
@@ -28,6 +30,13 @@ const ROW_H: f32 = 34.0;
 pub const HOLD: Duration = Duration::from_secs(6);
 /// Longest calendar link or place that can be typed.
 const MAX_FIELD: usize = 1000;
+/// Modules on each page of the Modules view: two columns of three rows.
+const PER_PAGE: usize = 6;
+/// A dock icon in a module's face, DIPs, and the pixels it's loaded at.
+const ICON: f32 = 15.0;
+const ICON_PX: u32 = 32;
+/// Clipboard entries the studio lists.
+const CLIPS: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub enum View {
@@ -56,6 +65,13 @@ pub enum StudioHit {
     Field,
     Save,
     Cancel,
+    /// The next page of modules.
+    Page,
+    /// The clipboard's list: open it, put entry `i` back on the clipboard, clear it, close it.
+    Clips,
+    Clip(usize),
+    ClipsClear,
+    ClipsDone,
 }
 
 #[derive(Default)]
@@ -65,12 +81,19 @@ pub struct Studio {
     pub field: Option<(Kind, TextLine)>,
     /// Opened from the tray: when, so the panel waits a little for the pointer.
     pub held: Option<Instant>,
+    /// Which page of the Modules view shows.
+    pub page: usize,
+    /// The clipboard's list is showing.
+    pub clips: bool,
+    /// The dock's icons by path, made when first drawn and dropped with the dock (`None` for a
+    /// path the shell can't find).
+    pub icons: RefCell<HashMap<String, Option<ID2D1BitmapBrush1>>>,
 }
 
 impl App {
     /// How wide `face` draws.
     pub fn face_width(&self, face: &Face) -> f32 {
-        let runs: f32 = face.iter().map(|r| self.width(&r.text, self.run_font(r.tone))).sum();
+        let runs: f32 = face.iter().map(|r| if r.tone == Tone::Image { ICON } else { self.width(&r.text, self.run_font(r.tone)) }).sum();
         runs + RUN_GAP * face.len().saturating_sub(1) as f32
     }
 
@@ -78,6 +101,18 @@ impl App {
     pub fn draw_face(&self, face: &Face, x: f32, y: f32, w: f32, h: f32) {
         let mut at = x;
         for r in face {
+            if r.tone == Tone::Image {
+                if at + ICON > x + w + 1.0 {
+                    break;
+                }
+                let tile = rect(at, y + (h - ICON) / 2.0, ICON, ICON);
+                match self.dock_icon(&r.text) {
+                    Some(b) => self.bitmap_tile(&b, tile, 3.0, ICON_PX),
+                    None => self.fill(tile, 4.0, with_alpha(GREY, 0.4)),
+                }
+                at += ICON + RUN_GAP;
+                continue;
+            }
             let font = self.run_font(r.tone);
             let rw = self.width(&r.text, font);
             if at + rw > x + w + 1.0 {
@@ -89,12 +124,26 @@ impl App {
         }
     }
 
+    /// The shell's icon for a dock item, loaded once.
+    fn dock_icon(&self, path: &str) -> Option<ID2D1BitmapBrush1> {
+        if let Some(b) = self.studio.icons.borrow().get(path) {
+            return b.clone();
+        }
+        let brush = crate::apps::shell_icon(path, ICON_PX).and_then(|px| {
+            let bmp = self.gfx.bitmap(&px, ICON_PX, ICON_PX).ok()?;
+            let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR };
+            unsafe { self.gfx.dc.CreateBitmapBrush(&bmp, Some(&props), None).ok() }
+        });
+        self.studio.icons.borrow_mut().insert(path.to_string(), brush.clone());
+        brush
+    }
+
     fn run_font(&self, tone: Tone) -> &windows::Win32::Graphics::DirectWrite::IDWriteTextFormat {
         let fonts = &self.gfx.fonts;
         match tone {
             Tone::Bright => &fonts.osd,
             Tone::Dim => &fonts.body,
-            Tone::Glyph => &fonts.icon_small,
+            Tone::Glyph | Tone::Image => &fonts.icon_small,
         }
     }
 
@@ -113,8 +162,15 @@ impl App {
             self.pill_button(Hit::Studio(StudioHit::View(view)), rect(x, 10.0, w, 22.0), None, label, style);
             x += w + 6.0;
         }
+        let modules = self.studio.view == View::Modules;
+        if modules && self.studio.field.is_none() && !self.studio.clips {
+            let label = format!("{} of {}", self.studio.page + 1, pages());
+            let w = self.width(&label, &fonts.label) + 22.0;
+            self.pill_button(Hit::Studio(StudioHit::Page), rect(x, 10.0, w, 22.0), None, &label, Style::Ghost);
+        }
         match (self.studio.view, &self.studio.field) {
             (View::Modules, Some((k, t))) => self.draw_studio_field(*k, t),
+            (View::Modules, None) if self.studio.clips => self.draw_clips(),
             (View::Modules, None) => self.draw_modules_view(),
             (View::Shape, _) => self.draw_shape_view(),
         }
@@ -196,7 +252,9 @@ impl App {
     fn draw_modules_view(&self) {
         let fonts = &self.gfx.fonts;
         let col_w = (cr() - cl() - 16.0) / 2.0;
-        for (i, k) in Kind::ALL.into_iter().enumerate() {
+        let first = self.studio.page * PER_PAGE;
+        let shown = Kind::ALL.iter().skip(first).take(PER_PAGE).count();
+        for (i, k) in Kind::ALL.into_iter().skip(first).take(PER_PAGE).enumerate() {
             let x = cl() + (i % 2) as f32 * (col_w + 16.0);
             let y = ROW_TOP + (i / 2) as f32 * ROW_H;
             let slot = self.modules.slot(k);
@@ -214,8 +272,15 @@ impl App {
                     let play = if running { "\u{E769}" } else { "\u{E768}" };
                     self.round_button(Hit::Studio(StudioHit::Watch), right - 37.0, y + 17.0, 11.0, play, CHIP);
                     right -= 54.0;
+                } else if k == Kind::Clipboard {
+                    self.round_button(Hit::Studio(StudioHit::Clips), right - 11.0, y + 17.0, 11.0, "\u{E8FD}", CHIP);
+                    right -= 28.0;
                 } else if m.field().is_some() {
-                    let glyph = if k == Kind::Calendar { "\u{E71B}" } else { "\u{E707}" };
+                    let glyph = match k {
+                        Kind::Calendar => "\u{E71B}",
+                        Kind::Dock => "\u{E70F}",
+                        _ => "\u{E707}",
+                    };
                     self.round_button(Hit::Studio(StudioHit::Edit(k)), right - 11.0, y + 17.0, 11.0, glyph, CHIP);
                     right -= 28.0;
                 }
@@ -232,8 +297,33 @@ impl App {
                 None => self.text(k.hint(), &fonts.small, line, with_alpha(GREY, 0.8)),
             }
         }
-        let tip = "Left or right end of the bar";
-        self.text(tip, &fonts.small, rect(cl() + col_w + 16.0, ROW_TOP + 2.0 * ROW_H + 9.0, col_w, 16.0), with_alpha(GREY, 0.7));
+        // The tip in the first free cell, if the page has one.
+        if shown < PER_PAGE {
+            let (x, y) = (cl() + (shown % 2) as f32 * (col_w + 16.0), ROW_TOP + (shown / 2) as f32 * ROW_H);
+            self.text("Left or right end of the bar", &fonts.small, rect(x, y + 9.0, col_w, 16.0), with_alpha(GREY, 0.7));
+        }
+    }
+
+    /// The clipboard's newest entries, each a button that puts it back on the clipboard.
+    fn draw_clips(&self) {
+        let fonts = &self.gfx.fonts;
+        let entries = self.modules.get(Kind::Clipboard).and_then(|m| m.clips()).unwrap_or(&[]);
+        let head = "Clipboard \u{B7} kept in memory only, never saved; passwords are skipped";
+        self.text(head, &fonts.body, rect(cl(), 40.0, cr() - cl(), 20.0), GREY);
+        let col_w = (cr() - cl() - 8.0) / 2.0;
+        if entries.is_empty() {
+            self.text("Nothing copied since it was turned on", &fonts.small, rect(cl(), 66.0, cr() - cl(), 18.0), with_alpha(GREY, 0.8));
+        }
+        for (i, e) in entries.iter().take(CLIPS).enumerate() {
+            let r = rect(cl() + (i % 2) as f32 * (col_w + 8.0), 64.0 + (i / 2) as f32 * 28.0, col_w, 24.0);
+            let hot = self.hot(Hit::Studio(StudioHit::Clip(i)));
+            self.fill(r, 12.0, rgba(255, 255, 255, if hot { 0.12 } else { 0.07 }));
+            self.hit(Hit::Studio(StudioHit::Clip(i)), r);
+            self.text(&crate::modules::clipboard::one_line(e), &fonts.body, rect(r.left + 10.0, r.top, r.right - r.left - 20.0, 24.0), WHITE);
+        }
+        self.text("Click one to copy it again", &fonts.small, rect(cl(), 124.0, 200.0, 16.0), with_alpha(GREY, 0.7));
+        self.pill_button(Hit::Studio(StudioHit::ClipsDone), rect(cr() - 64.0, 120.0, 64.0, 24.0), None, "Done", Style::Tint(GREEN));
+        self.pill_button(Hit::Studio(StudioHit::ClipsClear), rect(cr() - 140.0, 120.0, 70.0, 24.0), None, "Clear", Style::Plain);
     }
 
     fn draw_studio_field(&self, k: Kind, t: &TextLine) {
@@ -249,9 +339,17 @@ impl App {
             self.outline(edge, 13.25, with_alpha(GREEN, 0.8), 1.5);
         }
         self.hit(Hit::Studio(StudioHit::Field), field);
-        let placeholder = if k == Kind::Calendar { "https://… .ics" } else { "Lyon" };
+        let placeholder = match k {
+            Kind::Calendar => "https://… .ics",
+            Kind::Dock => r"C:\Windows\notepad.exe; X:\Projects",
+            _ => "Lyon",
+        };
         self.draw_text_line(t, rect(field.left + 12.0, field.top, field.right - field.left - 24.0, 28.0), &fonts.body, placeholder, active);
-        let note = if k == Kind::Calendar { "Kept on this PC only, never logged" } else { "Looked up on Open-Meteo, which needs no key" };
+        let note = match k {
+            Kind::Calendar => "Kept on this PC only, never logged",
+            Kind::Dock => "Shown in the bar; opening them from it comes later",
+            _ => "Looked up on Open-Meteo, which needs no key",
+        };
         self.text(note, &fonts.small, rect(cl(), 104.0, 220.0, 16.0), with_alpha(GREY, 0.8));
         self.pill_button(Hit::Studio(StudioHit::Save), rect(cr() - 64.0, 100.0, 64.0, 24.0), None, "Save", Style::Tint(GREEN));
         self.pill_button(Hit::Studio(StudioHit::Cancel), rect(cr() - 140.0, 100.0, 70.0, 24.0), None, "Cancel", Style::Plain);
@@ -263,6 +361,7 @@ impl App {
                 self.studio.view = v;
                 if v == View::Shape {
                     self.close_studio_field();
+                    self.studio.clips = false;
                 }
             }
             StudioHit::Width(more) => self.set_bar_width(self.settings.bar_width + if more { BAR_WIDTH_STEP } else { -BAR_WIDTH_STEP }),
@@ -292,6 +391,9 @@ impl App {
             StudioHit::Slot(k) => {
                 let slot = Slot::next(self.modules.slot(k));
                 self.modules.set(k, slot, &mut self.settings.prefs);
+                if k == Kind::Dock && slot.is_none() {
+                    self.studio.icons.borrow_mut().clear();
+                }
                 self.save_modules();
                 self.retarget();
                 // A calendar or the weather with nothing typed in yet asks for it straight away.
@@ -322,6 +424,22 @@ impl App {
             }
             StudioHit::Save => self.save_studio_field(),
             StudioHit::Cancel => self.close_studio_field(),
+            StudioHit::Page => self.studio.page = (self.studio.page + 1) % pages(),
+            StudioHit::Clips => self.studio.clips = true,
+            StudioHit::Clip(i) => {
+                let hwnd = self.hwnd;
+                if let Some(c) = self.modules.get_mut(Kind::Clipboard).and_then(|m| m.clipboard()) {
+                    c.restore(i, hwnd);
+                }
+            }
+            StudioHit::ClipsClear => {
+                if let Some(c) = self.modules.get_mut(Kind::Clipboard).and_then(|m| m.clipboard()) {
+                    c.clear();
+                }
+                self.modules.poll();
+                self.retarget();
+            }
+            StudioHit::ClipsDone => self.studio.clips = false,
         }
         self.dirty = true;
     }
@@ -348,6 +466,10 @@ impl App {
         let Some((k, t)) = self.studio.field.take() else { return };
         if let Some(m) = self.modules.get_mut(k) {
             m.set_field(t.text.trim().to_string());
+        }
+        if k == Kind::Dock {
+            self.studio.icons.borrow_mut().clear();
+            self.retarget();
         }
         self.save_modules();
         self.release_focus();
@@ -439,4 +561,9 @@ impl App {
     pub fn studio_held(&self) -> bool {
         self.studio.held.is_some_and(|t| t.elapsed() < HOLD)
     }
+}
+
+/// Pages in the Modules view.
+fn pages() -> usize {
+    Kind::ALL.len().div_ceil(PER_PAGE)
 }

@@ -98,22 +98,44 @@ pub trait Module {
 - The calendar link and the place are typed in a field on the Modules view (the to-do form's
   `TextLine`), and kept in settings.txt. The link is a secret: it is never logged.
 
-### Later (stubs)
+### More modules (2026-10-28, session `15b0c8e6`, issue #32)
 
-Each is a `Kind` to add later; none is built now.
+Each lives in its own file under `src/modules/`. None needs a sign-in or the network. The Modules
+view now has two pages of six, with a "1 of 2" chip beside the view chips.
+
+| Module | Shows | Source | Held while on |
+|---|---|---|---|
+| GPU | `GPU 12%  VRAM 2.1G` | `GPU Engine(*)\Utilization Percentage` (PDH): each engine's load summed over its processes, and the busiest engine wins, as in Task Manager. Memory from DXGI `QueryVideoMemoryInfo` on the card with the most memory of its own | one PDH query, closed on drop |
+| Battery | `82%  3h 12m left  8W`, `82%  40m to full  15W`, `100% Full` | `GetSystemPowerStatus` for the charge, the plug and Windows' time-left estimate; the `Windows.Devices.Power` battery report for the rate and the capacities (time to full) | nothing |
+| Now playing | a note (or pause bars), the title (22 characters) and the artist (16) | `media::SHARED`, which the media thread already fills | nothing |
+| Microphone | `Live Teams`, `Muted Teams`, `Idle` | the app from `capture::NOW` (the consent store, already watched); Windows' mute of the default communications mic through `IAudioEndpointVolume`, asked only while something listens | nothing |
+| Clipboard | a clipboard glyph and how many copies are kept | `AddClipboardFormatListener` on Brim's window, added when it's turned on and removed when it's off | up to 20 copies, in memory only |
+| Dock | up to six shell icons | paths or `shell:` names typed in the studio, `;` between them; icons through `IShellItemImageFactory`, made once per path | the icon brushes, dropped with it |
+
+- **Meeting mute has no general API.** Teams, Zoom, Meet and Discord keep their own mute inside
+  the app; only Windows' endpoint mute can be read. A mic muted inside the call app shows as
+  "Live", and the studio says so.
+- **Clipboard privacy.** Off by default, like every module. Text only, never written to disk or
+  logged. It skips copies carrying `ExcludeClipboardContentFromMonitorProcessing` or
+  `Clipboard Viewer Ignore`, or `CanIncludeInClipboardHistory` = 0, which is what password
+  managers set. Entries are zeroed before they're freed: when they fall off the end, on Clear,
+  and when the module is turned off. The bar shows only the count. The studio lists the newest
+  four, and a click puts one back on the clipboard. Keeping the list across restarts would need
+  Mehdi's OK (DPAPI, like `history.bin`).
+- **The dock** can't launch anything yet: clickable modules are #1, which waits on Mehdi.
+
+### Later (stubs)
 
 | Module | What it needs |
 |---|---|
-| Clipboard history | `AddClipboardFormatListener`, a capped list kept in memory only, a page to pick from (the bar can only show the count). Privacy: skip what password managers mark `ExcludeClipboardContentFromMonitorProcessing` |
 | Tickers | a free quote source without a key (most need one), a symbol list field; fetched every few minutes only while on |
-| Smart-home toggles | Home Assistant's REST API: a URL and a long-lived token (a secret, so DPAPI-protected), and buttons on the Modules view |
-| Quick-launch dock | a list of shortcuts with their icons (`SHGetFileInfo`), drawn on a page of its own; the bar can't hold it |
-| Meeting mute | the default capture device's mute through `IAudioEndpointVolume` (already used for the volume OSD), plus a mic-in-use check from `CapabilityAccessManager\ConsentStore\microphone` |
+| Smart-home toggles | Home Assistant's REST API: a URL and a long-lived token (a secret, so DPAPI-protected), and buttons, which wait on clickable modules (#1) |
 
 ## What changes where
 
 - `settings.rs`: `bar_height`, `corner`, `modules` (slots), and `prefs` (the `mod.*` lines).
-- `modules.rs`: the trait, `Kind`, `Modules`, stopwatch, CPU & RAM, network.
+- `modules.rs`: the trait, `Kind`, `Modules`, stopwatch, CPU & RAM, network; `modules/*.rs` the
+  later ones.
 - `feeds.rs`: the calendar (iCal parse and next-up) and the weather (Open-Meteo), with their
   fetch threads.
 - `studio.rs`: the Studio page (both views, the field, the clicks) and the preview.

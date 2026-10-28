@@ -2543,6 +2543,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.on_bluetooth();
                 true
             }
+            // Only while the clipboard module is on: it adds the listener and removes it.
+            WM_CLIPBOARDUPDATE => {
+                let hwnd = a.hwnd;
+                if let Some(c) = a.modules.get_mut(crate::modules::Kind::Clipboard).and_then(|m| m.clipboard()) {
+                    c.copied(hwnd);
+                    if a.studio_showing() {
+                        a.dirty = true;
+                    }
+                }
+                true
+            }
             WM_CAPTURE => {
                 a.capture = crate::capture::NOW.lock().unwrap().clone();
                 a.retarget();
