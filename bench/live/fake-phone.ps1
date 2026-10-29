@@ -15,7 +15,8 @@
 # Listens on 127.0.0.1 only (BRIM_COMPANION_BIND), and so registers no mDNS record either: the
 # firewall never asks. The test Brim keeps its files in a folder of its own (BRIM_DATA, under
 # TEMP, seeded with a copy of settings.txt and deleted afterwards), so Mehdi's settings, history,
-# shelf and paired phone are never touched. Clicks are posted only to BrimWindow. The clipboard is
+# shelf and paired phone are never touched. It doesn't read the PC's own notifications (BRIM_NO_WINDOWS_NOTIFICATIONS),
+# so they can't move the rows it clicks, and banners=0 keeps it off other apps' banner settings. Clicks are posted only to BrimWindow. The clipboard is
 # shared, so its text is put back (Windows' clipboard history keeps the test's few lines).
 # Needs PowerShell 7 (HKDF, AES-GCM), on an STA thread (pwsh's default).
 param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [string]$Zxing = 'X:\Projects\orbit\node_modules\@zxing\library')
@@ -61,8 +62,8 @@ function logged {
 # Settings for the test Brim: Mehdi's, with these keys replaced. The clicks use the pill's layout,
 # and a test build must never update itself.
 function test_settings([string]$extra) {
-  $keys = 'toast_style|notch_edge|notch_x|shape|auto_download|auto_install|page|keep_history|open_on|phone_clipboard'
-  Set-Content $settings (($original -replace "(?m)^($keys)=.*\r?\n", '') + "shape=pill`nauto_download=0`nauto_install=0`n$extra") -NoNewline
+  $keys = 'toast_style|notch_edge|notch_x|shape|auto_download|auto_install|banners|page|keep_history|open_on|phone_clipboard'
+  Set-Content $settings (($original -replace "(?m)^($keys)=.*\r?\n", '') + "shape=pill`nauto_download=0`nauto_install=0`nbanners=0`n$extra") -NoNewline
 }
 # Addresses the test Brim listens on (TCP) or holds open (UDP) that aren't loopback.
 function open_to_lan {
@@ -71,7 +72,7 @@ function open_to_lan {
     Where-Object { $_.LocalAddress -notin '127.0.0.1', '::1' } | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort)" }
 }
 function launch([switch]$Pair) {
-  $env:BRIM_LOG = '1'; $env:BRIM_COMPANION_BIND = '127.0.0.1'; $env:BRIM_DATA = $data
+  $env:BRIM_LOG = '1'; $env:BRIM_COMPANION_BIND = '127.0.0.1'; $env:BRIM_DATA = $data; $env:BRIM_NO_WINDOWS_NOTIFICATIONS = '1'
   if ($Pair) { $env:BRIM_COMPANION_TEST = $linkFile } else { Remove-Item Env:BRIM_COMPANION_TEST -ErrorAction SilentlyContinue }
   # A Brim still on its way out holds the single-instance mutex, and the new one would quit.
   for ($try = 0; $try -lt 3; $try++) {
@@ -81,7 +82,7 @@ function launch([switch]$Pair) {
     Start-Sleep -Milliseconds 800
     if (-not $script:proc.HasExited) { break }
   }
-  Remove-Item Env:BRIM_LOG, Env:BRIM_COMPANION_BIND, Env:BRIM_COMPANION_TEST, Env:BRIM_DATA -ErrorAction SilentlyContinue
+  Remove-Item Env:BRIM_LOG, Env:BRIM_COMPANION_BIND, Env:BRIM_COMPANION_TEST, Env:BRIM_DATA, Env:BRIM_NO_WINDOWS_NOTIFICATIONS -ErrorAction SilentlyContinue
   for ($i = 0; $i -lt 40 -and (window 'BrimWindow') -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250 }
   if ($script:proc.HasExited) { throw "Brim exited at once (code $($script:proc.ExitCode))" }
   Start-Sleep -Milliseconds 2000
@@ -323,7 +324,8 @@ try {
   $row = 38 + 10.5
   stay $cx 12 400; stay $cx 14 1500
   shot $h 's2-1-page' | ForEach-Object Dispose
-  click_dip ($cx + 181) $row; stay ($cx + 181) $row 900; shot $h 's2-2-reply-open' | ForEach-Object Dispose
+  # Hovering the row shows its reply and close buttons; a click on the row itself would open it.
+  stay ($cx + 195) $row 500; click_dip ($cx + 195) $row; stay ($cx + 195) $row 900; shot $h 's2-2-reply-open' | ForEach-Object Dispose
   click_dip ($cx + 75) 79; stay ($cx + 75) 79 700; shot $h 's2-3-emoji-row' | ForEach-Object Dispose
   click_dip ($cx - 117) 110; stay ($cx - 117) 110 300
   foreach ($ch in ' see you'.ToCharArray()) { [F]::PostMessageW($h, 0x0102, [IntPtr][int]$ch, [IntPtr]1) | Out-Null; point_dip ($cx - 117) 110; Start-Sleep -Milliseconds 30 }

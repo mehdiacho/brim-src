@@ -75,11 +75,11 @@ function wait_log($pattern, [int]$seconds) {
 # Settings for the test Brim: Mehdi's, with these keys replaced. The clicks use the pill's layout,
 # and a test build must never update itself.
 function test_settings([string]$extra) {
-  $keys = 'toast_style|notch_edge|notch_x|shape|auto_download|auto_install|phone_clipboard'
-  Set-Content $settings (($original -replace "(?m)^($keys)=.*\r?\n", '') + "shape=pill`nauto_download=0`nauto_install=0`ntoast_style=notch`n$extra") -NoNewline
+  $keys = 'toast_style|notch_edge|notch_x|shape|auto_download|auto_install|banners|phone_clipboard'
+  Set-Content $settings (($original -replace "(?m)^($keys)=.*\r?\n", '') + "shape=pill`nauto_download=0`nauto_install=0`nbanners=0`ntoast_style=notch`n$extra") -NoNewline
 }
 function launch([switch]$Pair) {
-  $env:BRIM_LOG = '1'; $env:BRIM_COMPANION_BIND = '127.0.0.1'; $env:BRIM_DATA = $data
+  $env:BRIM_LOG = '1'; $env:BRIM_COMPANION_BIND = '127.0.0.1'; $env:BRIM_DATA = $data; $env:BRIM_NO_WINDOWS_NOTIFICATIONS = '1'
   if ($Pair) { $env:BRIM_COMPANION_TEST = $linkFile } else { Remove-Item Env:BRIM_COMPANION_TEST -ErrorAction SilentlyContinue }
   for ($try = 0; $try -lt 3; $try++) {
     Get-Process brim -ErrorAction SilentlyContinue | ForEach-Object { $_.Kill(); $_.WaitForExit(5000) | Out-Null }
@@ -88,7 +88,7 @@ function launch([switch]$Pair) {
     Start-Sleep -Milliseconds 800
     if (-not $script:proc.HasExited) { break }
   }
-  Remove-Item Env:BRIM_LOG, Env:BRIM_COMPANION_BIND, Env:BRIM_COMPANION_TEST, Env:BRIM_DATA -ErrorAction SilentlyContinue
+  Remove-Item Env:BRIM_LOG, Env:BRIM_COMPANION_BIND, Env:BRIM_COMPANION_TEST, Env:BRIM_DATA, Env:BRIM_NO_WINDOWS_NOTIFICATIONS -ErrorAction SilentlyContinue
   for ($i = 0; $i -lt 40 -and (window 'BrimWindow') -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250 }
   if ($script:proc.HasExited) { throw "Brim exited at once (code $($script:proc.ExitCode))" }
   Start-Sleep -Milliseconds 2000
