@@ -300,3 +300,8 @@ Everything up to 0.5.0 is merged into phase3. `git branch --no-merged phase3` li
   protocol and the table of sessions): builders queue a request and the tester runs it through
   `run.ps1`. Six builders are working: reliability (#43–#47), perf (#41), studio modules (#32),
   look (#30, #51), add-ons (#35, #36) and Android stage 2 (#40). The coordinator merges and releases.
+- 2026-10-29 (`ba220b5d`): merged into phase3 and pushed: Studio modules #32 (`bd521d4`; modules win
+  over the mascot on the resting bar, except on the half-sun) and the Brim Settings window #55 (`a831ff2`;
+  the tray menu is now Settings…, Hide, Move the notch, Pause notifications, Quit). 137 tests pass. Not
+  released yet: a regression run with brim-tester comes first. Android stage 2 (`claude/android-stage2-270dff`)
+  stays unmerged by Mehdi's choice while brim-android continues with #58 and #56.
