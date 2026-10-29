@@ -8,8 +8,10 @@
 # clipboard, dock) two at a time through the left and the right slot, shooting the resting bar
 # each time (studio\modules\<pair>-<slot>.png), then shoots page 2 of the Modules view and the
 # clipboard's list after one test copy. The clipboard is put back as it was.
+# With -Mascot it shoots the resting bar with the mascot on, once with GPU on the left (the bar
+# shows the module, no mascot) and once with no module (the mascot shows), in studio\mascot\.
 # Messages go to Brim's window only; the cursor is put back where it was, and settings.txt is restored.
-param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [switch]$Modules)
+param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [switch]$Modules, [switch]$Mascot)
 if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -65,10 +67,10 @@ $data = "$env:LOCALAPPDATA\Brim"
 $settings = "$data\settings.txt"; $backup = Join-Path $PSScriptRoot 'settings.txt.bak'
 $ours = 'mascot', 'page', 'toast_style', 'lyrics_view', 'shape', 'ears', 'bar_width', 'bar_height', 'corner', 'modules', 'mod.', 'notch_edge', 'notch_x', 'minimal'
 function saved { Get-Content $settings | Where-Object { $_ -match '^(bar_width|bar_height|corner|shape|ears|modules|mod\.stopwatch|mod\.weather)' } }
-function start-brim([string]$mods = 'system:left,stopwatch:right,network:right', [string[]]$extra = @()) {
+function start-brim([string]$mods = 'system:left,stopwatch:right,network:right', [string[]]$extra = @(), [string]$mascot = '0') {
   Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 1500
   $keep = (Get-Content $backup) | Where-Object { $line = $_; -not ($ours | Where-Object { $line.StartsWith($_) }) }
-  $keep + 'mascot=0' + 'page=6' + 'toast_style=bell' + 'lyrics_view=0' + 'shape=pill' + 'ears=1' + 'bar_width=20' + 'bar_height=6' + 'corner=4' + 'notch_edge=top' + 'notch_x=0' + 'minimal=0' +
+  $keep + "mascot=$mascot" + 'page=6' + 'toast_style=bell' + 'lyrics_view=0' + 'shape=pill' + 'ears=1' + 'bar_width=20' + 'bar_height=6' + 'corner=4' + 'notch_edge=top' + 'notch_x=0' + 'minimal=0' +
     "modules=$mods" + 'mod.stopwatch.banked=754000' + 'mod.stopwatch.since=0' + 'mod.weather.place=' + $extra | Set-Content $settings
   $script:proc = Start-Process $Exe -PassThru
   for ($i = 0; $i -lt 40 -and [H]::FindWindowW('BrimWindow', [NullString]::Value) -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250 }
@@ -86,6 +88,18 @@ $shapeChip = $cl + (w 'Studio' $title) + 12; $modulesChip = $shapeChip + (w 'Sha
 $colW = ($cr - $cl - 16) / 2
 $cursor = New-Object H+POINT; [H]::GetCursorPos([ref]$cursor) | Out-Null
 Copy-Item $settings $backup -Force
+if ($Mascot) {
+  $out = Join-Path $PSScriptRoot 'studio\mascot'; New-Item -ItemType Directory -Force $out | Out-Null
+  try {
+    start-brim 'gpu:left' @() '1'; away; Start-Sleep -Seconds 3; shot 'mascot-with-module'
+    start-brim '' @() '1'; away; Start-Sleep -Seconds 3; shot 'mascot-no-module'
+  } finally {
+    [H]::SetCursorPos($cursor.X, $cursor.Y) | Out-Null
+    Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force
+    Copy-Item $backup $settings -Force; Remove-Item $backup
+  }
+  return
+}
 if ($Modules) {
   $out = Join-Path $PSScriptRoot 'studio\modules'; New-Item -ItemType Directory -Force $out | Out-Null
   $dock = 'mod.dock.items=C:\Windows\notepad.exe;C:\Windows\explorer.exe;' + $env:USERPROFILE + '\Downloads'
