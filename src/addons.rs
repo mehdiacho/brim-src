@@ -48,7 +48,7 @@ const CRASH_WINDOW: Duration = Duration::from_secs(60);
 pub const THUMB_PX: u32 = 96;
 /// Ids of the Add-ons page's rows: `PAGE + slot * 256 + n`, where n is 0 for the switch, 1 for
 /// Remove and 2 onwards for the add-on's own settings. Only used inside the page's menu.
-const PAGE: u32 = 0x10000;
+pub const PAGE: u32 = 0x10000;
 
 /// One of an add-on's own settings, as it declared it.
 pub struct Opt {

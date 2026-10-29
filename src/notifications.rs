@@ -24,7 +24,7 @@
 
 use std::collections::HashSet;
 use std::ffi::c_void;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -127,6 +127,9 @@ pub static GONE: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 /// Toasts for the notifications page only: ones already there when Brim started, ones held back
 /// while Windows is quiet, and ones from apps whose banners the user turned off.
 pub static HELD: Mutex<Vec<Toast>> = Mutex::new(Vec::new());
+/// "Pause notifications" (tray and settings): new ones go to the notifications page only, as
+/// while Windows is quiet. Not kept across restarts.
+pub static PAUSED: AtomicBool = AtomicBool::new(false);
 /// Notifications already in the notification centre that the first poll reads for the page.
 const SEED: usize = 40;
 
@@ -269,13 +272,13 @@ fn poll(seen: &mut Option<HashSet<u32>>, asked: &mut bool, banners_off: &mut Opt
     // reminders and alarms still come through, as Do Not Disturb lets them by default.
     // With Do Not Disturb on "priority only", the apps the user set as priority come through too.
     let profile = if fresh.is_empty() { Profile::Off } else { quiet_profile() };
-    if !fresh.is_empty() && (quiet() || profile != Profile::Off) {
+    if !fresh.is_empty() && (quiet() || profile != Profile::Off || PAUSED.load(Ordering::Relaxed)) {
         let before = fresh.len();
         let priority = if profile == Profile::Priority && !quiet() { priority_apps() } else { Vec::new() };
         let (keep, quiet): (Vec<_>, Vec<_>) = fresh.into_iter().partition(|t| t.sticky || is_priority(&priority, &t.aumid));
         fresh = keep;
         held.extend(quiet);
-        log(format!("notifications: {} held back while Windows is quiet", before - fresh.len()));
+        log(format!("notifications: {} held back while Windows is quiet or Brim is paused", before - fresh.len()));
     }
     if !fresh.is_empty() || !gone.is_empty() {
         log(format!("notifications: {} new, {} gone", fresh.len(), gone.len()));

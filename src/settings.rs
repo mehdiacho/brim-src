@@ -92,7 +92,7 @@ impl Settings {
         std::fs::read_to_string(data_dir().join("settings.txt")).map_or_else(|_| Self::default(), |t| Self::parse(&t))
     }
 
-    fn parse(text: &str) -> Self {
+    pub(crate) fn parse(text: &str) -> Self {
         let mut s = Self::default();
         for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
@@ -154,7 +154,7 @@ impl Settings {
     }
 
     /// The lines of settings.txt.
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         let text = format!(
             "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\ntoast_style={}\nlyrics_view={}\nbar_battery={}\nbar_percent={}\nbar_time={}\nbar_date={}\nbar_record={}\nbar_rim={}\nbar_width={}\ntogether={}\nfont={}\nopen_on={}\npeek={}\nnotch_edge={}\nnotch_x={}\ncorner_island={}\nbar_height={}\ncorner={}\nmodules={}\nkeep_history={}\naddons={}\nlive_downloads={}\nlive_calls={}\nlive_recording={}\nphone_clipboard={}\n",
             self.minimal as u8,
@@ -201,8 +201,10 @@ impl Settings {
         text
     }
 
+    /// Write settings.txt, and let the settings window show the change.
     pub fn save(&self) {
         save_text("settings.txt", &self.text());
+        crate::settings_app::changed();
     }
 
     pub fn bar_battery_index(&self) -> usize {
