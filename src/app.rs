@@ -1065,6 +1065,21 @@ impl App {
                     }
                     (name, "Copied to the clipboard".to_string())
                 }
+                Event::SettingsWanted => {
+                    crate::companion::send_settings(crate::companion::remote::message(&self.settings_snapshot()));
+                    continue;
+                }
+                Event::Set { id, value } => {
+                    let sends = crate::companion::remote::commands(&self.settings_snapshot(), id, value);
+                    for (id, v) in &sends {
+                        self.settings_command(*id, *v);
+                    }
+                    if !sends.is_empty() {
+                        log(format!("companion: setting {id} changed from the phone"));
+                        crate::settings_app::changed();
+                    }
+                    continue;
+                }
             };
             self.show_osd(Osd::Bluetooth, "\u{E8EA}", name, detail);
         }

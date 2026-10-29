@@ -292,7 +292,7 @@ try {
   Start-Sleep -Milliseconds 400
 
   'Stage 2, Share clipboard off'
-  $all = @('reply', 'clip', 'file')
+  $all = @('reply', 'clip', 'file', 'settings')
   $d = connect 'resume' $a.PairKey 'Fake Pixel' $all; $links += $d
   check "a stage-2 phone gets v2 and caps" ($d -and $d.Welcome.v -eq 2 -and $d.Welcome.caps -contains 'file' -and $d.Welcome.caps -contains 'reply')
   check "without clip while Share clipboard is off" ($d -and $d.Welcome.caps -notcontains 'clip')
@@ -302,6 +302,29 @@ try {
   check "the phone's clip is ignored" ((Get-Clipboard -Raw) -eq 'brim test: before')
   Set-Clipboard 'brim test: should not leave'
   check "and the PC's clipboard isn't sent" ($null -eq (expect $d 'clip' 1500))
+
+  # Brim's settings from the phone (#56): the rows, a switch changed, and something no row offers.
+  check "caps include settings" ($d -and $d.Welcome.caps -contains 'settings')
+  seal $d @{ t = 'settings_get' }
+  $set = expect $d 'settings' 4000
+  $rows = @($set.sections | ForEach-Object { $_.rows })
+  $ears = $rows | Where-Object { $_.k -eq 'switch' -and $_.label -eq 'Flared ears' } | Select-Object -First 1
+  check "the phone gets the settings ($(@($set.sections).Count) sections, $($rows.Count) rows)" ($set -and $rows.Count -gt 10 -and $ears)
+  check "with no buttons" (-not ($rows | Where-Object { $_.k -notin 'group', 'info', 'switch', 'choice', 'slider' }))
+  if ($ears) {
+    seal $d @{ t = 'set'; id = $ears.id; value = [int](-not $ears.on) }
+    $again = expect $d 'settings' 4000
+    $now = @($again.sections | ForEach-Object { $_.rows }) | Where-Object { $_.id -eq $ears.id } | Select-Object -First 1
+    check "a switch changed from the phone comes back changed" ($now -and $now.on -ne $ears.on)
+    Start-Sleep -Milliseconds 300
+    check "and settings.txt has it" ((Get-Content $settings -Raw) -match "(?m)^ears=$([int](-not $ears.on))")
+    seal $d @{ t = 'set'; id = $ears.id; value = [int]$ears.on }
+    $null = expect $d 'settings' 4000
+  }
+  $before = Get-Content $settings -Raw
+  seal $d @{ t = 'set'; id = 62; value = 0 }
+  Start-Sleep -Milliseconds 800
+  check "a button (Forget phone) can't be pressed from the phone" ((Test-Path $store) -and (Get-Content $settings -Raw) -eq $before -and (Get-Content $store -Raw) -match '(?m)^phone=')
   hangup $d
 
   'Stage 2, Share clipboard on'

@@ -19,12 +19,13 @@ pub mod crypto;
 pub mod files;
 pub mod pairing;
 pub mod qr;
+pub mod remote;
 pub mod wire;
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -70,6 +71,8 @@ struct Link {
     battery: Option<(u32, bool)>,
     /// The stage-2 features the phone said it takes in its `hello` (none for a stage-1 phone).
     caps: Vec<String>,
+    /// The phone has Brim's settings open (`settings_get`), so it gets them again on each change.
+    watching: bool,
     /// Plain JSON for the writer thread to seal and send.
     tx: Sender<String>,
     stream: TcpStream,
@@ -110,7 +113,14 @@ pub enum Event {
     LowBattery { name: String, level: u32 },
     /// Text the phone sent for the clipboard. Never logged.
     Clip { name: String, text: String },
+    /// The phone wants Brim's settings (again): build them from the app and `send_settings`.
+    SettingsWanted,
+    /// The phone changed one: checked against the rows by `remote::commands`.
+    Set { id: u32, value: i64 },
 }
+
+/// A `SettingsWanted` is already waiting for the UI thread.
+static SETTINGS_PENDING: AtomicBool = AtomicBool::new(false);
 
 pub static EVENTS: Mutex<Vec<Event>> = Mutex::new(Vec::new());
 
@@ -212,6 +222,23 @@ pub fn send_clip(text: &str) -> bool {
         log(format!("companion: clip sent, {} characters", text.chars().count()));
     }
     sent
+}
+
+/// A setting changed, from anywhere: if the phone has them open, have the UI thread send them again.
+pub fn settings_changed() {
+    let watching = STATE.lock().unwrap().link.as_ref().is_some_and(|l| l.watching);
+    if watching && !SETTINGS_PENDING.swap(true, Ordering::Relaxed) {
+        event(Event::SettingsWanted);
+    }
+}
+
+/// The settings, built by the UI thread, for a phone that has them open.
+pub fn send_settings(msg: String) {
+    SETTINGS_PENDING.store(false, Ordering::Relaxed);
+    let s = STATE.lock().unwrap();
+    if s.link.as_ref().is_some_and(|l| l.watching) {
+        send(&s, msg);
+    }
 }
 
 /// The phone's now playing, for when the PC has none of its own.
@@ -443,7 +470,7 @@ fn serve(mut stream: TcpStream) -> std::io::Result<()> {
             let _ = old.stream.shutdown(Shutdown::Both);
             clear_phone_state(&mut s);
         }
-        s.link = Some(Link { serial, name: name.clone(), battery: None, caps: caps.clone(), tx: tx.clone(), stream: stream.try_clone()? });
+        s.link = Some(Link { serial, name: name.clone(), battery: None, caps: caps.clone(), watching: false, tx: tx.clone(), stream: stream.try_clone()? });
         let welcome = if caps.is_empty() {
             format!("{{\"t\":\"welcome\",\"name\":{}}}", json_string(&pc_name()))
         } else {
@@ -606,6 +633,24 @@ fn handle(msg: &JsonObject, serial: u64, tx: &Sender<String>) -> bool {
                 drop(s);
                 log(format!("companion: clip from the phone, {} characters", text.chars().count()));
                 event(Event::Clip { name, text });
+            }
+            false
+        }
+        // Brim's settings, for a phone that listed the cap.
+        "settings_get" | "set" if s.link.as_ref().is_some_and(|l| l.caps.iter().any(|c| c == "settings")) => {
+            if text(msg, "t") == "settings_get" {
+                s.link.as_mut().unwrap().watching = true;
+                drop(s);
+                log("companion: settings asked for");
+                if !SETTINGS_PENDING.swap(true, Ordering::Relaxed) {
+                    event(Event::SettingsWanted);
+                }
+            } else if let (Some(id), Some(value)) = (number(msg, "id"), number(msg, "value"))
+                && id >= 0.0
+                && id <= u32::MAX as f64
+            {
+                drop(s);
+                event(Event::Set { id: id as u32, value: value as i64 });
             }
             false
         }

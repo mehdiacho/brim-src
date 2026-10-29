@@ -18,9 +18,10 @@ pub const CHUNK_MAX: usize = 256 * 1024;
 /// Longest clipboard text either way, in UTF-8 bytes.
 pub const CLIP_MAX: usize = 256 * 1024;
 
-/// What Brim takes, for `welcome` and `caps`. `clip` only while "Share clipboard" is on.
+/// What Brim takes, for `welcome` and `caps`. `clip` only while "Share clipboard" is on; `settings`
+/// is Brim's settings from the phone (`remote.rs`).
 pub fn caps(clip: bool) -> String {
-    let mut caps = vec!["\"reply\"", "\"file\""];
+    let mut caps = vec!["\"reply\"", "\"file\"", "\"settings\""];
     if clip {
         caps.push("\"clip\"");
     }
@@ -126,7 +127,7 @@ mod tests {
 
     #[test]
     fn clip_is_listed_only_when_on() {
-        assert_eq!(caps(false), "[\"reply\",\"file\"]");
+        assert_eq!(caps(false), "[\"reply\",\"file\",\"settings\"]");
         assert!(caps(true).contains("\"clip\""));
     }
 }

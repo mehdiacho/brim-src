@@ -69,6 +69,8 @@ pub(crate) fn with_win<R>(f: impl FnOnce(&mut Win) -> R) -> Option<R> {
 /// Something the rows show changed (a setting was saved, from here or anywhere else).
 pub fn changed() {
     STALE.with(|s| s.set(true));
+    // The phone's copy too, if it has them open.
+    crate::companion::settings_changed();
     if let Some(hwnd) = OPEN.with(Cell::get) {
         unsafe {
             let _ = InvalidateRect(Some(hwnd), None, false);
