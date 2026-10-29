@@ -107,6 +107,10 @@ try {
   }
 } finally {
   [W]::SetCursorPos($cursor.X, $cursor.Y) | Out-Null
-  Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force
-  Copy-Item $backup $settings -Force; Remove-Item $backup
+  # Every test Brim gone before settings.txt goes back, so none can save over it afterwards.
+  $left = Get-Process brim -ErrorAction SilentlyContinue
+  $left | Stop-Process -Force; $left | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
+  Copy-Item $backup $settings -Force
+  if ((Get-FileHash $settings).Hash -ne (Get-FileHash $backup).Hash) { 'settings.txt was NOT restored; the backup is kept at ' + $backup }
+  else { Remove-Item $backup; 'settings.txt restored' }
 }
