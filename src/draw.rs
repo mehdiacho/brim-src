@@ -788,7 +788,8 @@ impl App {
         let n = PAGES.len();
         // Each tab is an icon wide, plus as much of its name as it's open.
         let widths: Vec<f32> = PAGES.iter().zip(&self.tab_open).map(|(p, o)| TAB_W + o.x.clamp(0.0, 1.0) * (self.width(p.name(), &fonts.label) + TAB_NAME_PAD)).collect();
-        let total = widths.iter().sum::<f32>() + (n - 1) as f32 * TAB_GAP;
+        // The settings gear sits after the last tab, an icon wide.
+        let total = widths.iter().sum::<f32>() + n as f32 * TAB_GAP + TAB_W;
         let mut lefts = Vec::with_capacity(n);
         let mut x = CX - total / 2.0;
         for w in &widths {
@@ -830,6 +831,11 @@ impl App {
             }
             self.hit(Hit::Page(i as u8), rect(lefts[i] - TAB_GAP / 2.0, y - TAB_H / 2.0 - 2.0, widths[i] + TAB_GAP, TAB_H + 4.0));
         }
+        let gx = lefts[n - 1] + widths[n - 1] + TAB_GAP;
+        let y = TAB_Y - lift(gx + TAB_W / 2.0);
+        let lit = if self.hot(Hit::Settings) { 0.9 } else { 0.42 };
+        self.icon(Icon::Glyph("\u{E713}"), gx + TAB_W / 2.0, y, 7.0, rgba(255, 255, 255, lit));
+        self.hit(Hit::Settings, rect(gx - TAB_GAP / 2.0, y - TAB_H / 2.0 - 2.0, TAB_W + TAB_GAP, TAB_H + 4.0));
     }
 
     /// Page title at the top left, optionally with a coloured second word or a back button.

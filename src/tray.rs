@@ -12,12 +12,7 @@ use windows::core::{PCWSTR, h, w};
 use crate::menu::Item;
 
 use crate::app::WM_TRAY;
-use crate::bubble::ToastStyle;
-use crate::together::Together;
-use crate::gfx::Font;
-use crate::settings::{BAR_BATTERY_LABELS, BAR_CLOCK_LABELS, BAR_WIDTH_MAX, BAR_WIDTH_MIN, BAR_WIDTH_STEP, OpenOn, Settings};
-
-use crate::shape::{Roundness, Shape};
+use crate::settings::Settings;
 use crate::update::Status;
 use crate::util::{self, wide};
 
@@ -51,12 +46,9 @@ pub const ID_PEEK: u32 = 26;
 pub const ID_MOVE: u32 = 27;
 pub const ID_CORNER_ISLAND: u32 = 28;
 pub const ID_STUDIO: u32 = 40;
-/// Opens the Add-ons page.
-pub const ID_ADDONS: u32 = 50;
 pub const ID_KEEP_HISTORY: u32 = 70;
 /// The Android companion's items (60–69 are kept for it).
 pub const ID_PAIR_PHONE: u32 = 60;
-pub const ID_PHONE_STATUS: u32 = 61;
 pub const ID_FORGET_PHONE: u32 = 62;
 /// The other live activities, each on or off.
 pub const ID_LIVE_DOWNLOADS: u32 = 80;
@@ -109,10 +101,10 @@ pub fn remove(hwnd: HWND) {
     }
 }
 
-/// Show Brim's menu at the cursor. Switches, choices, the width slider and Check for updates call
-/// `apply` with their id (and the slider's value) and leave the menu open; the return value is the command that closed it (0 if it was
-/// dismissed).
-pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, autostart: bool, update: &Status, apply: impl FnMut(u32, i32) + 'static) -> u32 {
+/// Show Brim's menu at the cursor: the everyday items only, everything else is in the settings
+/// window. Switches call `apply` with their id and leave the menu open; the return value is the
+/// command that closed it (0 if it was dismissed).
+pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, paused: bool, update: &Status, apply: impl FnMut(u32, i32) + 'static) -> u32 {
     let action = |id, icon, label: &str| Item::Action { id, icon, label: label.to_string(), accent: false, enabled: true, stay: false };
     let toggle = |id, icon, label: &str, on| Item::Toggle { id, icon, label: label.to_string(), on };
     let mut items = vec![Item::Header {
@@ -131,63 +123,14 @@ pub fn menu(hwnd: HWND, settings: &Settings, hidden: bool, autostart: bool, upda
     }
     items.extend([
         Item::Separator,
+        action(crate::settings_app::ID_SETTINGS, "\u{E713}", "Settings…"),
         toggle(ID_HIDE, "\u{ED1A}", &format!("Hide Brim ({})", settings.hotkey), hidden),
-        toggle(ID_AUTOSTART, "\u{E7E8}", "Start with Windows", autostart),
-        toggle(ID_MASCOT, "\u{E76E}", "Mascot", settings.mascot),
-        toggle(ID_MINIMAL, "\u{E73F}", "Minimal notch", settings.minimal),
-        Item::Choice { id: ID_OPEN_ON, icon: "\u{E7C9}", label: "Open on".into(), options: opts(OpenOn::LABELS), index: settings.open_on.index() },
-        toggle(ID_PEEK, "\u{E890}", "Hold Ctrl to see through", settings.peek),
         action(ID_MOVE, "\u{E7C2}", "Move the notch"),
-        toggle(ID_CORNER_ISLAND, "\u{E737}", "Islands in corners", settings.corner_island),
-        toggle(ID_BANNERS, "\u{EA8F}", "Hide Windows banners", settings.banners),
-        Item::Choice { id: ID_TOAST_STYLE, icon: "\u{E8BD}", label: "New notifications".into(), options: opts(ToastStyle::LABELS), index: settings.toast_style.index() },
-        toggle(ID_KEEP_HISTORY, "\u{E81C}", "Keep notification history", settings.keep_history),
+        toggle(crate::settings_app::ID_PAUSE, "\u{E769}", "Pause notifications", paused),
         Item::Separator,
-        Item::Label("Look"),
-        action(ID_STUDIO, "\u{E771}", "Notch studio…"),
-        Item::Choice { id: ID_SHAPE, icon: "\u{F158}", label: "Shape".into(), options: opts(Shape::LABELS), index: settings.shape.index() },
-        Item::Choice { id: ID_ROUNDNESS, icon: "\u{E7F4}", label: "Corners".into(), options: opts(Roundness::LABELS), index: settings.roundness.index() },
-        toggle(ID_EARS, "\u{E7C3}", "Flared ears", settings.ears),
-        Item::Choice { id: ID_FONT, icon: "\u{E8D2}", label: "Font".into(), options: opts(Font::LABELS), index: settings.font.index() },
-        Item::Separator,
-        Item::Label("Notch bar"),
-        Item::Choice { id: ID_BAR_BATTERY, icon: "\u{E83F}", label: "Battery".into(), options: opts(BAR_BATTERY_LABELS), index: settings.bar_battery_index() },
-        Item::Choice { id: ID_BAR_CLOCK, icon: "\u{E823}", label: "Clock".into(), options: opts(BAR_CLOCK_LABELS), index: settings.bar_clock_index() },
-        toggle(ID_BAR_RECORD, "\u{E8D6}", "Record with music", settings.bar_record),
-        toggle(ID_BAR_RIM, "\u{E9D2}", "Progress along the edge", settings.bar_rim),
-        Item::Choice { id: ID_TOGETHER, icon: "\u{E916}", label: "Several at once".into(), options: opts(Together::LABELS), index: settings.together.index() },
-        toggle(ID_LIVE_DOWNLOADS, "\u{E896}", "Show downloads", settings.live_downloads),
-        toggle(ID_LIVE_CALLS, "\u{E720}", "Show calls", settings.live_calls),
-        toggle(ID_LIVE_RECORDING, "\u{E7C8}", "Show screen recording", settings.live_recording),
-        Item::Slider { id: ID_BAR_WIDTH, icon: "\u{E740}", label: "Width".into(), min: BAR_WIDTH_MIN, max: BAR_WIDTH_MAX, step: BAR_WIDTH_STEP, value: settings.bar_width },
-        Item::Separator,
-        action(ID_ADDONS, "\u{EA86}", "Add-ons…"),
-        Item::Separator,
-        Item::Label("Phone"),
-    ]);
-    match crate::companion::status() {
-        Some(status) => items.extend([
-            Item::Action { id: ID_PHONE_STATUS, icon: "\u{E8EA}", label: status, accent: false, enabled: false, stay: false },
-            action(ID_FORGET_PHONE, "\u{E74D}", "Forget phone"),
-        ]),
-        None => items.push(action(ID_PAIR_PHONE, "\u{E8EA}", "Pair a phone…")),
-    }
-    items.extend([
-        Item::Separator,
-        Item::Label("Updates"),
-        Item::Action { id: ID_CHECK, icon: "\u{E895}", label: "Check for updates".into(), accent: false, enabled: true, stay: true },
-        toggle(ID_AUTO_DOWNLOAD, "\u{E896}", "Download automatically", settings.auto_download),
-        toggle(ID_AUTO_INSTALL, "\u{E777}", "Install automatically", settings.auto_install),
-        Item::Separator,
-        action(ID_FEEDBACK, "\u{ED15}", "Send feedback…"),
         action(ID_EXIT, "\u{E711}", "Quit Brim"),
     ]);
     crate::menu::show(hwnd, items, apply)
-}
-
-/// A choice's labels, owned (the menu also shows add-ons' own choices).
-fn opts(labels: &[&str]) -> Vec<String> {
-    labels.iter().map(|l| l.to_string()).collect()
 }
 
 fn startup_task() -> windows::core::Result<StartupTask> {

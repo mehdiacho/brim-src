@@ -46,7 +46,7 @@ use crate::todo::{Todo, TodoHit};
 use crate::update::{self, Status};
 use crate::util::{self, from_wide, local_now, log, rgba};
 use crate::water::{self, Water};
-use crate::{audio, bluetooth, feedback, hooks, tray};
+use crate::{audio, bluetooth, hooks, tray};
 
 pub const WM_MEDIA: u32 = WM_APP + 1;
 pub const WM_NOTIFICATION: u32 = WM_APP + 2;
@@ -77,6 +77,9 @@ pub const WM_ADDON: u32 = WM_APP + 21;
 pub const WM_ADDON_SWITCH: u32 = WM_APP + 22;
 /// Something happened with the paired phone (`companion::EVENTS`).
 pub const WM_PHONE: u32 = WM_APP + 31;
+/// Open the settings window: from the open notch's gear, or from Brim started a second time
+/// (its Start menu entry).
+pub const WM_SETTINGS: u32 = WM_APP + 40;
 
 // Lives in Win32_UI_Controls, which is otherwise unneeded.
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -239,6 +242,8 @@ pub enum Hit {
     /// Split the Media page for the lyrics, or put it back.
     LyricsView,
     Studio(crate::studio::StudioHit),
+    /// The gear after the page tabs: open the settings window.
+    Settings,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -406,6 +411,13 @@ thread_local! {
 /// synchronously from inside a handler); those fall through to `DefWindowProcW`.
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
     APP.with(|a| a.try_borrow_mut().ok().and_then(|mut g| g.as_mut().map(f)))
+}
+
+impl App {
+    /// Run `f` on the app from outside this module (the settings window), unless it's busy.
+    pub fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+        with_app(f)
+    }
 }
 
 /// Window rectangle in pixels, the scale and the notch's spot in the window, where the settings
@@ -1970,6 +1982,10 @@ impl App {
             Hit::Lyrics(n) => self.nudge_click(n),
             Hit::LyricsView => self.toggle_lyrics_view(),
             Hit::Studio(h) => self.studio_click(h),
+            // Opened once this click is done with, outside the app borrow.
+            Hit::Settings => unsafe {
+                let _ = PostMessageW(Some(self.hwnd), WM_SETTINGS, WPARAM(0), LPARAM(0));
+            },
         }
         if !matches!(h, Hit::WaterReset) {
             self.water.confirm_reset = false;
@@ -2097,7 +2113,7 @@ impl App {
         self.settings.save();
     }
 
-    fn command(&mut self, cmd: u32) {
+    pub(crate) fn command(&mut self, cmd: u32) {
         match cmd {
             tray::ID_AUTOSTART => tray::set_autostart(!tray::autostart_enabled()),
             tray::ID_MASCOT => {
@@ -2106,6 +2122,9 @@ impl App {
                 self.retarget();
             }
             tray::ID_HIDE => self.toggle_hidden(),
+            crate::settings_app::ID_PAUSE => {
+                notifications::PAUSED.fetch_xor(true, std::sync::atomic::Ordering::Relaxed);
+            }
             tray::ID_SHAPE | tray::ID_EARS | tray::ID_ROUNDNESS => {
                 let s = &mut self.settings;
                 match cmd {
@@ -2210,6 +2229,8 @@ impl App {
             }
             _ => {}
         }
+        // Not every command saves the settings (hiding, pausing, autostart), so say so here.
+        crate::settings_app::changed();
     }
 }
 
@@ -2290,19 +2311,6 @@ fn lparam_point(lp: LPARAM, scale: f32) -> (f32, f32) {
     (x / scale, y / scale)
 }
 
-/// The Add-ons page, as a menu of its own. Like the tray menu, it runs a modal loop, so it's shown
-/// without holding the app borrow.
-fn show_addons_page(hwnd: HWND) {
-    let Some(items) = with_app(|a| a.addons.page()) else { return };
-    unsafe { SetTimer(Some(hwnd), T_MENU, 16, None) };
-    crate::menu::show(hwnd, items, |id, v| {
-        with_app(|a| a.addon_page_command(id, v));
-    });
-    unsafe {
-        let _ = KillTimer(Some(hwnd), T_MENU);
-    }
-}
-
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let handled = match msg {
         WM_DESTROY => {
@@ -2322,6 +2330,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             banners::apply(false);
             Some(())
         }
+        WM_SETTINGS => {
+            crate::settings_app::open();
+            Some(())
+        }
         WM_HOTKEY if wp.0 as i32 == crate::reach::HOTKEY_ID => {
             with_app(|a| a.toggle_hidden());
             Some(())
@@ -2338,20 +2350,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     (a.settings.clone(), a.user_hidden)
                 });
                 if let Some((settings, hidden)) = state {
-                    let apply = |c, v| {
-                        with_app(|a| if c == tray::ID_BAR_WIDTH { a.set_bar_width(v) } else { a.command(c) });
+                    let apply = |c, _| {
+                        with_app(|a| a.command(c));
                     };
-
-                    let cmd = tray::menu(hwnd, &settings, hidden, tray::autostart_enabled(), &update::status(), apply);
+                    let paused = notifications::PAUSED.load(std::sync::atomic::Ordering::Relaxed);
+                    let cmd = tray::menu(hwnd, &settings, hidden, paused, &update::status(), apply);
                     unsafe {
                         let _ = KillTimer(Some(hwnd), T_MENU);
                     }
                     match cmd {
-                        tray::ID_ADDONS => show_addons_page(hwnd),
+                        crate::settings_app::ID_SETTINGS => crate::settings_app::open(),
                         tray::ID_ABOUT => update::open(update::PAGE),
-                        tray::ID_FEEDBACK => feedback::open(),
-                        tray::ID_PAIR_PHONE => crate::companion::pairing::open(),
-                        tray::ID_FORGET_PHONE => crate::companion::forget(),
                         tray::ID_EXIT => unsafe {
                             let _ = DestroyWindow(hwnd);
                         },

@@ -33,6 +33,7 @@ mod reach;
 mod shape;
 mod power;
 mod settings;
+mod settings_app;
 mod sheet;
 mod shelf;
 mod spring;
@@ -46,7 +47,8 @@ mod update;
 mod util;
 mod water;
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW};
 use windows::Win32::System::Ole::OleInitialize;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
@@ -71,7 +73,15 @@ fn main() {
                 std::thread::sleep(std::time::Duration::from_millis(200));
             }
         }
-        let Some(_instance) = instance else { return };
+        let Some(_instance) = instance else {
+            // Started again (from the Start menu, say) while Brim runs: open its settings there.
+            if tries == 1
+                && let Ok(brim) = FindWindowW(w!("BrimWindow"), None)
+            {
+                let _ = PostMessageW(Some(brim), app::WM_SETTINGS, WPARAM(0), LPARAM(0));
+            }
+            return;
+        };
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         // OLE rather than plain COM: the shelf is a drag-and-drop target.
         let _ = OleInitialize(None);
