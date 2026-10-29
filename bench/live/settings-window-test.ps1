@@ -1,0 +1,105 @@
+# The settings window (#55). Backs up settings.txt, then for each theme starts Brim with BRIM_THEME
+# set (Windows' own theme is left alone), opens the window the way a second launch does (posting
+# WM_SETTINGS to BrimWindow) and shoots every section. In the dark run it also makes two live
+# changes from the keyboard (the next shape, then the widest notch) and shoots the window with the
+# notch beside it, then the slimmed tray menu. Keys go only to Brim's own windows, by PostMessage.
+# Shots land in bench\live\settings-window\. The cursor is put back and settings.txt restored.
+param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [string[]]$Themes = ('dark', 'light'))
+if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public static class W {
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
+  [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string c, string n);
+  [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+}
+'@
+[W]::SetProcessDPIAware() | Out-Null
+$out = Join-Path $PSScriptRoot 'settings-window'
+New-Item -ItemType Directory -Force $out | Out-Null
+$sections = 'notch', 'bar', 'live', 'notifications', 'lyrics', 'look', 'modules', 'addons', 'phone', 'updates', 'about'
+function find($class) { [W]::FindWindowW($class, [NullString]::Value) }
+function rect($h) { $r = New-Object W+RECT; [W]::GetWindowRect($h, [ref]$r) | Out-Null; $r }
+function grab($l, $t, $r, $b, $name) {
+  $bmp = New-Object Drawing.Bitmap ($r - $l), ($b - $t); $g = [Drawing.Graphics]::FromImage($bmp)
+  $g.CopyFromScreen($l, $t, 0, 0, $bmp.Size); $g.Dispose(); $bmp.Save((Join-Path $out "$name.png")); $bmp.Dispose()
+  "shot $name"
+}
+function shot($name) { $r = rect (find 'BrimSettings'); grab $r.L $r.T $r.R $r.B $name }
+# The settings window and the top of the screen, where the notch rests.
+function shot-with-notch($name) {
+  $r = rect (find 'BrimSettings'); $n = rect (find 'BrimWindow')
+  grab ([Math]::Min($r.L, $n.L)) 0 ([Math]::Max($r.R, $n.R)) $r.B $name
+}
+function key($vk) {
+  $h = find 'BrimSettings'
+  [W]::PostMessageW($h, 0x0100, [IntPtr]$vk, [IntPtr]1) | Out-Null   # WM_KEYDOWN
+  Start-Sleep -Milliseconds 250
+}
+$data = "$env:LOCALAPPDATA\Brim"
+$settings = "$data\settings.txt"; $backup = Join-Path $PSScriptRoot 'settings.txt.bak'
+function start-brim($theme) {
+  Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 1500
+  # Notifications wait under a bell, so none covers the notch in the shots.
+  $keep = (Get-Content $backup) | Where-Object { $_ -notmatch '^(toast_style|lyrics_view)=' }
+  $keep + 'toast_style=bell' + 'lyrics_view=0' | Set-Content $settings
+  $env:BRIM_THEME = $theme
+  Start-Process $Exe | Out-Null
+  Remove-Item Env:BRIM_THEME
+  for ($i = 0; $i -lt 40 -and (find 'BrimWindow') -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250 }
+  Start-Sleep -Seconds 3
+}
+function open-settings {
+  [W]::PostMessageW((find 'BrimWindow'), 0x8028, [IntPtr]0, [IntPtr]0) | Out-Null   # WM_SETTINGS
+  for ($i = 0; $i -lt 20 -and (find 'BrimSettings') -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250 }
+  if ((find 'BrimSettings') -eq [IntPtr]::Zero) { throw 'the settings window did not open' }
+  Start-Sleep -Milliseconds 800
+}
+$cursor = New-Object W+POINT; [W]::GetCursorPos([ref]$cursor) | Out-Null
+[W]::SetCursorPos(400, 900) | Out-Null
+Copy-Item $settings $backup -Force
+try {
+  foreach ($theme in $Themes) {
+    start-brim $theme
+    open-settings
+    # The keyboard starts on the sidebar; Down moves to the next section.
+    for ($i = 0; $i -lt $sections.Count; $i++) {
+      if ($i -gt 0) { key 0x28 }
+      Start-Sleep -Milliseconds 500
+      shot "$theme-$($i + 1)-$($sections[$i])"
+    }
+    if ($theme -ne $Themes[0]) { continue }
+    key 0x24; Start-Sleep -Milliseconds 400   # Home: back to Notch
+    shot-with-notch "$theme-live-0-before"
+    key 0x27; key 0x27                         # Right onto the Shape row, Right again: the next shape
+    Start-Sleep -Milliseconds 1200
+    shot-with-notch "$theme-live-1-shape"
+    key 0x28; key 0x28; key 0x28; key 0x28     # Down past ears, corners and radius to Width
+    key 0x23                                   # End: the widest
+    Start-Sleep -Milliseconds 1200
+    shot-with-notch "$theme-live-2-width"
+    "settings.txt now: " + ((Get-Content $settings) -match '^(shape|bar_width)=' -join ', ')
+    # The tray menu, opened the way a right-click on the tray icon does.
+    $sw = [W]::GetSystemMetrics(0); $sh = [W]::GetSystemMetrics(1)
+    [W]::SetCursorPos($sw - 300, $sh - 20) | Out-Null
+    [W]::PostMessageW((find 'BrimWindow'), 0x8014, [IntPtr]0, [IntPtr]0x205) | Out-Null
+    Start-Sleep -Milliseconds 900
+    $m = find 'BrimMenu'
+    if ($m -eq [IntPtr]::Zero) { 'no tray menu' } else { $r = rect $m; grab $r.L $r.T $r.R $r.B "$theme-tray-menu" }
+    [W]::PostMessageW($m, 0x0100, [IntPtr]0x1B, [IntPtr]1) | Out-Null   # Esc closes it
+    [W]::SetCursorPos(400, 900) | Out-Null
+    Start-Sleep -Milliseconds 500
+  }
+} finally {
+  [W]::SetCursorPos($cursor.X, $cursor.Y) | Out-Null
+  Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force
+  Copy-Item $backup $settings -Force; Remove-Item $backup
+}

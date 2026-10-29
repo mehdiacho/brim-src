@@ -329,6 +329,12 @@ pub fn open() {
 
 /// Apps are in light mode (Settings → Personalisation → Colours).
 fn light_theme() -> bool {
+    // Live tests shoot both themes without changing Windows' own setting.
+    match std::env::var("BRIM_THEME").as_deref() {
+        Ok("light") => return true,
+        Ok("dark") => return false,
+        _ => {}
+    }
     let (mut v, mut size) = (0u32, 4u32);
     let got = unsafe {
         RegGetValueW(
