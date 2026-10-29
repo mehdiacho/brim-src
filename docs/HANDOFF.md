@@ -168,7 +168,8 @@ environment just for the launch and remove it straight after:
 
 Releases so far: 0.1.0 and 0.1.1 (2026-10-23), 0.2.0 (parity, 2026-10-24) and 0.3.0
 (notifications, shapes and click-through, 2026-10-24) and 0.4.0 (lyrics view, the resting bar
-and its settings, page tabs, 2026-10-26).
+and its settings, page tabs, 2026-10-26), 0.5.0 (studio, add-ons, phone, 2026-10-27) and 0.6.0
+(Settings window, more Studio modules, 2026-10-29).
 
 ## How the code is laid out
 
@@ -305,3 +306,5 @@ Everything up to 0.5.0 is merged into phase3. `git branch --no-merged phase3` li
   the tray menu is now Settings…, Hide, Move the notch, Pause notifications, Quit). 137 tests pass. Not
   released yet: a regression run with brim-tester comes first. Android stage 2 (`claude/android-stage2-270dff`)
   stays unmerged by Mehdi's choice while brim-android continues with #58 and #56.
+- 2026-10-29 (`ba220b5d`): Brim 0.6.0 released at Mehdi's word with `ship.ps1`
+  (https://github.com/mehdiacho/brim/releases/tag/v0.6.0, tag `v0.6.0`): the Settings window and more Studio modules.
