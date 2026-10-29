@@ -166,7 +166,7 @@ impl App {
         if modules && self.studio.field.is_none() && !self.studio.clips {
             let label = format!("{} of {}", self.studio.page + 1, pages());
             let w = self.width(&label, &fonts.label) + 22.0;
-            self.pill_button(Hit::Studio(StudioHit::Page), rect(x, 10.0, w, 22.0), None, &label, Style::Ghost);
+            self.pill_button(Hit::Studio(StudioHit::Page), rect(x, 10.0, w, 22.0), None, &label, Style::Plain);
         }
         match (self.studio.view, &self.studio.field) {
             (View::Modules, Some((k, t))) => self.draw_studio_field(*k, t),

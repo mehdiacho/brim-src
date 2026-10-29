@@ -63,12 +63,12 @@ function press($x, $y) {
 }
 $data = "$env:LOCALAPPDATA\Brim"
 $settings = "$data\settings.txt"; $backup = Join-Path $PSScriptRoot 'settings.txt.bak'
-$ours = 'page', 'toast_style', 'lyrics_view', 'shape', 'ears', 'bar_width', 'bar_height', 'corner', 'modules', 'mod.', 'notch_edge', 'notch_x', 'minimal'
+$ours = 'mascot', 'page', 'toast_style', 'lyrics_view', 'shape', 'ears', 'bar_width', 'bar_height', 'corner', 'modules', 'mod.', 'notch_edge', 'notch_x', 'minimal'
 function saved { Get-Content $settings | Where-Object { $_ -match '^(bar_width|bar_height|corner|shape|ears|modules|mod\.stopwatch|mod\.weather)' } }
 function start-brim([string]$mods = 'system:left,stopwatch:right,network:right', [string[]]$extra = @()) {
   Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 1500
   $keep = (Get-Content $backup) | Where-Object { $line = $_; -not ($ours | Where-Object { $line.StartsWith($_) }) }
-  $keep + 'page=6' + 'toast_style=bell' + 'lyrics_view=0' + 'shape=pill' + 'ears=1' + 'bar_width=20' + 'bar_height=6' + 'corner=4' + 'notch_edge=top' + 'notch_x=0' + 'minimal=0' +
+  $keep + 'mascot=0' + 'page=6' + 'toast_style=bell' + 'lyrics_view=0' + 'shape=pill' + 'ears=1' + 'bar_width=20' + 'bar_height=6' + 'corner=4' + 'notch_edge=top' + 'notch_x=0' + 'minimal=0' +
     "modules=$mods" + 'mod.stopwatch.banked=754000' + 'mod.stopwatch.since=0' + 'mod.weather.place=' + $extra | Set-Content $settings
   $script:proc = Start-Process $Exe -PassThru
   for ($i = 0; $i -lt 40 -and [H]::FindWindowW('BrimWindow', [NullString]::Value) -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250 }
