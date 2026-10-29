@@ -50,9 +50,10 @@ $settings = "$data\settings.txt"; $backup = Join-Path $PSScriptRoot 'settings.tx
 function start-brim($theme) {
   Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 1500
   # Notifications wait under a bell, so none covers the notch in the shots. banners=0 so a killed
-  # test Brim can't leave other apps' Windows banners switched off.
-  $keep = (Get-Content $backup) | Where-Object { $_ -notmatch '^(toast_style|lyrics_view|banners)=' }
-  $keep + 'toast_style=bell' + 'lyrics_view=0' + 'banners=0' | Set-Content $settings
+  # test Brim can't leave other apps' Windows banners switched off. mascot=0, since the resting
+  # mascot keeps its own size and would hide the width change.
+  $keep = (Get-Content $backup) | Where-Object { $_ -notmatch '^(toast_style|lyrics_view|banners|mascot)=' }
+  $keep + 'toast_style=bell' + 'lyrics_view=0' + 'banners=0' + 'mascot=0' | Set-Content $settings
   $env:BRIM_THEME = $theme
   Start-Process $Exe | Out-Null
   Remove-Item Env:BRIM_THEME
