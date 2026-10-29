@@ -124,6 +124,8 @@ pub const ID_CORNER: u32 = 113;
 /// A module's slot: the value is its place in `Kind::ALL` times three, plus off, left or right.
 pub const ID_MODULE_SLOT: u32 = 114;
 pub const ID_LYRICS_VIEW: u32 = 115;
+/// A Corners preset by its place in `Roundness::LABELS`; it also clears a radius of your own.
+pub const ID_ROUNDNESS_SET: u32 = 116;
 
 /// What the rows are built from, copied out of the app so the rows can be built (and tested)
 /// without it.
@@ -183,7 +185,16 @@ pub fn rows(section: Section, v: &Snapshot) -> Vec<Row> {
             group("Shape"),
             choice(ID_SHAPE, "\u{F158}", "Shape", "The resting notch's outline", Shape::LABELS, s.shape.index()),
             switch(ID_EARS, "\u{E7C3}", "Flared ears", "Curves out into the screen's edge at the top corners", s.ears),
-            choice(ID_ROUNDNESS, "\u{E7F4}", "Corners", if s.corner >= 0 { "A radius of your own is in use; pick one to go back" } else { "How round the bar's corners are" }, Roundness::LABELS, s.roundness.index()),
+            // With a radius of your own, no preset is lit.
+            Row::Choice {
+                id: ID_ROUNDNESS_SET,
+                icon: "\u{E7F4}",
+                label: "Corners".into(),
+                note: if s.corner >= 0 { "A radius of your own is in use; pick one to go back" } else { "How round the bar's corners are" }.into(),
+                options: opts(Roundness::LABELS),
+                index: if s.corner >= 0 { Roundness::LABELS.len() } else { s.roundness.index() },
+                base: Some(0),
+            },
             Row::Slider { id: ID_CORNER, icon: "\u{E7F4}", label: "Corner radius".into(), note: "DIPs, for exactly the corners you want".into(), min: 0, max: CORNER_MAX, step: 1, value: if s.corner >= 0 { s.corner } else { v.corner_now.clamp(0, CORNER_MAX) } },
             group("Size"),
             Row::Slider { id: ID_BAR_WIDTH, icon: "\u{E740}", label: "Width".into(), note: "Wider or narrower than usual, DIPs".into(), min: BAR_WIDTH_MIN, max: BAR_WIDTH_MAX, step: BAR_WIDTH_STEP, value: s.bar_width },
@@ -313,7 +324,7 @@ pub fn keys(id: u32) -> &'static [&'static str] {
     match id {
         ID_SHAPE => &["shape"],
         ID_EARS => &["ears"],
-        ID_ROUNDNESS => &["roundness", "corner"],
+        ID_ROUNDNESS_SET => &["roundness", "corner"],
         ID_CORNER => &["corner"],
         ID_BAR_WIDTH => &["bar_width"],
         ID_BAR_HEIGHT => &["bar_height"],
@@ -412,12 +423,24 @@ mod tests {
 
     /// Every choice's current option is one it offers.
     #[test]
+    fn a_radius_of_your_own_lights_no_preset() {
+        let mut v = snapshot();
+        let corners = |v: &Snapshot| rows(Section::Notch, v).into_iter().find_map(|r| match r {
+            Row::Choice { id: ID_ROUNDNESS_SET, index, .. } => Some(index),
+            _ => None,
+        });
+        assert_eq!(corners(&v), Some(v.settings.roundness.index()));
+        v.settings.corner = 15;
+        assert_eq!(corners(&v), Some(Roundness::LABELS.len()));
+    }
+
+    #[test]
     fn choices_are_in_range() {
         let v = snapshot();
         for section in Section::ALL {
             for row in rows(section, &v) {
                 if let Row::Choice { options, index, label, .. } = &row {
-                    assert!(*index < options.len(), "{label}");
+                    assert!(*index <= options.len(), "{label}");
                 }
                 if let Row::Slider { min, max, value, label, .. } = &row {
                     assert!((*min..=*max).contains(value), "{label}");

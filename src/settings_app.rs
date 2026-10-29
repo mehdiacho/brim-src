@@ -589,7 +589,7 @@ impl Win {
         for (row, l) in self.rows.iter().zip(&self.laid) {
             let (role, name, on) = match row {
                 Row::Switch { label, on, .. } => (Role::Switch, label.clone(), Some(*on)),
-                Row::Choice { label, options, index, .. } => (Role::Choice, format!("{label}: {}", options[*index]), None),
+                Row::Choice { label, options, index, .. } => (Role::Choice, format!("{label}: {}", options.get(*index).map_or("none", String::as_str)), None),
                 Row::Slider { label, value, .. } => (Role::Slider, format!("{label}: {value}"), None),
                 Row::Button { label, button, value, .. } if value.is_empty() => (Role::Button, format!("{label}, {button}"), None),
                 Row::Button { label, button, value, .. } => (Role::Button, format!("{label} ({value}), {button}"), None),
@@ -1202,7 +1202,7 @@ impl App {
     /// A row in the settings window was used: its id (a tray id, or one of the window's own), and
     /// a slider's value or a choice's pick.
     pub fn settings_command(&mut self, id: u32, value: i32) {
-        use crate::tray::ID_BAR_WIDTH;
+        use crate::tray::{ID_BAR_WIDTH, ID_ROUNDNESS};
         match id {
             ID_BAR_WIDTH => self.set_bar_width(value),
             rows::ID_BAR_HEIGHT => self.set_bar_height(value),
@@ -1216,6 +1216,14 @@ impl App {
                 self.dirty = true;
             }
             rows::ID_LYRICS_VIEW => self.toggle_lyrics_view(),
+            rows::ID_ROUNDNESS_SET => {
+                // Stand one before the pick, so the tray's own step lands on it and clears the radius.
+                let pick = (value.max(0) as usize).min(crate::shape::Roundness::LABELS.len() - 1);
+                while self.settings.roundness.next().index() != pick {
+                    self.settings.roundness = self.settings.roundness.next();
+                }
+                self.command(ID_ROUNDNESS);
+            }
             id if id >= crate::addons::PAGE => self.addon_page_command(id, value),
             _ => self.command(id),
         }

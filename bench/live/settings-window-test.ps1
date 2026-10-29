@@ -20,6 +20,7 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint f);
 }
 '@
 [W]::SetProcessDPIAware() | Out-Null
@@ -48,9 +49,10 @@ $data = "$env:LOCALAPPDATA\Brim"
 $settings = "$data\settings.txt"; $backup = Join-Path $PSScriptRoot 'settings.txt.bak'
 function start-brim($theme) {
   Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 1500
-  # Notifications wait under a bell, so none covers the notch in the shots.
-  $keep = (Get-Content $backup) | Where-Object { $_ -notmatch '^(toast_style|lyrics_view)=' }
-  $keep + 'toast_style=bell' + 'lyrics_view=0' | Set-Content $settings
+  # Notifications wait under a bell, so none covers the notch in the shots. banners=0 so a killed
+  # test Brim can't leave other apps' Windows banners switched off.
+  $keep = (Get-Content $backup) | Where-Object { $_ -notmatch '^(toast_style|lyrics_view|banners)=' }
+  $keep + 'toast_style=bell' + 'lyrics_view=0' + 'banners=0' | Set-Content $settings
   $env:BRIM_THEME = $theme
   Start-Process $Exe | Out-Null
   Remove-Item Env:BRIM_THEME
@@ -61,6 +63,8 @@ function open-settings {
   [W]::PostMessageW((find 'BrimWindow'), 0x8028, [IntPtr]0, [IntPtr]0) | Out-Null   # WM_SETTINGS
   for ($i = 0; $i -lt 20 -and (find 'BrimSettings') -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250 }
   if ((find 'BrimSettings') -eq [IntPtr]::Zero) { throw 'the settings window did not open' }
+  # Brim's own window, held above others while it is shot (no size, move or activation change).
+  [W]::SetWindowPos((find 'BrimSettings'), [IntPtr](-1), 0, 0, 0, 0, 0x13) | Out-Null
   Start-Sleep -Milliseconds 800
 }
 $cursor = New-Object W+POINT; [W]::GetCursorPos([ref]$cursor) | Out-Null
@@ -79,14 +83,16 @@ try {
     if ($theme -ne $Themes[0]) { continue }
     key 0x24; Start-Sleep -Milliseconds 400   # Home: back to Notch
     shot-with-notch "$theme-live-0-before"
-    key 0x27; key 0x27                         # Right onto the Shape row, Right again: the next shape
+    # Right onto the Shape row, then the other shape: Left from Half-sun (the last), Right from Pill.
+    $sun = (Get-Content $settings) -contains 'shape=sun'
+    key 0x27; if ($sun) { key 0x25 } else { key 0x27 }
     Start-Sleep -Milliseconds 1200
     shot-with-notch "$theme-live-1-shape"
     key 0x28; key 0x28; key 0x28; key 0x28     # Down past ears, corners and radius to Width
     key 0x23                                   # End: the widest
     Start-Sleep -Milliseconds 1200
     shot-with-notch "$theme-live-2-width"
-    "settings.txt now: " + ((Get-Content $settings) -match '^(shape|bar_width)=' -join ', ')
+    "settings.txt was shape=$(if ($sun) { 'sun' } else { 'pill' }); now: " + ((Get-Content $settings) -match '^(shape|bar_width)=' -join ', ')
     # The tray menu, opened the way a right-click on the tray icon does.
     $sw = [W]::GetSystemMetrics(0); $sh = [W]::GetSystemMetrics(1)
     [W]::SetCursorPos($sw - 300, $sh - 20) | Out-Null
