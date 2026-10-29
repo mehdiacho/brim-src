@@ -65,6 +65,9 @@ pub trait Module {
 - **Size.** The bar measures `room()` (glyph runs in the icon font, text in the body font) and
   sizes itself from it, like the battery and the clock. The module draws its `face()` in that
   space, left-aligned.
+- **Modules win over the mascot** (Mehdi, 2026-10-29). While any module is on, the resting bar
+  shows the modules and the mascot stays hidden; the mascot shows only when none is on. The
+  half-sun keeps its mascot, since modules don't draw there.
 - **Off costs nothing.** An off module has no object at all: `Modules` holds a
   `Box<dyn Module>` only for the ones on, made when turned on and dropped when turned off. No
   timer, thread or handle is left behind.

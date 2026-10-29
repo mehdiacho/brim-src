@@ -288,6 +288,11 @@ impl Modules {
         }
     }
 
+    /// None is on.
+    pub fn is_empty(&self) -> bool {
+        self.on.is_empty()
+    }
+
     pub fn list(&self) -> Vec<(Kind, Slot)> {
         self.on.iter().map(|e| (e.0, e.1)).collect()
     }
