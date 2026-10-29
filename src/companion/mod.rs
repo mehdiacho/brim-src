@@ -277,7 +277,9 @@ fn listen(s: &mut State) {
     };
     let port = listener.local_addr().map(|a| a.port()).unwrap_or(PORT);
     let fingerprint = s.me.as_ref().map(|k| fingerprint(&k.public)).unwrap_or_default();
-    let reg = Registration::new(port, &fingerprint);
+    // A loopback listener can't be found on the LAN, and Windows' mDNS responder opens UDP 5353 in
+    // this process, which is what raises the firewall prompt in live tests.
+    let reg = if ip.is_loopback() { Registration { request: None } } else { Registration::new(port, &fingerprint) };
     s.listening = Some((port, reg));
     log(format!("companion: listening on {ip}:{port}"));
     let _ = std::thread::Builder::new().name("companion".into()).spawn(move || {

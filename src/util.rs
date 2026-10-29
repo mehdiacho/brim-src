@@ -56,10 +56,15 @@ pub fn contains(r: &D2D_RECT_F, x: f32, y: f32) -> bool {
     x >= r.left && x < r.right && y >= r.top && y < r.bottom
 }
 
-/// `%LOCALAPPDATA%\Brim`, created on first use.
+/// `%LOCALAPPDATA%\Brim`, created on first use. Live tests point `BRIM_DATA` at a folder of
+/// their own, so they never touch the real settings, history or shelf.
 pub fn data_dir() -> PathBuf {
     static DIR: OnceLock<PathBuf> = OnceLock::new();
     DIR.get_or_init(|| {
+        if let Some(dir) = std::env::var_os("BRIM_DATA").map(PathBuf::from) {
+            let _ = std::fs::create_dir_all(&dir);
+            return dir;
+        }
         let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
         let dir = base.join("Brim");
         let _ = std::fs::create_dir_all(&dir);

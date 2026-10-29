@@ -12,10 +12,12 @@
 #   reaches the phone as `action`. The clipboard both ways, never what Windows marks private, never
 #   echoed. Files onto the shelf: a good one (safe name, Mark of the Web, on the shelf), and a too
 #   big, an out-of-order and a dropped one, which leave nothing behind.
-# Listens on 127.0.0.1 only (BRIM_COMPANION_BIND), so the firewall never asks. Clicks are posted
-# only to BrimWindow. Restores settings.txt, companion.txt, history.bin, emoji.txt and shelf.txt,
-# removes the files it sent, and puts back the clipboard's text (Windows' clipboard history keeps
-# the test's few lines). Needs PowerShell 7 (HKDF, AES-GCM).
+# Listens on 127.0.0.1 only (BRIM_COMPANION_BIND), and so registers no mDNS record either: the
+# firewall never asks. The test Brim keeps its files in a folder of its own (BRIM_DATA, under
+# TEMP, seeded with a copy of settings.txt and deleted afterwards), so Mehdi's settings, history,
+# shelf and paired phone are never touched. Clicks are posted only to BrimWindow. The clipboard is
+# shared, so its text is put back (Windows' clipboard history keeps the test's few lines).
+# Needs PowerShell 7 (HKDF, AES-GCM), on an STA thread (pwsh's default).
 param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [string]$Zxing = 'X:\Projects\orbit\node_modules\@zxing\library')
 if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'fake-phone.ps1 needs PowerShell 7 (pwsh).' }
@@ -32,14 +34,12 @@ public static class F {
 }
 '@
 [F]::SetProcessDPIAware() | Out-Null
-$data = "$env:LOCALAPPDATA\Brim"
+# Mehdi's settings are only read, as the starting point for the test's own.
+$original = Get-Content "$env:LOCALAPPDATA\Brim\settings.txt" -Raw
+$data = Join-Path ([IO.Path]::GetTempPath()) "brim-fake-phone-$PID"
+Remove-Item $data -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $data | Out-Null
 $settings = "$data\settings.txt"; $store = "$data\companion.txt"; $logFile = "$data\brim.log"
-$original = Get-Content $settings -Raw
-$hadStore = Test-Path $store; if ($hadStore) { $storeBackup = Get-Content $store -Raw }
-# Brim's files the stage-2 checks change, kept byte for byte.
-$kept = @{}; foreach ($f in 'history.bin', 'emoji.txt', 'shelf.txt') { if (Test-Path "$data\$f") { $kept[$f] = [IO.File]::ReadAllBytes("$data\$f") } }
-$shelfDir = "$data\Shelf"
-$shelfBefore = @(if (Test-Path $shelfDir) { Get-ChildItem $shelfDir -Force | ForEach-Object Name })
+$shelfDir = "$data\Shelf"; $shelfBefore = @()
 $clipBefore = Get-Clipboard -Raw
 if ([Threading.Thread]::CurrentThread.ApartmentState -ne 'STA') { throw 'fake-phone.ps1 needs an STA thread for the clipboard (pwsh -STA).' }
 $out = "$PSScriptRoot\fake-phone"; New-Item -ItemType Directory $out -Force | Out-Null
@@ -54,11 +54,24 @@ function shot($h, $name) {
 }
 function logged {
   if (-not (Test-Path $logFile)) { return '' }
-  $b = [IO.File]::ReadAllBytes($logFile); $from = [Math]::Min($script:logStart, $b.Length)
+  # Brim has the log open for writing, so read it sharing that.
+  $f = [IO.File]::Open($logFile, 'Open', 'Read', 'ReadWrite'); $b = [byte[]]::new($f.Length); [void]$f.Read($b, 0, $b.Length); $f.Close(); $from = [Math]::Min($script:logStart, $b.Length)
   [Text.Encoding]::UTF8.GetString($b, $from, $b.Length - $from)
 }
+# Settings for the test Brim: Mehdi's, with these keys replaced. The clicks use the pill's layout,
+# and a test build must never update itself.
+function test_settings([string]$extra) {
+  $keys = 'toast_style|notch_edge|notch_x|shape|auto_download|auto_install|page|keep_history|open_on|phone_clipboard'
+  Set-Content $settings (($original -replace "(?m)^($keys)=.*\r?\n", '') + "shape=pill`nauto_download=0`nauto_install=0`n$extra") -NoNewline
+}
+# Addresses the test Brim listens on (TCP) or holds open (UDP) that aren't loopback.
+function open_to_lan {
+  $p = $script:proc.Id
+  @(Get-NetTCPConnection -OwningProcess $p -State Listen -ErrorAction SilentlyContinue) + @(Get-NetUDPEndpoint -OwningProcess $p -ErrorAction SilentlyContinue) |
+    Where-Object { $_.LocalAddress -notin '127.0.0.1', '::1' } | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort)" }
+}
 function launch([switch]$Pair) {
-  $env:BRIM_LOG = '1'; $env:BRIM_COMPANION_BIND = '127.0.0.1'
+  $env:BRIM_LOG = '1'; $env:BRIM_COMPANION_BIND = '127.0.0.1'; $env:BRIM_DATA = $data
   if ($Pair) { $env:BRIM_COMPANION_TEST = $linkFile } else { Remove-Item Env:BRIM_COMPANION_TEST -ErrorAction SilentlyContinue }
   # A Brim still on its way out holds the single-instance mutex, and the new one would quit.
   for ($try = 0; $try -lt 3; $try++) {
@@ -68,7 +81,7 @@ function launch([switch]$Pair) {
     Start-Sleep -Milliseconds 800
     if (-not $script:proc.HasExited) { break }
   }
-  Remove-Item Env:BRIM_LOG, Env:BRIM_COMPANION_BIND, Env:BRIM_COMPANION_TEST -ErrorAction SilentlyContinue
+  Remove-Item Env:BRIM_LOG, Env:BRIM_COMPANION_BIND, Env:BRIM_COMPANION_TEST, Env:BRIM_DATA -ErrorAction SilentlyContinue
   for ($i = 0; $i -lt 40 -and (window 'BrimWindow') -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250 }
   if ($script:proc.HasExited) { throw "Brim exited at once (code $($script:proc.ExitCode))" }
   Start-Sleep -Milliseconds 2000
@@ -183,8 +196,7 @@ try {
   $script:logStart = if (Test-Path $logFile) { (Get-Item $logFile).Length } else { 0 }
   Remove-Item $store, $linkFile -ErrorAction SilentlyContinue
   # The phone's toast shows in the notch; a real notification arriving mid-test could cover it.
-  $text = ($original -replace '(?m)^(toast_style|notch_edge|notch_x)=.*\r?\n', '') + "toast_style=notch`n"
-  Set-Content $settings $text -NoNewline
+  test_settings "toast_style=notch`n"
   launch -Pair
 
   'Pairing window'
@@ -193,6 +205,8 @@ try {
   check "Brim wrote the pairing link" ($link -like 'brim://pair?v=1&*')
   $pw = window 'BrimPairing'
   check "the pairing window is open" ($pw -ne [IntPtr]::Zero)
+  $lan = open_to_lan
+  check "while pairing, Brim listens on loopback only ($($lan -join ', '))" (-not $lan)
   Start-Sleep -Milliseconds 600
   if ($pw -ne [IntPtr]::Zero) {
     $bmp = shot $pw 'pairing'
@@ -221,9 +235,9 @@ try {
   if ($pw -ne [IntPtr]::Zero -and (window 'BrimPairing') -ne [IntPtr]::Zero) { shot (window 'BrimPairing') 'paired' | ForEach-Object Dispose }
   Start-Sleep -Milliseconds 2000
   check "the pairing window closed" ((window 'BrimPairing') -eq [IntPtr]::Zero)
-  $kept = if (Test-Path $store) { Get-Content $store -Raw } else { '' }
-  check "companion.txt keeps Brim's key and the phone" ($kept -match '(?m)^key=' -and $kept -match "(?m)^phone=$([regex]::Escape((b64 $script:me))) .+ Fake Pixel")
-  check "and not the pair key in the clear" (-not $kept.Contains((b64 $a.PairKey)))
+  $stored = if (Test-Path $store) { Get-Content $store -Raw } else { '' }
+  check "companion.txt keeps Brim's key and the phone" ($stored -match '(?m)^key=' -and $stored -match "(?m)^phone=$([regex]::Escape((b64 $script:me))) .+ Fake Pixel")
+  check "and not the pair key in the clear" (-not $stored.Contains((b64 $a.PairKey)))
   check "the log says paired" ((logged) -match 'companion: paired')
 
   'Messages'
@@ -290,12 +304,12 @@ try {
   hangup $d
 
   'Stage 2, Share clipboard on'
-  Remove-Item "$data\history.bin", "$data\emoji.txt" -ErrorAction SilentlyContinue
-  $text = ($original -replace '(?m)^(toast_style|notch_edge|notch_x|page|keep_history|open_on|phone_clipboard)=.*\r?\n', '') + "toast_style=bell`npage=5`nkeep_history=1`nopen_on=hover`nphone_clipboard=1`n"
-  Set-Content $settings $text -NoNewline
+  test_settings "toast_style=bell`npage=5`nkeep_history=1`nopen_on=hover`nphone_clipboard=1`n"
   launch
   $e = connect 'resume' $a.PairKey 'Fake Pixel' $all; $links += $e
   check "with Share clipboard on, caps include clip" ($e -and $e.Welcome.caps -contains 'clip')
+  $lan = open_to_lan
+  check "paired, Brim still listens on loopback only ($($lan -join ', '))" (-not $lan)
   if (-not $e) { throw 'the stage-2 phone could not resume' }
 
   # A reply from the notifications page, with the first emoji in the row.
@@ -303,14 +317,17 @@ try {
   Start-Sleep -Seconds 7
   $h = window 'BrimWindow'; $r = rect $h; $sc = ($r.r - $r.l) / 700; $cx = 350
   function point_dip($x, $y) { [F]::PostMessageW((window 'BrimWindow'), 0x0200, [IntPtr]0, [IntPtr](((([int]($y * $sc)) -band 0xFFFF) -shl 16) -bor (([int]($x * $sc)) -band 0xFFFF))) | Out-Null }
-  point_dip $cx 12; Start-Sleep -Milliseconds 400; point_dip $cx 14; Start-Sleep -Milliseconds 1500
-  shot $h 's2-1-page' | ForEach-Object Dispose
+  # The real pointer is somewhere else, so Windows tells Brim it left and the panel closes 250 ms
+  # later. Moves every 80 ms keep it open, as a pointer resting on it would.
+  function stay($x, $y, [int]$ms) { $end = [DateTime]::Now.AddMilliseconds($ms); do { point_dip $x $y; Start-Sleep -Milliseconds 80 } while ([DateTime]::Now -lt $end) }
   $row = 38 + 10.5
-  click_dip ($cx + 181) $row; Start-Sleep -Milliseconds 900; shot $h 's2-2-reply-open' | ForEach-Object Dispose
-  click_dip ($cx + 75) 79; Start-Sleep -Milliseconds 700; shot $h 's2-3-emoji-row' | ForEach-Object Dispose
-  click_dip ($cx - 117) 110; Start-Sleep -Milliseconds 300
-  foreach ($ch in ' see you'.ToCharArray()) { [F]::PostMessageW($h, 0x0102, [IntPtr][int]$ch, [IntPtr]1) | Out-Null; Start-Sleep -Milliseconds 15 }
-  Start-Sleep -Milliseconds 400; shot $h 's2-4-typed' | ForEach-Object Dispose
+  stay $cx 12 400; stay $cx 14 1500
+  shot $h 's2-1-page' | ForEach-Object Dispose
+  click_dip ($cx + 181) $row; stay ($cx + 181) $row 900; shot $h 's2-2-reply-open' | ForEach-Object Dispose
+  click_dip ($cx + 75) 79; stay ($cx + 75) 79 700; shot $h 's2-3-emoji-row' | ForEach-Object Dispose
+  click_dip ($cx - 117) 110; stay ($cx - 117) 110 300
+  foreach ($ch in ' see you'.ToCharArray()) { [F]::PostMessageW($h, 0x0102, [IntPtr][int]$ch, [IntPtr]1) | Out-Null; point_dip ($cx - 117) 110; Start-Sleep -Milliseconds 30 }
+  stay ($cx - 117) 110 400; shot $h 's2-4-typed' | ForEach-Object Dispose
   [F]::PostMessageW($h, 0x0100, [IntPtr]0x0D, [IntPtr]1) | Out-Null
   $act = expect $e 'action' 4000
   check "the reply reaches the phone as action 0 on its key" ($act -and $act.key -eq 'chat|reply' -and $act.i -eq 0)
@@ -380,15 +397,10 @@ try {
 } finally {
   foreach ($l in $links) { hangup $l }
   Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force
-  Set-Content $settings $original -NoNewline
-  if ($hadStore) { Set-Content $store $storeBackup -NoNewline } else { Remove-Item $store -ErrorAction SilentlyContinue }
-  foreach ($f in 'history.bin', 'emoji.txt', 'shelf.txt') {
-    if ($kept.ContainsKey($f)) { [IO.File]::WriteAllBytes("$data\$f", $kept[$f]) } else { Remove-Item "$data\$f" -ErrorAction SilentlyContinue }
-  }
-  if (Test-Path $shelfDir) { Get-ChildItem $shelfDir -Force | Where-Object { $_.Name -notin $shelfBefore } | Remove-Item -Force -Recurse }
   if ($null -ne $clipBefore) { Set-Clipboard $clipBefore } else { Set-Clipboard $null }
   Remove-Item $linkFile -ErrorAction SilentlyContinue
   "log:"; (logged) -split "`n" | Where-Object { $_ -match 'companion' } | ForEach-Object { "  $_" }
-  "settings.txt, companion.txt, history, emoji, shelf and clipboard text restored; shots in $out"
+  Remove-Item $data -Recurse -Force -ErrorAction SilentlyContinue
+  "the test's data folder removed and the clipboard's text put back; shots in $out"
 }
 if ($script:fails) { "$script:fails check(s) failed"; exit 1 } else { 'all checks passed' }
