@@ -126,6 +126,24 @@ pub const ID_MODULE_SLOT: u32 = 114;
 pub const ID_LYRICS_VIEW: u32 = 115;
 /// A Corners preset by its place in `Roundness::LABELS`; it also clears a radius of your own.
 pub const ID_ROUNDNESS_SET: u32 = 116;
+/// Empties the clipboard history.
+pub const ID_CLIPS_CLEAR: u32 = 117;
+/// Puts clipboard history entry `id - ID_CLIP` back on the clipboard; above the add-ons' ids.
+pub const ID_CLIP: u32 = 0x20000;
+/// The most clipboard entries listed.
+pub const CLIPS_SHOWN: usize = 12;
+
+/// A module as the window shows it.
+#[derive(Clone, Default)]
+pub struct ModuleView {
+    pub slot: Option<Slot>,
+    /// Its typed setting: what it asks for, and what's there now.
+    pub field: Option<(&'static str, String)>,
+    /// A line under its name when its face isn't enough (setup hints, what went wrong).
+    pub note: Option<String>,
+    /// The clipboard history, newest first.
+    pub clips: Option<Vec<String>>,
+}
 
 /// What the rows are built from, copied out of the app so the rows can be built (and tested)
 /// without it.
@@ -139,8 +157,8 @@ pub struct Snapshot {
     pub phone: Option<String>,
     /// The Add-ons page's items, as the add-on host lists them.
     pub addons: Vec<Item>,
-    /// Each module: its slot, and its typed setting (what it asks for, and what's there now).
-    pub modules: Vec<(Kind, Option<Slot>, Option<(&'static str, String)>)>,
+    /// Each module, in `Kind::ALL`'s order.
+    pub modules: Vec<(Kind, ModuleView)>,
     /// The bar's corner radius right now, DIPs, for the slider while the preset is in charge.
     pub corner_now: i32,
 }
@@ -159,6 +177,13 @@ fn choice(id: u32, icon: &'static str, label: &str, note: &str, labels: &[&str],
 
 fn button(id: u32, icon: &'static str, label: &str, note: &str, button: &str) -> Row {
     Row::Button { id, icon, label: label.into(), note: note.into(), button: button.into(), value: String::new() }
+}
+
+/// A clip on one short line: its first line, cut at 80 characters.
+fn one_line(s: &str) -> String {
+    let first = s.trim().lines().next().unwrap_or("");
+    let cut: String = first.chars().take(80).collect();
+    if cut.len() < s.trim().len() { format!("{cut}…") } else { cut }
 }
 
 fn group(name: &str) -> Row {
@@ -246,16 +271,27 @@ pub fn rows(section: Section, v: &Snapshot) -> Vec<Row> {
         ],
         Section::Modules => {
             let mut rows = vec![group("In the bar")];
-            for (i, (k, slot, field)) in v.modules.iter().enumerate() {
-                let index = match slot {
+            for (i, (k, m)) in v.modules.iter().enumerate() {
+                let index = match m.slot {
                     None => 0,
                     Some(Slot::Left) => 1,
                     Some(Slot::Right) => 2,
                 };
                 let labels = [Slot::label(None), Slot::label(Some(Slot::Left)), Slot::label(Some(Slot::Right))];
-                rows.push(Row::Choice { id: ID_MODULE_SLOT, icon: "\u{E771}", label: k.name().into(), note: k.hint().into(), options: opts(&labels), index, base: Some(i as i32 * 3) });
-                if let (Some(_), Some((ask, text))) = (slot, field) {
+                let note = m.note.clone().unwrap_or_else(|| k.hint().into());
+                rows.push(Row::Choice { id: ID_MODULE_SLOT, icon: "\u{E771}", label: k.name().into(), note, options: opts(&labels), index, base: Some(i as i32 * 3) });
+                if let (Some(_), Some((ask, text))) = (m.slot, &m.field) {
                     rows.push(Row::Field { kind: *k, label: format!("{} · {}", k.name(), ask), placeholder: (*ask).into(), text: text.clone() });
+                }
+            }
+            if let Some(clips) = v.modules.iter().find_map(|(_, m)| m.slot.and(m.clips.as_ref())) {
+                rows.push(group("Clipboard history"));
+                rows.push(Row::Info { icon: "\u{E72E}", label: "Kept in memory only, never saved; passwords are skipped".into(), note: String::new() });
+                for (i, clip) in clips.iter().take(CLIPS_SHOWN).enumerate() {
+                    rows.push(button(ID_CLIP + i as u32, "\u{E77F}", &one_line(clip), "", "Copy"));
+                }
+                if !clips.is_empty() {
+                    rows.push(button(ID_CLIPS_CLEAR, "\u{E74D}", "Clear the history", "", "Clear"));
                 }
             }
             rows
@@ -311,7 +347,6 @@ fn addon_rows(items: &[Item]) -> Vec<Row> {
                 Some(Row::Switch { note, .. } | Row::Choice { note, .. } | Row::Slider { note, .. } | Row::Button { note, .. } | Row::Info { note, .. }) if note.is_empty() => *note = n.clone(),
                 _ => rows.push(Row::Info { icon: "", label: n.clone(), note: String::new() }),
             },
-            Item::Label(l) => rows.push(group(l)),
             Item::Separator => {}
         }
     }
@@ -374,7 +409,13 @@ mod tests {
             update: Status::Idle,
             phone: None,
             addons: vec![Item::Header { id: 0, title: "Add-ons".into(), detail: "Each runs on its own".into() }, Item::Separator, Item::Toggle { id: 0x10000, icon: "\u{E713}", label: "Crosshair".into(), on: false }, Item::Note("1 MB".into())],
-            modules: Kind::ALL.iter().map(|&k| (k, (k == Kind::Weather).then_some(Slot::Left), (k == Kind::Weather).then(|| ("Place", "Lyon".to_string())))).collect(),
+            modules: Kind::ALL
+                .iter()
+                .map(|&k| {
+                    let weather = k == Kind::Weather;
+                    (k, ModuleView { slot: weather.then_some(Slot::Left), field: weather.then(|| ("Place", "Lyon".to_string())), ..Default::default() })
+                })
+                .collect(),
             corner_now: 8,
         }
     }
@@ -421,7 +462,23 @@ mod tests {
         assert_eq!(rows.iter().filter(|r| matches!(r, Row::Field { .. })).count(), 1);
     }
 
-    /// Every choice's current option is one it offers.
+    #[test]
+    fn the_clipboard_lists_its_clips_only_while_on() {
+        let mut v = snapshot();
+        let at = v.modules.iter().position(|(k, _)| *k == Kind::Clipboard).unwrap();
+        let m = &mut v.modules[at].1;
+        m.clips = Some(vec!["first line\nsecond".into(), "b".into()]);
+        m.note = Some("2 kept".into());
+        let copies = |v: &Snapshot| rows(Section::Modules, v).iter().filter(|r| matches!(r, Row::Button { id, .. } if (ID_CLIP..ID_CLIP + 99).contains(id))).count();
+        assert_eq!(copies(&v), 0);
+        v.modules[at].1.slot = Some(Slot::Right);
+        assert_eq!(copies(&v), 2);
+        let rows = rows(Section::Modules, &v);
+        assert!(rows.iter().any(|r| matches!(r, Row::Button { label, .. } if label == "first line…")));
+        assert!(rows.iter().any(|r| matches!(r, Row::Choice { note, .. } if note == "2 kept")));
+        assert!(rows.iter().any(|r| matches!(r, Row::Button { id: ID_CLIPS_CLEAR, .. })));
+    }
+
     #[test]
     fn a_radius_of_your_own_lights_no_preset() {
         let mut v = snapshot();
@@ -434,6 +491,7 @@ mod tests {
         assert_eq!(corners(&v), Some(Roundness::LABELS.len()));
     }
 
+    /// Every choice's current option is one it offers (or none, past the end).
     #[test]
     fn choices_are_in_range() {
         let v = snapshot();

@@ -466,8 +466,8 @@ impl Win {
         self.knobs.clear();
         STALE.with(|s| s.set(true));
         unsafe {
-            // Add-ons' memory and the phone's state change on their own.
-            if matches!(self.section(), Section::Addons | Section::Phone | Section::Updates) {
+            // Add-ons' memory, the phone's state and the clipboard history change on their own.
+            if matches!(self.section(), Section::Modules | Section::Addons | Section::Phone | Section::Updates) {
                 SetTimer(Some(self.hwnd), T_LIVE, 2000, None);
             } else {
                 let _ = KillTimer(Some(self.hwnd), T_LIVE);
@@ -1194,7 +1194,19 @@ impl App {
             update: crate::update::status(),
             phone: crate::companion::status(),
             addons: self.addons.page(),
-            modules: Kind::ALL.iter().map(|&k| (k, self.modules.slot(k), self.modules.get(k).and_then(|m| m.field()))).collect(),
+            modules: Kind::ALL
+                .iter()
+                .map(|&k| {
+                    let m = self.modules.get(k);
+                    let view = rows::ModuleView {
+                        slot: self.modules.slot(k),
+                        field: m.and_then(|m| m.field()),
+                        note: m.and_then(|m| m.note()),
+                        clips: m.and_then(|m| m.clips()).map(<[String]>::to_vec),
+                    };
+                    (k, view)
+                })
+                .collect(),
             corner_now,
         }
     }
@@ -1216,6 +1228,10 @@ impl App {
                 self.dirty = true;
             }
             rows::ID_LYRICS_VIEW => self.toggle_lyrics_view(),
+            rows::ID_CLIPS_CLEAR => self.studio_click(crate::studio::StudioHit::ClipsClear),
+            id if (rows::ID_CLIP..rows::ID_CLIP + rows::CLIPS_SHOWN as u32).contains(&id) => {
+                self.studio_click(crate::studio::StudioHit::Clip((id - rows::ID_CLIP) as usize))
+            }
             rows::ID_ROUNDNESS_SET => {
                 // Stand one before the pick, so the tray's own step lands on it and clears the radius.
                 let pick = (value.max(0) as usize).min(crate::shape::Roundness::LABELS.len() - 1);

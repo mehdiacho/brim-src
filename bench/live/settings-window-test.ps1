@@ -3,8 +3,10 @@
 # WM_SETTINGS to BrimWindow) and shoots every section. In the dark run it also makes two live
 # changes from the keyboard (the next shape, then the widest notch) and shoots the window with the
 # notch beside it, then the slimmed tray menu. Keys go only to Brim's own windows, by PostMessage.
+# -Clipboard also turns on the clipboard and mic modules, makes one test copy, and shoots the
+# Studio modules section scrolled down to the clipboard's list (the clipboard is put back after).
 # Shots land in bench\live\settings-window\. The cursor is put back and settings.txt restored.
-param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [string[]]$Themes = ('dark', 'light'))
+param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [string[]]$Themes = ('dark', 'light'), [switch]$Clipboard)
 if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -47,13 +49,14 @@ function key($vk) {
 }
 $data = "$env:LOCALAPPDATA\Brim"
 $settings = "$data\settings.txt"; $backup = Join-Path $PSScriptRoot 'settings.txt.bak'
-function start-brim($theme) {
+function start-brim($theme, [string[]]$extra = @()) {
   Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 1500
   # Notifications wait under a bell, so none covers the notch in the shots. banners=0 so a killed
   # test Brim can't leave other apps' Windows banners switched off. mascot=0, since the resting
   # mascot keeps its own size and would hide the width change.
   $keep = (Get-Content $backup) | Where-Object { $_ -notmatch '^(toast_style|lyrics_view|banners|mascot)=' }
-  $keep + 'toast_style=bell' + 'lyrics_view=0' + 'banners=0' + 'mascot=0' | Set-Content $settings
+  if ($extra) { $keep = $keep | Where-Object { $_ -notmatch '^modules=' } }
+  $keep + 'toast_style=bell' + 'lyrics_view=0' + 'banners=0' + 'mascot=0' + $extra | Set-Content $settings
   $env:BRIM_THEME = $theme
   Start-Process $Exe | Out-Null
   Remove-Item Env:BRIM_THEME
@@ -68,7 +71,14 @@ function open-settings {
   [W]::SetWindowPos((find 'BrimSettings'), [IntPtr](-1), 0, 0, 0, 0, 0x13) | Out-Null
   Start-Sleep -Milliseconds 800
 }
+function wheel($ticks) {
+  $h = find 'BrimSettings'; $r = rect $h
+  $at = [IntPtr]((([int](($r.T + $r.B) / 2)) -shl 16) -bor ([int](($r.L + $r.R) / 2) -band 0xFFFF))
+  for ($i = 0; $i -lt $ticks; $i++) { [W]::PostMessageW($h, 0x020A, [IntPtr](-120 -shl 16), $at) | Out-Null; Start-Sleep -Milliseconds 120 }   # WM_MOUSEWHEEL, down
+  Start-Sleep -Milliseconds 700
+}
 $cursor = New-Object W+POINT; [W]::GetCursorPos([ref]$cursor) | Out-Null
+$clip = if ($Clipboard) { Get-Clipboard -Raw }
 [W]::SetCursorPos(400, 900) | Out-Null
 Copy-Item $settings $backup -Force
 try {
@@ -105,7 +115,18 @@ try {
     [W]::SetCursorPos(400, 900) | Out-Null
     Start-Sleep -Milliseconds 500
   }
+  if ($Clipboard) {
+    start-brim $Themes[0] @('modules=mic:left,clipboard:right')
+    Set-Clipboard -Value "Brim settings test copy`nsecond line"; Start-Sleep -Milliseconds 800
+    open-settings
+    for ($i = 0; $i -lt 6; $i++) { key 0x28 }   # Down to Studio modules
+    Start-Sleep -Milliseconds 500
+    shot "$($Themes[0])-modules-notes"
+    wheel 12
+    shot "$($Themes[0])-modules-clipboard"
+  }
 } finally {
+  if ($Clipboard) { if ($clip) { Set-Clipboard -Value $clip } else { Set-Clipboard -Value $null } }
   [W]::SetCursorPos($cursor.X, $cursor.Y) | Out-Null
   # Every test Brim gone before settings.txt goes back, so none can save over it afterwards.
   $left = Get-Process brim -ErrorAction SilentlyContinue
