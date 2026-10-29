@@ -385,8 +385,10 @@ impl App {
     }
 
     /// The mascot lives in the resting notch only, and minimal mode keeps that notch small.
+    /// Studio modules win: while any is on, the bar shows them instead. The half-sun has no
+    /// bar for them, so it keeps its mascot.
     pub fn mascot_shown(&self) -> bool {
-        self.settings.mascot && !self.settings.minimal
+        self.settings.mascot && !self.settings.minimal && (self.shape() == Shape::Sun || self.modules.is_empty())
     }
 
     /// Fill the body and clip everything drawn after it to the outline, all at `opacity`. Pair

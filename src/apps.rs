@@ -99,8 +99,13 @@ fn link_activator(path: &Path) -> Option<(String, GUID)> {
 
 /// The app's icon from the Apps folder, premultiplied BGRA, `px` square.
 pub fn icon(aumid: &str, px: u32) -> Option<Vec<u8>> {
+    shell_icon(&format!("shell:AppsFolder\\{aumid}"), px)
+}
+
+/// The shell's icon for a path or a `shell:` name, premultiplied BGRA, `px` square.
+pub fn shell_icon(name: &str, px: u32) -> Option<Vec<u8>> {
     unsafe {
-        let item: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(format!("shell:AppsFolder\\{aumid}")), None).ok()?;
+        let item: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(name), None).ok()?;
         let bmp = item.GetImage(SIZE { cx: px as i32, cy: px as i32 }, SIIGBF_ICONONLY).ok()?;
         let pixels = bitmap_pixels(HGDIOBJ(bmp.0), px);
         let _ = DeleteObject(HGDIOBJ(bmp.0));
