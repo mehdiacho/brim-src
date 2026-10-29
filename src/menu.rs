@@ -33,6 +33,7 @@ const KNOB_R: f32 = 6.0;
 const T_ANIM: usize = 1;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
+#[derive(Clone)]
 pub enum Item {
     /// Name and version; clicking it returns its id.
     Header { id: u32, title: String, detail: String },
