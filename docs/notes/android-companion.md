@@ -20,6 +20,43 @@ Stage 3 is a plan.
 - **No copied code.** Phone Link, Nusa, KDE Connect and scrcpy are references for what is
   possible. scrcpy is Apache-2.0, so code taken from it would have to carry its licence and
   notices. The plan below doesn't need any of it.
+- **No adb for users** (#58). Someone who isn't technical installs the app, scans a QR code, and
+  everything works. They never turn on developer options, USB or wireless debugging, or install
+  adb. adb is for our tests only (`phone-test.ps1`, emulator installs). The next section says how
+  each stage keeps to that.
+
+## For everyone: no adb, developer options or wireless debugging
+
+Mehdi's requirement (2026-10-29, #58). Every stage is checked against it before it's built.
+
+- **Allowed:** the app's own screens, Android's ordinary permission prompts, and the Settings pages
+  Android itself links to (notification access, accessibility, "allow restricted settings").
+- **Not allowed:** anything that needs developer options, USB or wireless debugging, adb, root, or
+  a permission only adb can grant (`WRITE_SECURE_SETTINGS`, `pm grant` of a development
+  permission, silent installs). Bundling adb inside Brim doesn't help: the phone would still need
+  debugging turned on.
+- **Install:** the Play Store, or an APK link the pairing QR can open. A sideloaded APK asks the
+  user to allow installs from that source once. That's an ordinary prompt, but it's why a Play
+  listing is the smooth path (#49).
+
+**Stages 1 and 2, checked 2026-10-29.** Neither uses adb, and neither needs developer options.
+- Pairing: the phone's own camera reads the QR code, then a TCP link on the LAN. Typing the link
+  in by hand works when the camera can't.
+- Notifications, battery and now playing: notification access, turned on from a Settings page the
+  app opens.
+- Replies: the notification's own RemoteInput.
+- Clipboard: the share sheet, a quick-settings tile and a button in the app.
+- Files: the share sheet.
+- **One rough edge:** since Android 13, a *sideloaded* app's notification access is a "restricted
+  setting". The switch stays greyed out until the user taps **Allow restricted settings** in the
+  app's info page (⋮ menu). It's an ordinary Settings step, not a developer one, but the app
+  should walk users through it. Apps installed from the Play Store don't get this.
+- Our tests use adb to do what a user does by hand: install, open the pairing link, grant access,
+  post a notification, share a file. None of it is in the app.
+
+**Stage 3 and later.** Mirroring uses MediaProjection, and remote control uses an accessibility
+service the user turns on (see Stage 3). The idea of Brim speaking the adb protocol itself is
+dropped, because it needs wireless debugging.
 
 ## Pairing
 
@@ -317,9 +354,9 @@ on by the user.
   - Each gesture adds 20–50 ms.
 
   It's realistic for viewing the phone and doing taps, scrolls and typing. It isn't for games.
-- **The optional power path:** Brim speaks the adb wire protocol itself (wireless-debugging pairing
-  code, then TLS) and runs its own server, written from scratch, like scrcpy's. That gives shell
-  privileges with nothing installed except the companion. It's for later, and opt-in.
+- **No adb power path.** Brim speaking the adb wire protocol itself (a wireless-debugging pairing
+  code, then a shell-user server like scrcpy's) would give better input. It's dropped, because it
+  needs wireless debugging (#58).
 
 ## Repository layout
 
