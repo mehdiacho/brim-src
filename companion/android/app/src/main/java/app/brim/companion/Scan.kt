@@ -34,6 +34,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.barcode.BarcodeScannerOptions
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.common.InputImage
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.max
@@ -43,15 +48,29 @@ fun interface QrDecoder {
   fun decode(luma: ByteArray, width: Int, height: Int): String?
 }
 
+/** ML Kit's barcode reader with its model bundled in the app, so it needs no Play services (#49). */
+object MlKitQr : QrDecoder {
+  private val scanner by lazy { BarcodeScanning.getClient(BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()) }
+
+  /** Runs on the camera's thread, so it can wait for ML Kit's answer. */
+  override fun decode(luma: ByteArray, width: Int, height: Int): String? {
+    // NV21 is the brightness then the colour at a quarter size; grey colour is all a QR code needs.
+    val nv21 = luma.copyOf(width * height * 3 / 2)
+    nv21.fill(128.toByte(), width * height, nv21.size)
+    val image = InputImage.fromByteArray(nv21, width, height, 0, InputImage.IMAGE_FORMAT_NV21)
+    return Tasks.await(scanner.process(image)).firstNotNullOfOrNull { it.rawValue }
+  }
+}
+
 /**
  * "Scan the code on your PC" (#64): the camera, through Android's own permission prompt, until it
  * sees Brim's pairing code, which goes back to [MainActivity] for pairing. The camera is the
- * framework's Camera2, so the only library this needs is the decoder in [decoder].
+ * framework's Camera2, so the only library this needs is the decoder in [decoder]: ML Kit (#49).
  */
 class ScanActivity : ComponentActivity() {
   companion object {
-    /** What reads the codes; null hides the Scan button (see #49 for which one is used). */
-    var decoder: QrDecoder? = null
+    /** What reads the codes; null hides the Scan button. */
+    var decoder: QrDecoder? = MlKitQr
 
     const val EXTRA_LINK = "link"
     const val EXTRA_WHY = "why"

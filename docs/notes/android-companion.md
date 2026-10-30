@@ -76,8 +76,9 @@ dropped, because it needs wireless debugging.
 3. The phone reads the code in one of three ways:
    - **Scan the code on your PC** in the app (#64). Android's own camera prompt comes first. The
      camera is the framework's Camera2 (`Scan.kt`), and each frame's brightness goes to a QR
-     decoder. Which decoder to use (Google's code scanner, ZXing, ML Kit or our own) is the open
-     question in #49. Until it's settled, the button stays hidden.
+     decoder: ML Kit's barcode scanning with its model bundled, so it needs no Play services
+     (Mehdi's pick in #49, 2026-10-30). Its native library is 3-6 MB per ABI, so the build also
+     makes one APK per ABI (`app-arm64-v8a-*.apk` fits almost every phone) next to the universal one.
    - The phone's own camera app, which offers to open the `brim://pair` link that the companion
      registers for.
    - Pasting the link into the app.
@@ -478,7 +479,8 @@ and versioned in this doc.
     to that file. It reads the on-screen QR back with zxing (`bench/live/qr-decode.js`), then pairs
     as a phone and checks the toast, the dismiss, `removed`, media, a refused second pairing, a
     refused wrong key, and resume (including after a restart).
-- **App.** `gradlew assembleDebug testDebugUnitTest` with JDK 21 and the Android SDK.
+- **App.** `gradlew assembleDebug testDebugUnitTest` with JDK 21 and the Android SDK. The APKs are
+  `app-<abi>-debug.apk` and `app-universal-debug.apk` (#64).
   - Until junit is in the Gradle cache, `companion/android/jvm-checks/run.sh` runs CryptoTest and
     WireTest on the plain JVM. It uses the Kotlin compiler from the Gradle cache and a small JUnit
     stand-in. Run it with the sandbox off.
