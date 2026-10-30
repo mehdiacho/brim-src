@@ -80,6 +80,8 @@ pub const WM_PHONE: u32 = WM_APP + 31;
 /// Open the settings window: from the open notch's gear, or from Brim started a second time
 /// (its Start menu entry).
 pub const WM_SETTINGS: u32 = WM_APP + 40;
+/// Open the feedback window; used by the live test.
+pub const WM_FEEDBACK: u32 = WM_APP + 41;
 
 // Lives in Win32_UI_Controls, which is otherwise unneeded.
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -2332,6 +2334,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_SETTINGS => {
             crate::settings_app::open();
+            Some(())
+        }
+        WM_FEEDBACK => {
+            crate::feedback::open();
             Some(())
         }
         WM_HOTKEY if wp.0 as i32 == crate::reach::HOTKEY_ID => {
