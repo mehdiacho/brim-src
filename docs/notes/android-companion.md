@@ -197,6 +197,9 @@ Phone → Brim:
 | *chunk* (binary) | `0x01`, `id` (u32 BE), `offset` (u64 BE), then the data (at most 256 KiB; the app sends 64 KiB) | 2 |
 | `file_end` | `id`: that was all of it | 2 |
 | `file_cancel` | `id`: giving up | 2 |
+| `hello` (control centre adds) | `settings` in `caps` | 2, `settings` cap (#56) |
+| `settings_get` | the app's screen shows Brim's settings: send them, and again after every change | 2, only if Brim lists `settings` |
+| `set` | `id` (a row's id), `value` (a switch's wanted state 1/0, a choice's option index, or a slider's value) | 2, only if Brim lists `settings` |
 
 Brim → phone:
 
@@ -214,6 +217,7 @@ Brim → phone:
 | `file_ok` | `id`: go ahead | 2 |
 | `file_no` | `id`, `why`: refused or failed; any partial file is gone | 2 |
 | `file_done` | `id`: it's on the shelf | 2 |
+| `settings` | `sections`: `[{name, rows: [{k, id, label, note, …}]}]`, where `k` is `group`, `info`, `switch` (`on`), `choice` (`options`, `index`) or `slider` (`min`, `max`, `step`, `value`) | 2, after `settings_get` and after each change while the phone watches |
 
 A binary frame's plaintext starts with a byte below `0x20`; a JSON frame's always starts with `{`.
 Only `0x01` (a file chunk) exists.
@@ -299,6 +303,38 @@ Only `0x01` (a file chunk) exists.
   - The file then lands on the shelf like a drop: the shelf page opens and the mascot cheers.
   - Files from the PC to the phone (dragging from the shelf onto a phone tile) are left for later.
 
+## Control centre (#56, built 2026-10-29)
+
+The app is also the PC notch's control centre. Branch `claude/android-control-centre`, on top of
+stage 2 and the settings window (#55).
+
+- **Brim's settings from the phone.** A "Brim on your PC" card shows the same sections and rows as
+  Brim's settings window, each section opening on a tap. Switches, choices (radio rows) and sliders
+  (sent once on release) go out as `set`. The card shows what Brim sends back, so the PC is always
+  the source of truth.
+  - Brim builds the message from the settings window's own rows (`settings_app::rows`), so a new
+    setting shows on the phone with no app change. Buttons and text fields are never sent or
+    accepted. That keeps Forget phone, Pair, Check for updates and the feedback box on the PC.
+  - Brim checks every `set` against the current rows (`companion/remote.rs`): a known id, an
+    in-range option, a slider value clamped and snapped to its step. Then it applies it through the
+    settings window's own command path, so the tray, the window and the phone never disagree.
+  - Brim resends `settings` after every change from anywhere while the phone watches (it asked
+    with `settings_get` on this connection).
+- **What the phone sends.** A "This phone sends" card: switches for notifications and now playing
+  (on at first, kept on the phone). Turning notifications off clears the ones Brim shows. Turning
+  now playing off tells Brim nothing is playing. The battery always goes. The clipboard's switch
+  is Brim's Share clipboard, under Phone.
+- **Permissions.** Each permission is a switch that opens Android's own page for it, because an app
+  can't grant or revoke these itself, and none needs developer options (#58):
+  - notification access: this app's own switch on Android 11+. On a sideloaded install on
+    Android 13+ it also explains **Allow restricted settings**, with an App info button;
+  - running in the background (battery optimisation);
+  - screen capture and accessibility: listed, and asked for when mirroring arrives.
+- **Tested:** `remote.rs` unit tests; `fake-phone.ps1` (settings_get, set, buttons refused);
+  `phone-test.ps1` on the emulator, where the app's screen asks for the settings and opens a
+  section. Its tap-a-switch check (open Notch, flip Flared ears, settings.txt changes) is queued
+  with the tester.
+
 ## Stage 3: screen mirroring
 
 **Plan update (2026-10-28).** Nothing is built. Stage 3 should arrive as a `mirror` cap on both
@@ -364,7 +400,10 @@ on by the user.
 companion/android/        Kotlin + Jetpack Compose app (Gradle 9.6, AGP 9.2, Kotlin 2.4,
                           compileSdk 37, minSdk 29), package app.brim.companion
   app/src/main/java/app/brim/companion/
-    MainActivity.kt         pairing (camera link or paste), status, notification access
+    MainActivity.kt         pairing (camera link or paste), status, and the cards below
+    ControlCentre.kt        the Brim-on-your-PC, This-phone-sends and Permissions cards (#56)
+    Remote.kt               Brim's settings from the phone: settings_get, set, parsing
+    Sync.kt                 what the phone sends (notifications, now playing)
     Link.kt                 connection: handshake, sealed frames, reconnect, mDNS fallback
     Crypto.kt               P-256, HKDF, AES-GCM (javax.crypto only)
     Pairing.kt              the brim://pair link, the stored pairing (sealed by the Keystore)
@@ -385,6 +424,7 @@ src/companion/            Brim side, off unless paired
   wire.rs                   versions and caps, chunk frames, clipboard limits
   clip.rs                   the shared clipboard, PC side
   files.rs                  files from the phone into the shelf folder
+  remote.rs                 Brim's settings for the phone, and checking its `set`
 bench/live/fake-phone.ps1 a pwsh "phone" that pairs and sends notifications, for live tests
 bench/live/phone-test.ps1 the same end to end with the real app on a phone over adb
 ```

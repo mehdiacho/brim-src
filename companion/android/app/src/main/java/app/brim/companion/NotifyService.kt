@@ -62,6 +62,8 @@ class NotifyService : NotificationListenerService() {
       sendBattery()
       sendMedia()
     }
+    Sync.load(this)
+    Sync.onChanged = ::syncChanged
     registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
     val msm = getSystemService(MediaSessionManager::class.java)
     val me = ComponentName(this, NotifyService::class.java)
@@ -76,6 +78,7 @@ class NotifyService : NotificationListenerService() {
   override fun onListenerDisconnected() {
     Link.handler = null
     Link.onConnected = null
+    Sync.onChanged = null
     runCatching { unregisterReceiver(battery) }
     runCatching { getSystemService(MediaSessionManager::class.java).removeOnActiveSessionsChangedListener(sessions) }
     media?.unregisterCallback(playback)
@@ -86,8 +89,14 @@ class NotifyService : NotificationListenerService() {
     if (!worthSending(sbn)) return
     shown[sbn.key] = sbn
     // A chat updating to show the reply just sent isn't news: keep it for actions, don't send it.
-    if (lastIsMine(sbn.notification)) return
+    if (lastIsMine(sbn.notification) || !Sync.notifications) return
     Link.send(describe(sbn))
+  }
+
+  /** A sync switch changed: what's off is cleared from Brim, what's on is sent again. */
+  private fun syncChanged() {
+    if (!Sync.notifications) shown.keys.forEach { Link.send(JSONObject().put("t", "removed").put("key", it)) }
+    sendMedia()
   }
 
   /** The newest message in a chat notification is the user's own (a reply from Brim or the phone). */
@@ -184,7 +193,8 @@ class NotifyService : NotificationListenerService() {
     val meta = c?.metadata
     val state = c?.playbackState
     val msg = JSONObject().put("t", "media")
-    if (meta != null) {
+    // With media sync off, Brim is told nothing is playing.
+    if (meta != null && Sync.media) {
       msg.put("title", meta.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty())
         .put("artist", meta.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty())
         .put("album", meta.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty())

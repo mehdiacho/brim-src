@@ -235,6 +235,7 @@ object Link {
             "caps" -> brimCaps = Wire.caps(msg)
             "file_ok", "file_no", "file_done" -> Files.fromBrim(msg)
             "clip" -> Clip.fromBrim(context, msg)
+            "settings" -> Remote.fromBrim(msg)
             else -> handler?.invoke(msg)
           }
         }
@@ -243,6 +244,7 @@ object Link {
         generation++
         brimCaps = emptySet()
         Files.linkLost()
+        Remote.linkLost()
         if (e is IOException) throw e
         throw IOException(e)
       }

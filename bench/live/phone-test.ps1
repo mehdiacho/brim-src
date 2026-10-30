@@ -102,6 +102,22 @@ function click_dip($x, $y) {
 }
 function listening { ((adb shell dumpsys notification) -split 'Live notification listeners')[1] -split 'Snoozed' | Select-Object -First 1 | Select-String -Quiet $pkg }
 # Live notifications only: dumpsys also lists removed ones in its archive.
+# Tap the middle of the first on-screen view whose text matches $pattern, scrolling down for it if need be.
+function tap_text($pattern) {
+  for ($i = 0; $i -lt 6; $i++) {
+    adb shell uiautomator dump /data/local/tmp/brim-ui.xml | Out-Null
+    $xml = [xml](adb shell cat /data/local/tmp/brim-ui.xml)
+    $node = $xml.SelectNodes('//node') | Where-Object { $_.text -match $pattern } | Select-Object -First 1
+    if ($node -and $node.bounds -match '\[(\d+),(\d+)\]\[(\d+),(\d+)\]') {
+      adb shell input tap ([int](([int]$Matches[1] + [int]$Matches[3]) / 2)) ([int](([int]$Matches[2] + [int]$Matches[4]) / 2)) | Out-Null
+      Start-Sleep -Milliseconds 800
+      return $true
+    }
+    adb shell input swipe 500 1500 500 700 300 | Out-Null
+    Start-Sleep -Milliseconds 600
+  }
+  $false
+}
 function on_phone { (adb shell cmd notification list) -match '\|brimtest\|' }
 
 if ($Apk) {
@@ -226,6 +242,17 @@ try {
     check "one new file, whole ($($new.Name -join ', '))" ($new.Count -eq 1 -and [Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes($new[0].FullName), $bytes))
     check "with the Mark of the Web" ($new.Count -eq 1 -and (Get-Content $new[0].FullName -Stream Zone.Identifier -ErrorAction SilentlyContinue) -contains 'ZoneId=3')
   }
+
+  # The app's own screen shows Brim's settings (#56): open Notch, flip Flared ears, see it land.
+  adb shell am start -n "$pkg/.MainActivity" | Out-Null
+  check "the app's screen asks Brim for its settings" (wait_log 'companion: settings asked for' 10)
+  $earsBefore = [regex]::Match((Get-Content $settings -Raw), '(?m)^ears=(\d)').Groups[1].Value
+  check "the Notch section opens" (tap_text '^. Notch$')
+  check "and Flared ears changes on the PC" ((tap_text '^Flared ears$') -and (wait_log 'companion: setting \d+ changed from the phone' 10))
+  Start-Sleep -Milliseconds 500
+  $earsAfter = [regex]::Match((Get-Content $settings -Raw), '(?m)^ears=(\d)').Groups[1].Value
+  check "settings.txt has the new value (ears $earsBefore -> $earsAfter)" ($earsAfter -ne '' -and $earsAfter -ne $earsBefore)
+  phone_shot 'control-centre'
   check "Brim is still running" (-not $script:proc.HasExited)
 } finally {
   adb shell cmd notification disallow_listener $listener | Out-Null
@@ -233,7 +260,7 @@ try {
   if ($port) { adb reverse --remove "tcp:$port" | Out-Null }
   Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force
   if ($null -ne $clipBefore) { Set-Clipboard $clipBefore } else { Set-Clipboard $null }
-  adb shell rm -f $phoneFile /data/local/tmp/brim-phone-test.bin | Out-Null
+  adb shell rm -f $phoneFile /data/local/tmp/brim-phone-test.bin /data/local/tmp/brim-ui.xml | Out-Null
   Remove-Item $linkFile, "$out\brim-phone-test.bin" -ErrorAction SilentlyContinue
   "log:"; (logged) -split "`n" | Where-Object { $_ -match 'companion' } | ForEach-Object { "  $_" }
   Remove-Item $data -Recurse -Force -ErrorAction SilentlyContinue

@@ -14,8 +14,8 @@ import java.nio.ByteBuffer
 object Wire {
   const val VERSION = 2
 
-  /** What this app takes from Brim. */
-  val CAPS = listOf("reply", "clip", "file")
+  /** What this app takes from Brim. `settings`: Brim's settings, changed from the phone. */
+  val CAPS = listOf("reply", "clip", "file", "settings")
 
   /** The first byte of a binary frame; JSON frames always start with `{`. */
   const val CHUNK: Byte = 1

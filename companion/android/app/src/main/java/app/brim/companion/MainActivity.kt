@@ -2,7 +2,6 @@ package app.brim.companion
 
 import android.content.Intent
 import android.os.Bundle
-import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -32,11 +31,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.core.app.NotificationManagerCompat
 
-/** Pairing (from a scanned `brim://pair` link, or one pasted in), the link's state, and notification access. */
+/** Pairing (from a scanned `brim://pair` link, or one pasted in), the link's state, Brim's settings, and permissions. */
 class MainActivity : ComponentActivity() {
   private var access by mutableStateOf(false)
+  private var unrestricted by mutableStateOf(false)
   private var message by mutableStateOf<String?>(null)
 
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -57,8 +56,11 @@ class MainActivity : ComponentActivity() {
 
   override fun onResume() {
     super.onResume()
-    access = NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
+    access = Permissions.hasAccess(this)
+    unrestricted = Permissions.unrestricted(this)
+    Sync.load(this)
     Link.start(this)
+    Remote.open()
   }
 
   /** The phone's camera read Brim's QR code and opened its link here. */
@@ -103,24 +105,19 @@ class MainActivity : ComponentActivity() {
               Text("What you copy on the PC lands here. To send this phone's clipboard, use the button, the Clipboard to PC tile, or share text to Send to PC.")
               Button(onClick = { Toast.makeText(this@MainActivity, Clip.send(Clip.current(this@MainActivity)), Toast.LENGTH_SHORT).show() }) { Text("Send clipboard to PC") }
             } else {
-              Text("To share the clipboard, turn on Share clipboard in Brim's tray menu, under Phone.")
+              Text("To share the clipboard, turn on Share clipboard under Phone in Brim's settings, below or on the PC.")
             }
             if (Link.has("file")) Text("Share files to Send to PC and they land on Brim's shelf.")
           }
         }
       }
 
-      if (!access) {
-        Card(Modifier.fillMaxWidth()) {
-          Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Let Brim see your notifications", style = MaterialTheme.typography.titleMedium)
-            Text("They go only to your paired PC, encrypted, over your Wi-Fi. Nothing goes to the internet.")
-            Button(onClick = { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) { Text("Open notification access") }
-          }
-        }
-      }
+      val paired = Link.status !is Status.NotPaired && Link.status !is Status.Failed
+      if (paired) PcSettingsCard()
+      if (paired) SyncCard(this@MainActivity)
+      PermissionsCard(this@MainActivity, access, unrestricted)
 
-      if (Link.status is Status.NotPaired || Link.status is Status.Failed) {
+      if (!paired) {
         Card(Modifier.fillMaxWidth()) {
           Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Pair with your PC", style = MaterialTheme.typography.titleMedium)
