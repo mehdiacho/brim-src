@@ -24,7 +24,6 @@ const PAD: f32 = 6.0;
 const HEADER: f32 = 54.0;
 const ITEM: f32 = 34.0;
 const SEPARATOR: f32 = 9.0;
-const LABEL: f32 = 26.0;
 const NOTE: f32 = 20.0;
 /// A slider's track: its length, and how far its right end sits in from the row's.
 const TRACK_W: f32 = 104.0;
@@ -45,7 +44,6 @@ pub enum Item {
     /// A value from `min` to `max` in steps of `step`, dragged along a track or stepped with the
     /// arrow keys, showing the value on the right.
     Slider { id: u32, icon: &'static str, label: String, min: i32, max: i32, step: i32, value: i32 },
-    Label(&'static str),
     /// A line of small dim text under the row above, e.g. what an add-on costs.
     Note(String),
     Separator,
@@ -56,7 +54,6 @@ impl Item {
         match self {
             Item::Header { .. } => HEADER,
             Item::Action { .. } | Item::Toggle { .. } | Item::Choice { .. } | Item::Slider { .. } => ITEM,
-            Item::Label(_) => LABEL,
             Item::Note(_) => NOTE,
             Item::Separator => SEPARATOR,
         }
@@ -344,9 +341,6 @@ impl Menu {
                     c.fill(rect(kx - KNOB_R, cy - KNOB_R, 2.0 * KNOB_R, 2.0 * KNOB_R), KNOB_R, ui::TEXT);
                     let shown = if *value > 0 && *min < 0 { format!("+{value}") } else if *value < 0 { format!("\u{2212}{}", -value) } else { "0".into() };
                     c.text(&shown, flush, rect(right - TRACK_END + 4.0, top, TRACK_END - 12.0, h), ui::MIST);
-                }
-                Item::Label(text) => {
-                    c.text(&text.to_uppercase(), small, rect(PAD + 14.0, top + 4.0, right - PAD - 20.0, h - 4.0), ui::MIST);
                 }
                 Item::Note(text) => {
                     c.text(text, small, rect(PAD + 44.0, top - 6.0, right - PAD - 52.0, h), ui::MIST);

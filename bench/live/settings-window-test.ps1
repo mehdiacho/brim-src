@@ -3,8 +3,12 @@
 # WM_SETTINGS to BrimWindow) and shoots every section. In the dark run it also makes two live
 # changes from the keyboard (the next shape, then the widest notch) and shoots the window with the
 # notch beside it, then the slimmed tray menu. Keys go only to Brim's own windows, by PostMessage.
+# -Clipboard also turns on the clipboard and mic modules, makes test copies, shoots the
+# Studio modules section scrolled down to the clipboard's list, and checks that a Copy row puts back
+# the entry it shows after the list has moved (text on the clipboard is put back after;
+# anything else can't be, and the output says so).
 # Shots land in bench\live\settings-window\. The cursor is put back and settings.txt restored.
-param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [string[]]$Themes = ('dark', 'light'))
+param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [string[]]$Themes = ('dark', 'light'), [switch]$Clipboard)
 if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -20,6 +24,7 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+  [DllImport("user32.dll")] public static extern bool IsClipboardFormatAvailable(uint f);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint f);
 }
 '@
@@ -47,13 +52,14 @@ function key($vk) {
 }
 $data = "$env:LOCALAPPDATA\Brim"
 $settings = "$data\settings.txt"; $backup = Join-Path $PSScriptRoot 'settings.txt.bak'
-function start-brim($theme) {
+function start-brim($theme, [string[]]$extra = @()) {
   Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep -Milliseconds 1500
   # Notifications wait under a bell, so none covers the notch in the shots. banners=0 so a killed
   # test Brim can't leave other apps' Windows banners switched off. mascot=0, since the resting
   # mascot keeps its own size and would hide the width change.
   $keep = (Get-Content $backup) | Where-Object { $_ -notmatch '^(toast_style|lyrics_view|banners|mascot)=' }
-  $keep + 'toast_style=bell' + 'lyrics_view=0' + 'banners=0' + 'mascot=0' | Set-Content $settings
+  if ($extra) { $keep = $keep | Where-Object { $_ -notmatch '^modules=' } }
+  $keep + 'toast_style=bell' + 'lyrics_view=0' + 'banners=0' + 'mascot=0' + $extra | Set-Content $settings
   $env:BRIM_THEME = $theme
   Start-Process $Exe | Out-Null
   Remove-Item Env:BRIM_THEME
@@ -68,7 +74,16 @@ function open-settings {
   [W]::SetWindowPos((find 'BrimSettings'), [IntPtr](-1), 0, 0, 0, 0, 0x13) | Out-Null
   Start-Sleep -Milliseconds 800
 }
+function wheel($ticks) {
+  $h = find 'BrimSettings'; $r = rect $h
+  $at = [IntPtr]((([int](($r.T + $r.B) / 2)) -shl 16) -bor ([int](($r.L + $r.R) / 2) -band 0xFFFF))
+  for ($i = 0; $i -lt $ticks; $i++) { [W]::PostMessageW($h, 0x020A, [IntPtr](-120 -shl 16), $at) | Out-Null; Start-Sleep -Milliseconds 120 }   # WM_MOUSEWHEEL, down
+  Start-Sleep -Milliseconds 700
+}
 $cursor = New-Object W+POINT; [W]::GetCursorPos([ref]$cursor) | Out-Null
+# Only text can be put back, so it's saved only when the clipboard holds text (CF_UNICODETEXT).
+$clipText = $Clipboard -and [W]::IsClipboardFormatAvailable(13)
+$clip = if ($clipText) { Get-Clipboard -Raw }
 [W]::SetCursorPos(400, 900) | Out-Null
 Copy-Item $settings $backup -Force
 try {
@@ -105,6 +120,31 @@ try {
     [W]::SetCursorPos(400, 900) | Out-Null
     Start-Sleep -Milliseconds 500
   }
+  if ($Clipboard) {
+    start-brim $Themes[0] @('modules=mic:left,clipboard:right')
+    Set-Clipboard -Value "Brim settings test copy`nsecond line"; Start-Sleep -Milliseconds 800
+    open-settings
+    for ($i = 0; $i -lt 6; $i++) { key 0x28 }   # Down to Studio modules
+    Start-Sleep -Milliseconds 500
+    shot "$($Themes[0])-modules-notes"
+    wheel 12
+    shot "$($Themes[0])-modules-clipboard"
+    # A Copy row puts back the entry it shows, and the keyboard stays on that entry when the list
+    # moves: with B, A listed, focus A's row, copy C "from another app" (the list is now C, B, A,
+    # and A's row one further down), and press Enter. Going by place, that would put back B.
+    Set-Clipboard -Value 'Brim test A'; Start-Sleep -Milliseconds 800
+    Set-Clipboard -Value 'Brim test B'; Start-Sleep -Milliseconds 800
+    key 0x27                                     # Right: onto the first row
+    for ($i = 0; $i -lt 12; $i++) { key 0x28 }   # Down past the 11 modules and B, onto A
+    shot "$($Themes[0])-modules-copy-focus"
+    Set-Clipboard -Value 'Brim test C'; Start-Sleep -Milliseconds 800
+    shot "$($Themes[0])-modules-copy-moved"
+    key 0x0D                                     # Enter
+    Start-Sleep -Milliseconds 800
+    $got = Get-Clipboard -Raw
+    "copy check: the clipboard holds '$got' (want 'Brim test A'): $(if ($got -eq 'Brim test A') { 'PASS' } else { 'FAIL' })"
+    shot "$($Themes[0])-modules-copy-after"
+  }
 } finally {
   [W]::SetCursorPos($cursor.X, $cursor.Y) | Out-Null
   # Every test Brim gone before settings.txt goes back, so none can save over it afterwards.
@@ -113,4 +153,11 @@ try {
   Copy-Item $backup $settings -Force
   if ((Get-FileHash $settings).Hash -ne (Get-FileHash $backup).Hash) { 'settings.txt was NOT restored; the backup is kept at ' + $backup }
   else { Remove-Item $backup; 'settings.txt restored' }
+  # Last, and on its own, so a clipboard that won't open can't stop the steps above.
+  if ($Clipboard) {
+    try {
+      if ($clipText) { Set-Clipboard -Value $clip; 'clipboard text restored' }
+      else { 'clipboard not restored: it held no text before the test, so it now holds the test copy' }
+    } catch { "clipboard not restored: $_" }
+  }
 }

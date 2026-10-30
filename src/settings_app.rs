@@ -466,8 +466,8 @@ impl Win {
         self.knobs.clear();
         STALE.with(|s| s.set(true));
         unsafe {
-            // Add-ons' memory and the phone's state change on their own.
-            if matches!(self.section(), Section::Addons | Section::Phone | Section::Updates) {
+            // Add-ons' memory, the phone's state and the clipboard history change on their own.
+            if matches!(self.section(), Section::Modules | Section::Addons | Section::Phone | Section::Updates) {
                 SetTimer(Some(self.hwnd), T_LIVE, 2000, None);
             } else {
                 let _ = KillTimer(Some(self.hwnd), T_LIVE);
@@ -482,7 +482,20 @@ impl Win {
         }
         let Some(snap) = App::with(|a| a.settings_snapshot()) else { return };
         STALE.with(|s| s.set(false));
+        // The keyboard stays on the same clipboard entry when the list moves under it.
+        let held = match self.focus {
+            Focus::Row(r) => match self.rows.get(r) {
+                Some(Row::Button { id: rows::ID_CLIP, send, .. }) => Some(*send),
+                _ => None,
+            },
+            Focus::Nav => None,
+        };
         self.rows = rows::rows(self.section(), &snap);
+        if let Some(key) = held
+            && let Some(r) = self.rows.iter().position(|r| matches!(r, Row::Button { id: rows::ID_CLIP, send, .. } if *send == key))
+        {
+            self.focus = Focus::Row(r);
+        }
         // Switches keep their springs, so a flip animates; new ones start where they are.
         self.knobs.resize_with(self.rows.len(), || Spring::new(0.0, preset::FAST));
         let first = self.laid.is_empty();
@@ -684,7 +697,8 @@ impl Win {
     fn activate(&mut self, after: &mut After) {
         let Focus::Row(r) = self.focus else { return };
         match self.rows.get(r) {
-            Some(Row::Switch { id, .. } | Row::Button { id, .. }) => after.sends.push((*id, 0)),
+            Some(Row::Switch { id, .. }) => after.sends.push((*id, 0)),
+            Some(Row::Button { id, send, .. }) => after.sends.push((*id, *send)),
             Some(Row::Choice { index, options, .. }) => {
                 let next = (index + 1) % options.len();
                 self.pick(r, next, after);
@@ -1194,7 +1208,20 @@ impl App {
             update: crate::update::status(),
             phone: crate::companion::status(),
             addons: self.addons.page(),
-            modules: Kind::ALL.iter().map(|&k| (k, self.modules.slot(k), self.modules.get(k).and_then(|m| m.field()))).collect(),
+            modules: Kind::ALL
+                .iter()
+                .map(|&k| {
+                    let m = self.modules.get(k);
+                    let view = rows::ModuleView {
+                        slot: self.modules.slot(k),
+                        field: m.and_then(|m| m.field()),
+                        note: m.and_then(|m| m.note()),
+                        // Only what the list shows: a short preview of each, wiped when the view goes.
+                        clips: m.and_then(|m| m.clips()).map(|c| rows::Clips(c.iter().take(rows::CLIPS_SHOWN).map(|t| (crate::modules::clipboard::key(t), rows::one_line(t))).collect())),
+                    };
+                    (k, view)
+                })
+                .collect(),
             corner_now,
         }
     }
@@ -1216,6 +1243,13 @@ impl App {
                 self.dirty = true;
             }
             rows::ID_LYRICS_VIEW => self.toggle_lyrics_view(),
+            rows::ID_CLIPS_CLEAR => self.studio_click(crate::studio::StudioHit::ClipsClear),
+            rows::ID_CLIP => {
+                let hwnd = self.hwnd;
+                if let Some(c) = self.modules.get_mut(Kind::Clipboard).and_then(|m| m.clipboard()) {
+                    c.restore_key(value as u32, hwnd);
+                }
+            }
             rows::ID_ROUNDNESS_SET => {
                 // Stand one before the pick, so the tray's own step lands on it and clears the radius.
                 let pick = (value.max(0) as usize).min(crate::shape::Roundness::LABELS.len() - 1);
