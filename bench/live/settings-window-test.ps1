@@ -129,16 +129,17 @@ try {
     shot "$($Themes[0])-modules-notes"
     wheel 12
     shot "$($Themes[0])-modules-clipboard"
-    # A Copy row puts back the entry it shows, even when the list moved before the window redrew:
-    # with B, A listed, focus A's row, copy C "from another app", and press Enter before the
-    # repaint (a posted key goes ahead of WM_PAINT). Going by place, that row would now be B.
+    # A Copy row puts back the entry it shows, and the keyboard stays on that entry when the list
+    # moves: with B, A listed, focus A's row, copy C "from another app" (the list is now C, B, A,
+    # and A's row one further down), and press Enter. Going by place, that would put back B.
     Set-Clipboard -Value 'Brim test A'; Start-Sleep -Milliseconds 800
     Set-Clipboard -Value 'Brim test B'; Start-Sleep -Milliseconds 800
     key 0x27                                     # Right: onto the first row
     for ($i = 0; $i -lt 12; $i++) { key 0x28 }   # Down past the 11 modules and B, onto A
     shot "$($Themes[0])-modules-copy-focus"
-    Set-Clipboard -Value 'Brim test C'; Start-Sleep -Milliseconds 30
-    [W]::PostMessageW((find 'BrimSettings'), 0x0100, [IntPtr]0x0D, [IntPtr]1) | Out-Null   # Enter
+    Set-Clipboard -Value 'Brim test C'; Start-Sleep -Milliseconds 800
+    shot "$($Themes[0])-modules-copy-moved"
+    key 0x0D                                     # Enter
     Start-Sleep -Milliseconds 800
     $got = Get-Clipboard -Raw
     "copy check: the clipboard holds '$got' (want 'Brim test A'): $(if ($got -eq 'Brim test A') { 'PASS' } else { 'FAIL' })"

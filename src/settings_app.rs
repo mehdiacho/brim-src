@@ -482,7 +482,20 @@ impl Win {
         }
         let Some(snap) = App::with(|a| a.settings_snapshot()) else { return };
         STALE.with(|s| s.set(false));
+        // The keyboard stays on the same clipboard entry when the list moves under it.
+        let held = match self.focus {
+            Focus::Row(r) => match self.rows.get(r) {
+                Some(Row::Button { id: rows::ID_CLIP, send, .. }) => Some(*send),
+                _ => None,
+            },
+            Focus::Nav => None,
+        };
         self.rows = rows::rows(self.section(), &snap);
+        if let Some(key) = held
+            && let Some(r) = self.rows.iter().position(|r| matches!(r, Row::Button { id: rows::ID_CLIP, send, .. } if *send == key))
+        {
+            self.focus = Focus::Row(r);
+        }
         // Switches keep their springs, so a flip animates; new ones start where they are.
         self.knobs.resize_with(self.rows.len(), || Spring::new(0.0, preset::FAST));
         let first = self.laid.is_empty();
