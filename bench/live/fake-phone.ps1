@@ -163,7 +163,8 @@ function hangup($L) { if ($L) { $L.Tcp.Dispose() } }
 # Brim hung up on this link (rather than just being quiet).
 function closed($L) {
   $L.S.ReadTimeout = 1500
-  try { $L.S.Read([byte[]]::new(1), 0, 1) -eq 0 } catch { $_.Exception.InnerException.SocketErrorCode -ne 'TimedOut' }
+  # PowerShell wraps the IOException, so the socket's own error is the innermost one.
+  try { $L.S.Read([byte[]]::new(1), 0, 1) -eq 0 } catch { $_.Exception.GetBaseException().SocketErrorCode -ne 'TimedOut' }
 }
 # A small solid PNG for the notification's icon.
 function icon_png {
