@@ -1,0 +1,27 @@
+{"from":"phone","since":1,"cap":null,"msg":{"t":"hello","name":"Pixel 8","model":"Pixel 8"}}
+{"from":"phone","since":2,"cap":null,"msg":{"t":"hello","name":"Pixel 8","model":"Pixel 8","v":2,"caps":["reply","clip","file","settings"]}}
+{"from":"phone","since":1,"cap":null,"msg":{"t":"notif","key":"0|com.whatsapp|1|null|10123","pkg":"com.whatsapp","app":"WhatsApp","title":"Sam","text":"Lunch at 1?","when":1793112345000,"icon":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=","actions":["Reply","Mark as read"],"reply":0,"sticky":false}}
+{"from":"phone","since":1,"cap":null,"msg":{"t":"removed","key":"0|com.whatsapp|1|null|10123"}}
+{"from":"phone","since":1,"cap":null,"msg":{"t":"battery","level":18,"charging":false}}
+{"from":"phone","since":1,"cap":null,"msg":{"t":"media","title":"Song","artist":"Artist","album":"Album","playing":true,"pos":42.5,"dur":215}}
+{"from":"phone","since":1,"cap":null,"msg":{"t":"media","title":""}}
+{"from":"phone","since":1,"cap":null,"msg":{"t":"ping"}}
+{"from":"phone","since":2,"cap":"clip","msg":{"t":"clip","text":"copied on the phone"}}
+{"from":"phone","since":2,"cap":"file","msg":{"t":"file","id":7,"name":"photo.jpg","size":2621440}}
+{"from":"phone","since":2,"cap":"file","msg":{"t":"file_end","id":7}}
+{"from":"phone","since":2,"cap":"file","msg":{"t":"file_cancel","id":7}}
+{"from":"phone","since":2,"cap":"settings","msg":{"t":"settings_get"}}
+{"from":"phone","since":2,"cap":"settings","msg":{"t":"set","id":12,"value":1}}
+{"from":"brim","since":1,"cap":null,"msg":{"t":"welcome","name":"VANTA"}}
+{"from":"brim","since":2,"cap":null,"msg":{"t":"welcome","name":"VANTA","v":2,"caps":["reply","file","settings","clip"]}}
+{"from":"brim","since":2,"cap":null,"msg":{"t":"caps","caps":["reply","file","settings"]}}
+{"from":"brim","since":1,"cap":null,"msg":{"t":"dismiss","key":"0|com.whatsapp|1|null|10123"}}
+{"from":"brim","since":1,"cap":null,"msg":{"t":"open","key":"0|com.whatsapp|1|null|10123"}}
+{"from":"brim","since":1,"cap":null,"msg":{"t":"action","key":"0|com.whatsapp|1|null|10123","i":0,"text":"Yes, see you there"}}
+{"from":"brim","since":1,"cap":null,"msg":{"t":"media_cmd","c":"toggle"}}
+{"from":"brim","since":1,"cap":null,"msg":{"t":"pong"}}
+{"from":"brim","since":2,"cap":"clip","msg":{"t":"clip","text":"copied on the PC"}}
+{"from":"brim","since":2,"cap":"file","msg":{"t":"file_ok","id":7}}
+{"from":"brim","since":2,"cap":"file","msg":{"t":"file_no","id":7,"why":"Not enough space on the PC"}}
+{"from":"brim","since":2,"cap":"file","msg":{"t":"file_done","id":7}}
+{"from":"brim","since":2,"cap":"settings","msg":{"t":"settings","sections":[{"name":"Notch","rows":[{"k":"group","label":"Look"},{"k":"switch","id":12,"label":"Flared ears","note":"","on":false},{"k":"choice","id":13,"label":"Shape","note":"","options":["Pill","Half-sun"],"index":0},{"k":"slider","id":14,"label":"Width","note":"DIPs","min":-20,"max":60,"step":10,"value":0},{"k":"info","label":"Version","note":"0.6.0"}]}]}}

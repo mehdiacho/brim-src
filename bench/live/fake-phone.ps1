@@ -325,6 +325,14 @@ try {
   seal $d @{ t = 'set'; id = 62; value = 0 }
   Start-Sleep -Milliseconds 800
   check "a button (Forget phone) can't be pressed from the phone" ((Test-Path $store) -and (Get-Content $settings -Raw) -eq $before -and (Get-Content $store -Raw) -match '(?m)^phone=')
+
+  # Every phone message in the protocol's examples (protocol/vectors/messages.jsonl), as the spec
+  # writes it, where Brim listed its cap. Not the ones that change something: `set` (settings),
+  # `clip` (the clipboard) and the file messages (the shelf); the steps above and below cover those.
+  $examples = Get-Content "$PSScriptRoot\..\..\protocol\vectors\messages.jsonl" | ForEach-Object { $_ | ConvertFrom-Json } |
+    Where-Object { $_.from -eq 'phone' -and $_.msg.t -notin 'hello', 'set', 'clip', 'file', 'file_end', 'file_cancel' -and ($null -eq $_.cap -or $d.Welcome.caps -contains $_.cap) }
+  foreach ($x in $examples) { seal $d $x.msg }
+  check "every example phone message ($(@($examples).Count), $(($examples | ForEach-Object { $_.msg.t } | Select-Object -Unique) -join ', ')) is taken and the link stays up" ($null -ne (expect $d 'pong' 4000) -and -not $script:proc.HasExited)
   hangup $d
 
   'Stage 2, Share clipboard on'

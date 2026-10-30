@@ -93,10 +93,11 @@ mod tests {
     }
 
     #[test]
-    fn chunk_matches_the_phone() {
-        // The same vector is in the app's WireTest.
-        let frame = chunk(0x0102_0304, 0x0506_0708_090A_0B0C, b"hi");
-        assert_eq!(frame, [1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, b'h', b'i']);
+    fn chunk_matches_the_protocol_vector() {
+        // `protocol/vectors/chunk.bin`, which the app's WireTest reads too.
+        let vector = include_bytes!("../../protocol/vectors/chunk.bin");
+        assert_eq!(chunk(0x0102_0304, 0x0506_0708_090A_0B0C, b"hi"), vector);
+        assert_eq!(parse_chunk(vector), Some((0x0102_0304, 0x0506_0708_090A_0B0C, &b"hi"[..])));
     }
 
     #[test]

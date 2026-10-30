@@ -104,36 +104,11 @@ The handshake is a Noise-style key agreement, built only from what each platform
 - **Primitives.** P-256 ECDH, SHA-256, HKDF-SHA256 and AES-256-GCM.
 - **Framing.** Every frame is a 4-byte big-endian length followed by the payload, at most 1 MiB.
 
-Notation: `P` and `B` are the phone's and Brim's static key pairs; `e` and `f` are fresh ephemeral
-pairs for the phone and for Brim.
-
-1. Phone → Brim, plaintext JSON: `{"v":1,"mode":"pair"|"resume","id":P.pub,"e":e.pub}`.
-2. Brim decides whether to go on:
-   - in **pair** mode, only while the pairing window is open, with the QR secret as `psk`;
-   - in **resume** mode, only if `P.pub` is a paired phone, with that phone's pair key as `psk`.
-
-   Otherwise it closes the connection without saying why.
-3. Brim → phone, plaintext JSON: `{"v":1,"e":f.pub}`.
-4. Both sides compute:
-
-   ```
-   ee = DH(e, f)   es = DH(e, B)   se = DH(P, f)
-   th  = SHA-256("brim-companion/1" ‖ P.pub ‖ e.pub ‖ B.pub ‖ f.pub)
-   okm = HKDF-SHA256(salt = psk, ikm = ee ‖ es ‖ se, info = th, 96 bytes)
-   k_up = okm[0..32]  (phone → Brim)   k_down = okm[32..64]  (Brim → phone)   pair key = okm[64..96]
-   ```
-
-   - `es` proves Brim holds `B`.
-   - `se` proves the phone holds `P`.
-   - `ee` gives forward secrecy.
-   - `psk` binds the pairing to the QR code, and a later session to the earlier pairing.
-
-   The pair key is only stored in pair mode.
-5. From here on, every frame is AES-256-GCM sealed under the sender's key. The nonce is 4 zero
-   bytes followed by a 64-bit big-endian counter, starting at 0 and kept per direction. A counter
-   is never reused, because a new connection means new keys.
-6. The phone's first sealed frame is `hello` and Brim answers `welcome`. If the keys don't match,
-   the first frame fails to open and the connection closes.
+The exact handshake (who sends what, the key derivation, the nonces) is in
+[`protocol/spec.md`](../../protocol/spec.md), with worked examples in `protocol/vectors/handshake.json`
+that Brim's and the app's tests both check. In short: an ephemeral–ephemeral, an ephemeral–static and
+a static–ephemeral ECDH, mixed by HKDF with the QR secret (pairing) or the pair key (resuming) as
+salt and a hash of all four public keys as info.
 
 **Why not TLS?** TLS with pinned self-signed certificates would also work. In Rust it means rustls
 plus ring (both are in the cargo cache, so they're one approval away), or SChannel, which is
@@ -161,66 +136,11 @@ noise-java on Android) would cost little later, because the framing stays the sa
 
 ## Messages
 
-JSON objects in sealed frames, each with a `"t"` type. Stage 2 adds one binary frame (file chunks,
-below).
-
-### Versions and capabilities
-
-- The **handshake** stays at `v: 1`, and its plaintext JSON doesn't change. That is what lets a
-  stage-1 phone and a stage-2 Brim (or the other way round) still meet.
-- The **message protocol** is negotiated inside the sealed channel:
-  - `hello` carries `v` (the phone's message protocol, 2 for stage 2) and `caps`, the stage-2
-    features it takes: `reply`, `clip`, `file`.
-  - `welcome` carries `v` and `caps` back, but only to a phone that sent `caps`. A stage-1 phone
-    gets the stage-1 `welcome`, unchanged.
-  - Brim's `clip` cap is there only while its **Share clipboard** switch is on. When the switch
-    changes, Brim sends `caps` again.
-- **Rules.** Nobody sends a message the other side didn't list. Both sides ignore a `t` they don't
-  know, and a binary frame they don't expect. A stage-1 Brim (0.5.0) sends no `caps`, so a stage-2
-  phone sends it no `clip` or `file` and says "Update Brim" in the share sheet.
-- A later stage adds caps, not versions, wherever it can. `v` moves only if an existing message
-  changes meaning.
-
-Phone → Brim:
-
-| `t` | Fields | Stage |
-|---|---|---|
-| `hello` | `name`, `model`, `app` (companion version) | 1 |
-| `hello` (stage 2 adds) | `v` (2), `caps` (`["reply","clip","file"]`) | 2 |
-| `notif` | `key`, `pkg`, `app`, `title`, `text`, `when` (ms), `icon` (base64 PNG, 64 px), `actions` (labels), `reply` (index of the action with a free-form RemoteInput, or -1), `sticky` | 1 (actions and reply: sent from 1, used from 2) |
-| `removed` | `key` | 1 |
-| `battery` | `level` (0–100), `charging` | 1 |
-| `media` | `title`, `artist`, `album`, `playing`, `pos`, `dur` (seconds); no fields means nothing is playing | 1 |
-| `ping` | | 1 |
-| `clip` | `text` (at most 256 KiB of UTF-8): put it on the PC's clipboard | 2, only while Brim lists `clip` |
-| `file` | `id` (u32), `name`, `size` (bytes, at most 2 GiB): may I send this? | 2, only if Brim lists `file` |
-| *chunk* (binary) | `0x01`, `id` (u32 BE), `offset` (u64 BE), then the data (at most 256 KiB; the app sends 64 KiB) | 2 |
-| `file_end` | `id`: that was all of it | 2 |
-| `file_cancel` | `id`: giving up | 2 |
-| `hello` (control centre adds) | `settings` in `caps` | 2, `settings` cap (#56) |
-| `settings_get` | the app's screen shows Brim's settings: send them, and again after every change | 2, only if Brim lists `settings` |
-| `set` | `id` (a row's id), `value` (a switch's wanted state 1/0, a choice's option index, or a slider's value) | 2, only if Brim lists `settings` |
-
-Brim → phone:
-
-| `t` | Fields | Stage |
-|---|---|---|
-| `welcome` | `name` (PC name) | 1 |
-| `dismiss` | `key`: cancel it on the phone | 1 |
-| `open` | `key`: fire its content intent | 1 |
-| `media_cmd` | `c`: `toggle`, `next` or `prev` | 1 |
-| `pong` | | 1 |
-| `welcome` (stage 2 adds) | `v` (2), `caps` (`reply`, `file`, and `clip` while Share clipboard is on); only to a phone that sent `caps` | 2 |
-| `caps` | `caps`: Brim's list changed (Share clipboard switched) | 2 |
-| `action` | `key`, `i`, `text` (for a reply) | 1 (used from 2) |
-| `clip` | `text` (at most 256 KiB): put it on the phone's clipboard | 2, only to a phone that lists `clip` |
-| `file_ok` | `id`: go ahead | 2 |
-| `file_no` | `id`, `why`: refused or failed; any partial file is gone | 2 |
-| `file_done` | `id`: it's on the shelf | 2 |
-| `settings` | `sections`: `[{name, rows: [{k, id, label, note, …}]}]`, where `k` is `group`, `info`, `switch` (`on`), `choice` (`options`, `index`) or `slider` (`min`, `max`, `step`, `value`) | 2, after `settings_get` and after each change while the phone watches |
-
-A binary frame's plaintext starts with a byte below `0x20`; a JSON frame's always starts with `{`.
-Only `0x01` (a file chunk) exists.
+Every message, field and cap, and the versioning rules, are in
+[`protocol/spec.md`](../../protocol/spec.md) and [`protocol/caps.md`](../../protocol/caps.md), frozen at
+message protocol 2 on 2026-10-30 (#82). `protocol/vectors/messages.jsonl` has an example of each, and
+`bench/live/fake-phone.ps1` sends the phone's ones to a live Brim. The stage sections below say why
+each was added; change the protocol in `protocol/` first (`protocol/CHANGELOG.md`).
 
 ## Stage 1: notifications, battery, status, now playing (built; not yet tried on a phone)
 

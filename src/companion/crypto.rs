@@ -303,6 +303,50 @@ mod tests {
         assert!(rx.open(&bad).is_err());
     }
 
+    /// `protocol/vectors/handshake.json`, a string field by name. The file is flat, so this is enough.
+    fn vector(name: &str) -> &'static str {
+        let json = include_str!("../../protocol/vectors/handshake.json");
+        let at = json.find(&format!("\"{name}\": \"")).unwrap_or_else(|| panic!("no {name} in handshake.json")) + name.len() + 5;
+        &json[at..at + json[at..].find('"').unwrap()]
+    }
+
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    fn pair_from(prefix: &str) -> KeyPair {
+        let mut bytes = unhex(vector(&format!("{prefix}_pub")));
+        bytes.extend(unhex(vector(&format!("{prefix}_d"))));
+        KeyPair::from_private(&bytes).unwrap()
+    }
+
+    /// The handshake as Brim's `serve` runs it, against the shared vectors the app's tests read too.
+    #[test]
+    fn handshake_matches_the_protocol_vectors() {
+        let (phone, brim) = (pair_from("phone_static"), pair_from("brim_static"));
+        for mode in ["pair", "resume"] {
+            let v = |name: &str| vector(&format!("{mode}_{name}"));
+            let (e, f) = (pair_from(&format!("{mode}_phone_ephemeral")), pair_from(&format!("{mode}_brim_ephemeral")));
+            let mut ikm = f.agree(&e.public).unwrap().to_vec();
+            ikm.extend_from_slice(&brim.agree(&e.public).unwrap());
+            ikm.extend_from_slice(&f.agree(&phone.public).unwrap());
+            assert_eq!(ikm, unhex(&format!("{}{}{}", v("ee"), v("es"), v("se"))), "{mode}: shared secrets");
+            let mut transcript = b"brim-companion/1".to_vec();
+            for k in [&phone.public, &e.public, &brim.public, &f.public] {
+                transcript.extend_from_slice(k);
+            }
+            assert_eq!(transcript, unhex(v("transcript")));
+            let okm = hkdf(&unhex(v("psk")), &ikm, &sha256(&transcript), 96);
+            assert_eq!(okm, unhex(v("okm")), "{mode}: okm");
+            let mut up = Seal::new(&okm[..32]).unwrap();
+            assert_eq!(up.open(&unhex(v("hello_sealed"))).unwrap(), v("hello_text").as_bytes());
+            assert_eq!(up.open(&unhex(v("ping_sealed"))).unwrap(), v("ping_text").as_bytes());
+            let mut down = Seal::new(&okm[32..64]).unwrap();
+            assert_eq!(down.seal(v("welcome_text").as_bytes()).unwrap(), unhex(v("welcome_sealed")));
+        }
+        assert_eq!(vector("resume_psk"), vector("pair_pair_key"));
+    }
+
     #[test]
     fn rejects_points_off_the_curve() {
         let a = KeyPair::generate().unwrap();

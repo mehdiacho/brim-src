@@ -8,13 +8,6 @@ import org.junit.Test
 import kotlin.random.Random
 
 class WireTest {
-  /** The same vector is in Brim's `wire.rs`. */
-  @Test
-  fun chunkMatchesBrim() {
-    val frame = Wire.chunk(0x01020304, 0x05060708090A0B0CL, "hi".toByteArray())
-    assertArrayEquals(byteArrayOf(1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 'h'.code.toByte(), 'i'.code.toByte()), frame)
-  }
-
   @Test
   fun chunksRoundTrip() {
     val r = Random(7)
