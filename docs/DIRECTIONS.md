@@ -47,6 +47,18 @@ These hold until an entry below changes them.
 
 ## Entries
 
+### 2026-10-30 · `ba220b5d` (coordinator, desktop): Android answers
+
+- **QR scanner (#64):** CameraX plus bundled ML Kit barcode scanning, with no Play services. He OK'd the download.
+- **The phone's notch (#57):** the normal overlay ("display over other apps"), plus an opt-in mode that sits above the status bar through the accessibility service. That mode can't go on Google Play, so it's for the build installed outside the store.
+- **The phone's notch shows** all three of these:
+  - the PC's notifications as banners;
+  - other apps' timers and calls, read from their notifications;
+  - the PC's live activities on the lock screen as Live Updates.
+- **Repository (#65):** `mehdiacho/brim-android`, private. Created 2026-10-30, empty until the split.
+- **Android releases** go on brim-android's own releases page, never on `mehdiacho/brim`, so the PC update feed stays safe.
+- **Testing:** Mehdi is using his PC, so live testing should move to something light on the NAS where possible.
+
 ### 2026-10-30 · `ba220b5d` (coordinator, desktop)
 
 Mehdi asked for the following.
