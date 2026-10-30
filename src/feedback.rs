@@ -993,7 +993,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             repaint();
         }
-        WM_CTLCOLOREDIT => unsafe {
+        // Read-only edits (once sent) ask with WM_CTLCOLORSTATIC, and stay dark the same way.
+        WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => unsafe {
             let dc = HDC(wp.0 as _);
             SetTextColor(dc, COLORREF(0x00F4_F0EE));
             SetBkColor(dc, FIELD);
