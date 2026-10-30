@@ -91,7 +91,7 @@ mod tests {
             autostart: false,
             paused: false,
             update: crate::update::Status::Idle,
-            phone: Some("Pixel 8 · Connected".into()),
+            phones: vec![crate::companion::Paired { name: "Pixel 8".into(), status: "Pixel 8 · Connected".into(), primary: true }],
             addons: Vec::new(),
             modules: Vec::new(),
             corner_now: 8,

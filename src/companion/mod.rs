@@ -13,6 +13,11 @@
 //! Stage 2 adds replies from the notch's reply box, a shared clipboard (`clip.rs`, off unless
 //! turned on) and files from the phone's share sheet onto the shelf (`files.rs`). Which of these a
 //! phone takes is negotiated in `hello` and `welcome` (`wire.rs`), so stage-1 phones still work.
+//!
+//! Several phones can be paired and connected at once (#66). One of them is the primary: its
+//! now playing is the one shown, its banners go ahead of the others', and it's the phone Brim
+//! acts on (the shared clipboard goes to it). The first phone paired is the primary until another
+//! is picked, in the settings window or from a phone that lists the `primary` cap.
 
 pub mod clip;
 pub mod crypto;
@@ -54,6 +59,8 @@ const MAX_FRAME: usize = 1 << 20;
 pub const LOW_BATTERY: u32 = 15;
 /// Phone toast ids have the top bit set, so they never meet the Windows listener's.
 const PHONE_ID: u32 = 0x8000_0000;
+/// Phones remembered at once; pairing another forgets the oldest one that isn't the primary.
+pub const MAX_PHONES: usize = 4;
 
 /// A paired phone, as remembered in `companion.txt`.
 #[derive(Clone)]
@@ -63,16 +70,20 @@ struct Phone {
     pair_key: [u8; 32],
 }
 
-/// The live connection to the phone.
+/// A live connection to one phone.
 struct Link {
     /// Which connection this is, so an old one closing doesn't clear a newer one.
     serial: u64,
+    /// The phone's key, as in `State::phones`.
+    phone: PublicKey,
     name: String,
     battery: Option<(u32, bool)>,
     /// The stage-2 features the phone said it takes in its `hello` (none for a stage-1 phone).
     caps: Vec<String>,
     /// The phone has Brim's settings open (`settings_get`), so it gets them again on each change.
     watching: bool,
+    /// What this phone is playing.
+    media: Option<MediaInfo>,
     /// Plain JSON for the writer thread to seal and send.
     tx: Sender<String>,
     stream: TcpStream,
@@ -80,14 +91,17 @@ struct Link {
 
 struct State {
     me: Option<Arc<KeyPair>>,
+    /// In the order they were paired.
     phones: Vec<Phone>,
+    /// The phone picked as primary; the first paired when none is (or it was forgotten).
+    primary: Option<PublicKey>,
     /// The QR's one-time secret, while the pairing window is open.
     pairing: Option<([u8; 16], Instant)>,
     listening: Option<(u16, Registration)>,
-    link: Option<Link>,
-    media: Option<MediaInfo>,
-    /// Toast id → the phone's notification key.
-    keys: BTreeMap<u32, String>,
+    /// One per connected phone.
+    links: Vec<Link>,
+    /// Toast id → the phone it came from and that phone's notification key.
+    keys: BTreeMap<u32, (PublicKey, String)>,
     /// "Share clipboard" is on.
     clip: bool,
 }
@@ -95,14 +109,52 @@ struct State {
 static STATE: Mutex<State> = Mutex::new(State {
     me: None,
     phones: Vec::new(),
+    primary: None,
     pairing: None,
     listening: None,
-    link: None,
-    media: None,
+    links: Vec::new(),
     keys: BTreeMap::new(),
     clip: false,
 });
 static SERIAL: AtomicU64 = AtomicU64::new(0);
+
+impl State {
+    /// The primary phone's key: the one picked, or the first paired.
+    fn primary(&self) -> Option<PublicKey> {
+        self.primary.filter(|p| self.phones.iter().any(|ph| ph.id == *p)).or_else(|| self.phones.first().map(|p| p.id))
+    }
+
+    fn link(&self, phone: &PublicKey) -> Option<&Link> {
+        self.links.iter().find(|l| l.phone == *phone)
+    }
+
+    fn link_by_serial(&mut self, serial: u64) -> Option<&mut Link> {
+        self.links.iter_mut().find(|l| l.serial == serial)
+    }
+
+    /// The phone whose now playing shows: the primary's if it has one, else one that's playing,
+    /// else any.
+    fn media_link(&self) -> Option<&Link> {
+        let with = |l: &&Link| l.media.is_some();
+        self.primary()
+            .and_then(|p| self.link(&p))
+            .filter(with)
+            .or_else(|| self.links.iter().find(|l| l.media.as_ref().is_some_and(|m| m.playing)))
+            .or_else(|| self.links.iter().find(with))
+    }
+
+    /// The `primary` message for one phone: whether it's the primary, and how many are paired.
+    fn primary_message(&self, phone: &PublicKey) -> String {
+        format!("{{\"t\":\"primary\",\"on\":{},\"count\":{}}}", self.primary() == Some(*phone), self.phones.len())
+    }
+
+    /// Tell every phone that takes it which one is primary now.
+    fn send_primary(&self) {
+        for l in self.links.iter().filter(|l| l.caps.iter().any(|c| c == "primary")) {
+            let _ = l.tx.send(self.primary_message(&l.phone));
+        }
+    }
+}
 
 /// What the UI thread hears about, through `WM_PHONE`.
 #[derive(Clone, Debug, PartialEq)]
@@ -131,10 +183,11 @@ fn event(e: Event) {
 
 /// At start-up: read the store, and listen if a phone is paired. With none, nothing runs.
 pub fn start() {
-    let (me, phones) = load();
+    let (me, phones, primary) = load();
     let mut s = STATE.lock().unwrap();
     s.me = me.map(Arc::new);
     s.phones = phones;
+    s.primary = primary;
     if s.me.is_some() && !s.phones.is_empty() {
         listen(&mut s);
     }
@@ -178,27 +231,71 @@ pub fn end_pairing() {
     }
 }
 
-/// "Forget phone": drop the pairing, the link and the listener.
+/// "Forget phone": drop every pairing, the links and the listener.
 pub fn forget() {
     let mut s = STATE.lock().unwrap();
     s.phones.clear();
+    s.primary = None;
     s.pairing = None;
     save(&s);
     stop(&mut s);
     log("companion: phone forgotten");
 }
 
-/// The tray's status line: "Pixel 8 · Connected · 82%", or None with no phone paired.
-pub fn status() -> Option<String> {
+/// A paired phone, for the settings window.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Paired {
+    pub name: String,
+    /// "Pixel 8 · Connected · 82%".
+    pub status: String,
+    pub primary: bool,
+}
+
+/// Every paired phone, in the order they were paired.
+pub fn paired() -> Vec<Paired> {
     let s = STATE.lock().unwrap();
-    let name = s.phones.first()?.name.clone();
-    Some(match &s.link {
+    let primary = s.primary();
+    s.phones.iter().map(|p| Paired { name: p.name.clone(), status: line(&s, p), primary: Some(p.id) == primary }).collect()
+}
+
+fn line(s: &State, p: &Phone) -> String {
+    match s.link(&p.id) {
         Some(l) => match l.battery {
             Some((level, charging)) => format!("{} · Connected · {level}%{}", l.name, if charging { " ⚡" } else { "" }),
             None => format!("{} · Connected", l.name),
         },
-        None => format!("{name} · Not connected"),
-    })
+        None => format!("{} · Not connected", p.name),
+    }
+}
+
+/// Make the `index`th paired phone the primary, from the settings window or a phone's `set`.
+pub fn set_primary(index: usize) {
+    let mut s = STATE.lock().unwrap();
+    let Some(id) = s.phones.get(index).map(|p| p.id) else { return };
+    make_primary(&mut s, id);
+}
+
+fn make_primary(s: &mut State, id: PublicKey) {
+    if s.primary == Some(id) {
+        return;
+    }
+    s.primary = Some(id);
+    save(s);
+    s.send_primary();
+    log(format!("companion: primary is now {}", fingerprint(&id)));
+}
+
+/// Where a toast waits in line: Windows' own, the primary phone's and anything sticky are 0, other
+/// phones' are 1, so they go after.
+pub fn rank(t: &Toast) -> u8 {
+    if !is_phone(t.id) || t.sticky {
+        return 0;
+    }
+    let s = STATE.lock().unwrap();
+    match s.keys.get(&t.id) {
+        Some((phone, _)) if s.phones.len() > 1 && s.primary() != Some(*phone) => 1,
+        _ => 0,
+    }
 }
 
 /// "Share clipboard" switched on or off: tell the phone, which only sends `clip` while it's on.
@@ -208,15 +305,16 @@ pub fn set_clipboard(on: bool) {
         return;
     }
     s.clip = on;
-    if s.link.as_ref().is_some_and(|l| !l.caps.is_empty()) {
-        send(&s, format!("{{\"t\":\"caps\",\"caps\":{}}}", wire::caps(on)));
+    for l in s.links.iter().filter(|l| !l.caps.is_empty()) {
+        let _ = l.tx.send(format!("{{\"t\":\"caps\",\"caps\":{}}}", wire::caps(on)));
     }
 }
 
-/// Clipboard text for the phone, if sharing is on and the phone takes it. True if it was queued.
+/// Clipboard text for the primary phone, if sharing is on and it takes it. True if it was queued.
 pub fn send_clip(text: &str) -> bool {
     let s = STATE.lock().unwrap();
-    let sent = s.clip && s.link.as_ref().is_some_and(|l| l.caps.iter().any(|c| c == "clip")) && send(&s, format!("{{\"t\":\"clip\",\"text\":{}}}", json_string(text)));
+    let Some(primary) = s.primary() else { return false };
+    let sent = s.clip && s.link(&primary).is_some_and(|l| l.caps.iter().any(|c| c == "clip")) && send(&s, &primary, format!("{{\"t\":\"clip\",\"text\":{}}}", json_string(text)));
     if sent {
         // Never the text itself.
         log(format!("companion: clip sent, {} characters", text.chars().count()));
@@ -226,24 +324,24 @@ pub fn send_clip(text: &str) -> bool {
 
 /// A setting changed, from anywhere: if the phone has them open, have the UI thread send them again.
 pub fn settings_changed() {
-    let watching = STATE.lock().unwrap().link.as_ref().is_some_and(|l| l.watching);
+    let watching = STATE.lock().unwrap().links.iter().any(|l| l.watching);
     if watching && !SETTINGS_PENDING.swap(true, Ordering::Relaxed) {
         event(Event::SettingsWanted);
     }
 }
 
-/// The settings, built by the UI thread, for a phone that has them open.
+/// The settings, built by the UI thread, for the phones that have them open.
 pub fn send_settings(msg: String) {
     SETTINGS_PENDING.store(false, Ordering::Relaxed);
     let s = STATE.lock().unwrap();
-    if s.link.as_ref().is_some_and(|l| l.watching) {
-        send(&s, msg);
+    for l in s.links.iter().filter(|l| l.watching) {
+        let _ = l.tx.send(msg.clone());
     }
 }
 
-/// The phone's now playing, for when the PC has none of its own.
+/// A phone's now playing (the primary's first), for when the PC has none of its own.
 pub fn media() -> Option<MediaInfo> {
-    STATE.lock().unwrap().media.clone()
+    STATE.lock().unwrap().media_link().and_then(|l| l.media.clone())
 }
 
 /// Play/pause, next or previous on the phone. False if no phone is playing anything.
@@ -255,7 +353,8 @@ pub fn media_command(cmd: crate::media::Cmd) -> bool {
         crate::media::Cmd::Seek(_) | crate::media::Cmd::Shuffle(_) | crate::media::Cmd::Repeat(_) => return false,
     };
     let s = STATE.lock().unwrap();
-    s.media.is_some() && send(&s, format!("{{\"t\":\"media_cmd\",\"c\":\"{c}\"}}"))
+    // The phone whose music is showing.
+    s.media_link().is_some_and(|l| l.tx.send(format!("{{\"t\":\"media_cmd\",\"c\":\"{c}\"}}")).is_ok())
 }
 
 /// A phone notification's toast id.
@@ -266,7 +365,7 @@ pub fn is_phone(id: u32) -> bool {
 /// Clicked in Brim: open it, run one of its actions (with the typed reply), on the phone.
 pub fn activate(t: &Toast, what: &str, input: &[(String, String)]) {
     let s = STATE.lock().unwrap();
-    let Some(key) = s.keys.get(&t.id) else { return };
+    let Some((phone, key)) = s.keys.get(&t.id) else { return };
     let msg = match what.strip_prefix("action:").and_then(|i| i.parse::<u32>().ok()) {
         Some(i) => {
             let text = input.iter().find(|(id, _)| id == "reply").map(|(_, v)| v.as_str()).unwrap_or("");
@@ -274,20 +373,20 @@ pub fn activate(t: &Toast, what: &str, input: &[(String, String)]) {
         }
         None => format!("{{\"t\":\"open\",\"key\":{}}}", json_string(key)),
     };
-    send(&s, msg);
+    send(&s, phone, msg);
 }
 
 /// Put away in Brim: dismiss it on the phone too.
 pub fn dismiss(id: u32) {
     let mut s = STATE.lock().unwrap();
-    if let Some(key) = s.keys.remove(&id) {
+    if let Some((phone, key)) = s.keys.remove(&id) {
         let msg = format!("{{\"t\":\"dismiss\",\"key\":{}}}", json_string(&key));
-        send(&s, msg);
+        send(&s, &phone, msg);
     }
 }
 
-fn send(s: &State, msg: String) -> bool {
-    s.link.as_ref().is_some_and(|l| l.tx.send(msg).is_ok())
+fn send(s: &State, phone: &PublicKey, msg: String) -> bool {
+    s.link(phone).is_some_and(|l| l.tx.send(msg).is_ok())
 }
 
 /// Start the listener thread and the mDNS record, if they aren't running.
@@ -331,24 +430,26 @@ fn listen(s: &mut State) {
 }
 
 fn stop(s: &mut State) {
-    if let Some(l) = s.link.take() {
+    for l in std::mem::take(&mut s.links) {
         let _ = l.stream.shutdown(Shutdown::Both);
+        clear_phone_state(s, &l.phone);
     }
     if let Some((port, _reg)) = s.listening.take() {
         // Wake the accept loop so it sees it should end.
         let _ = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), Duration::from_millis(200));
     }
-    clear_phone_state(s);
 }
 
-/// The link went away: its notifications and now playing go with it.
-fn clear_phone_state(s: &mut State) {
-    let ids: Vec<u32> = std::mem::take(&mut s.keys).into_keys().collect();
+/// A phone's link went away: its notifications go with it (its now playing went with the link).
+fn clear_phone_state(s: &mut State, phone: &PublicKey) {
+    let ids: Vec<u32> = s.keys.iter().filter(|(_, (p, _))| p == phone).map(|(id, _)| *id).collect();
+    for id in &ids {
+        s.keys.remove(id);
+    }
     if !ids.is_empty() {
         notifications::GONE.lock().unwrap().extend(ids);
         post(crate::app::WM_NOTIFICATION);
     }
-    s.media = None;
 }
 
 fn read_frame(stream: &mut TcpStream) -> std::io::Result<Vec<u8>> {
@@ -454,8 +555,18 @@ fn serve(mut stream: TcpStream) -> std::io::Result<()> {
         let mut s = STATE.lock().unwrap();
         if pairing {
             s.phones.retain(|p| p.id != phone);
-            // Stage 1 keeps one phone: a new pairing replaces the old.
-            s.phones.clear();
+            // Another phone joins the ones paired; past the limit the oldest that isn't primary goes.
+            if s.phones.len() >= MAX_PHONES {
+                let primary = s.primary();
+                if let Some(i) = s.phones.iter().position(|p| Some(p.id) != primary) {
+                    let gone = s.phones.remove(i).id;
+                    if let Some(i) = s.links.iter().position(|l| l.phone == gone) {
+                        let l = s.links.remove(i);
+                        let _ = l.stream.shutdown(Shutdown::Both);
+                        clear_phone_state(&mut s, &gone);
+                    }
+                }
+            }
             s.phones.push(Phone { id: phone, name: name.clone(), pair_key: okm[64..96].try_into().unwrap() });
             s.pairing = None;
             save(&s);
@@ -465,18 +576,25 @@ fn serve(mut stream: TcpStream) -> std::io::Result<()> {
             p.name = name.clone();
             save(&s);
         }
-        // A newer connection from the phone replaces an older one.
-        if let Some(old) = s.link.take() {
+        // A newer connection from the same phone replaces its older one; other phones stay.
+        if let Some(i) = s.links.iter().position(|l| l.phone == phone) {
+            let old = s.links.remove(i);
             let _ = old.stream.shutdown(Shutdown::Both);
-            clear_phone_state(&mut s);
+            clear_phone_state(&mut s, &phone);
         }
-        s.link = Some(Link { serial, name: name.clone(), battery: None, caps: caps.clone(), watching: false, tx: tx.clone(), stream: stream.try_clone()? });
+        s.links.push(Link { serial, phone, name: name.clone(), battery: None, caps: caps.clone(), watching: false, media: None, tx: tx.clone(), stream: stream.try_clone()? });
         let welcome = if caps.is_empty() {
             format!("{{\"t\":\"welcome\",\"name\":{}}}", json_string(&pc_name()))
         } else {
             format!("{{\"t\":\"welcome\",\"name\":{},\"v\":{},\"caps\":{}}}", json_string(&pc_name()), wire::VERSION, wire::caps(s.clip))
         };
         let _ = tx.send(welcome);
+        // A new phone changes the count every phone sees; a phone back again learns where it stands.
+        if pairing {
+            s.send_primary();
+        } else if caps.iter().any(|c| c == "primary") {
+            let _ = tx.send(s.primary_message(&phone));
+        }
     }
     log(format!("companion: {} ({})", if pairing { "paired" } else { "connected" }, fingerprint(&phone)));
     if pairing {
@@ -522,15 +640,15 @@ fn serve(mut stream: TcpStream) -> std::io::Result<()> {
         // The first battery report completes the "connected" pop-up.
         if !connected {
             connected = true;
-            let battery = STATE.lock().unwrap().link.as_ref().and_then(|l| l.battery);
+            let battery = STATE.lock().unwrap().link_by_serial(serial).and_then(|l| l.battery);
             event(Event::Connected { name: name.clone(), battery });
         }
     };
 
     let mut s = STATE.lock().unwrap();
-    if s.link.as_ref().is_some_and(|l| l.serial == serial) {
-        s.link = None;
-        clear_phone_state(&mut s);
+    if let Some(i) = s.links.iter().position(|l| l.serial == serial) {
+        s.links.remove(i);
+        clear_phone_state(&mut s, &phone);
         drop(s);
         event(Event::Disconnected(name));
     }
@@ -582,9 +700,9 @@ fn file_message(msg: &JsonObject, transfers: &mut files::Transfers, tx: &Sender<
 /// (its battery).
 fn handle(msg: &JsonObject, serial: u64, tx: &Sender<String>) -> bool {
     let mut s = STATE.lock().unwrap();
-    if s.link.as_ref().is_none_or(|l| l.serial != serial) {
-        return false;
-    }
+    let Some(link) = s.link_by_serial(serial) else { return false };
+    let phone = link.phone;
+    let several = s.phones.len() > 1;
     match text(msg, "t").as_str() {
         "ping" => {
             let _ = tx.send("{\"t\":\"pong\"}".into());
@@ -593,7 +711,7 @@ fn handle(msg: &JsonObject, serial: u64, tx: &Sender<String>) -> bool {
         "battery" => {
             let level = number(msg, "level").unwrap_or(0.0).clamp(0.0, 100.0) as u32;
             let charging = flag(msg, "charging");
-            let link = s.link.as_mut().unwrap();
+            let link = s.link_by_serial(serial).unwrap();
             let before = link.battery;
             link.battery = Some((level, charging));
             let name = link.name.clone();
@@ -609,10 +727,12 @@ fn handle(msg: &JsonObject, serial: u64, tx: &Sender<String>) -> bool {
             if key.is_empty() {
                 return false;
             }
-            let id = toast_id(&key);
-            s.keys.insert(id, key.clone());
+            let id = toast_id(&phone, &key);
+            // With several phones, each toast says which one it came from.
+            let from = several.then(|| s.link_by_serial(serial).map(|l| l.name.clone()).unwrap_or_default());
+            s.keys.insert(id, (phone, key.clone()));
             drop(s);
-            let toast = to_toast(msg, id);
+            let toast = to_toast(msg, id, from.as_deref());
             log(format!("companion: notification from {}", text(msg, "pkg")));
             let quiet = notifications::quiet() && !toast.sticky;
             if quiet {
@@ -626,7 +746,7 @@ fn handle(msg: &JsonObject, serial: u64, tx: &Sender<String>) -> bool {
         "clip" => {
             let text = text(msg, "text");
             let clip = wire::clip_text(&text).map(str::to_string);
-            let name = s.link.as_ref().map(|l| l.name.clone()).unwrap_or_default();
+            let name = s.link_by_serial(serial).map(|l| l.name.clone()).unwrap_or_default();
             if s.clip
                 && let Some(text) = clip
             {
@@ -637,9 +757,9 @@ fn handle(msg: &JsonObject, serial: u64, tx: &Sender<String>) -> bool {
             false
         }
         // Brim's settings, for a phone that listed the cap.
-        "settings_get" | "set" if s.link.as_ref().is_some_and(|l| l.caps.iter().any(|c| c == "settings")) => {
+        "settings_get" | "set" if s.link_by_serial(serial).is_some_and(|l| l.caps.iter().any(|c| c == "settings")) => {
             if text(msg, "t") == "settings_get" {
-                s.link.as_mut().unwrap().watching = true;
+                s.link_by_serial(serial).unwrap().watching = true;
                 drop(s);
                 log("companion: settings asked for");
                 if !SETTINGS_PENDING.swap(true, Ordering::Relaxed) {
@@ -654,8 +774,15 @@ fn handle(msg: &JsonObject, serial: u64, tx: &Sender<String>) -> bool {
             }
             false
         }
+        // "Make this phone the primary", from a phone that listed the cap.
+        "make_primary" if s.link_by_serial(serial).is_some_and(|l| l.caps.iter().any(|c| c == "primary")) => {
+            make_primary(&mut s, phone);
+            drop(s);
+            settings_changed();
+            false
+        }
         "removed" => {
-            let id = toast_id(&text(msg, "key"));
+            let id = toast_id(&phone, &text(msg, "key"));
             if s.keys.remove(&id).is_some() {
                 notifications::GONE.lock().unwrap().push(id);
                 post(crate::app::WM_NOTIFICATION);
@@ -664,7 +791,7 @@ fn handle(msg: &JsonObject, serial: u64, tx: &Sender<String>) -> bool {
         }
         "media" => {
             let title = text(msg, "title");
-            s.media = (!title.is_empty()).then(|| {
+            s.link_by_serial(serial).unwrap().media = (!title.is_empty()).then(|| {
                 let artist = text(msg, "artist");
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 std::hash::Hash::hash(&(&title, &artist, "phone"), &mut h);
@@ -688,13 +815,16 @@ fn handle(msg: &JsonObject, serial: u64, tx: &Sender<String>) -> bool {
     }
 }
 
-fn toast_id(key: &str) -> u32 {
+/// A phone notification's toast id. The phone's key goes in too, so the same notification on two
+/// phones is two toasts.
+fn toast_id(phone: &PublicKey, key: &str) -> u32 {
     // FNV-1a, folded into the phone's half of the id space.
-    let h = key.bytes().fold(0x811C_9DC5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
+    let h = phone.iter().chain(key.as_bytes()).fold(0x811C_9DC5u32, |h, &b| (h ^ b as u32).wrapping_mul(0x0100_0193));
     h | PHONE_ID
 }
 
-fn to_toast(msg: &JsonObject, id: u32) -> Toast {
+/// The toast for a `notif`. `from` is the phone's name, put after the app's when several are paired.
+fn to_toast(msg: &JsonObject, id: u32, from: Option<&str>) -> Toast {
     let when_ms = number(msg, "when").unwrap_or(0.0) as i64;
     let icon = unb64(&text(msg, "icon")).and_then(|png| crate::media::square_pixels(&png, notifications::ICON_PX).ok());
     let labels: Vec<String> = msg
@@ -714,7 +844,13 @@ fn to_toast(msg: &JsonObject, id: u32) -> Toast {
         id,
         // Milliseconds since 1970 to 100 ns ticks since 1601.
         when: if when_ms > 0 { when_ms * 10_000 + 116_444_736_000_000_000 } else { 0 },
-        app: Some(text(msg, "app")).filter(|a| !a.is_empty()).unwrap_or_else(|| "Phone".into()),
+        app: {
+            let app = Some(text(msg, "app")).filter(|a| !a.is_empty()).unwrap_or_else(|| "Phone".into());
+            match from {
+                Some(phone) if !phone.is_empty() => format!("{app} · {phone}"),
+                _ => app,
+            }
+        },
         aumid: format!("phone:{}", text(msg, "pkg")),
         title: text(msg, "title"),
         body: text(msg, "text"),
@@ -842,7 +978,7 @@ impl Drop for Registration {
 }
 
 /// `companion.txt`: Brim's private key (DPAPI-sealed) and the paired phones.
-fn load() -> (Option<KeyPair>, Vec<Phone>) {
+fn load() -> (Option<KeyPair>, Vec<Phone>, Option<PublicKey>) {
     let pairs = crate::util::load_pairs(FILE);
     let me = pairs
         .iter()
@@ -861,7 +997,8 @@ fn load() -> (Option<KeyPair>, Vec<Phone>) {
             Some(Phone { id, pair_key, name: parts.next().unwrap_or("Phone").to_string() })
         })
         .collect();
-    (me, phones)
+    let primary = pairs.iter().find(|(k, _)| k == "primary").and_then(|(_, v)| unb64(v)).and_then(|v| v.try_into().ok());
+    (me, phones, primary)
 }
 
 fn save(s: &State) {
@@ -877,6 +1014,9 @@ fn save(s: &State) {
             text.push_str(&format!("phone={} {} {}\n", b64(&p.id), b64(&sealed), p.name.replace(['\r', '\n'], " ")));
         }
     }
+    if let Some(primary) = s.primary {
+        text.push_str(&format!("primary={}\n", b64(&primary)));
+    }
     crate::util::save_text(FILE, &text);
 }
 
@@ -886,10 +1026,12 @@ mod tests {
 
     #[test]
     fn phone_ids_stay_in_their_half() {
+        let (a, b) = ([1u8; 64], [2u8; 64]);
         for key in ["0|com.whatsapp|1|null|10123", "", "x"] {
-            assert!(is_phone(toast_id(key)));
+            assert!(is_phone(toast_id(&a, key)));
+            assert_ne!(toast_id(&a, key), toast_id(&b, key));
         }
-        assert_ne!(toast_id("a"), toast_id("b"));
+        assert_ne!(toast_id(&a, "a"), toast_id(&a, "b"));
     }
 
     #[test]

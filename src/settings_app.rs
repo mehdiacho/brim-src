@@ -1194,7 +1194,7 @@ impl App {
             autostart: crate::tray::autostart_enabled(),
             paused: crate::notifications::PAUSED.load(std::sync::atomic::Ordering::Relaxed),
             update: crate::update::status(),
-            phone: crate::companion::status(),
+            phones: crate::companion::paired(),
             addons: self.addons.page(),
             modules: Kind::ALL.iter().map(|&k| (k, self.modules.slot(k), self.modules.get(k).and_then(|m| m.field()))).collect(),
             corner_now,
@@ -1218,6 +1218,7 @@ impl App {
                 self.dirty = true;
             }
             rows::ID_LYRICS_VIEW => self.toggle_lyrics_view(),
+            crate::tray::ID_PRIMARY_PHONE => crate::companion::set_primary(value.max(0) as usize),
             rows::ID_ROUNDNESS_SET => {
                 // Stand one before the pick, so the tray's own step lands on it and clears the radius.
                 let pick = (value.max(0) as usize).min(crate::shape::Roundness::LABELS.len() - 1);

@@ -5,9 +5,13 @@
 //! negotiated inside the sealed channel instead: the phone's `hello` and Brim's `welcome` each
 //! carry `v` (the message protocol, 2 here) and `caps`, the stage-2 features that side will take.
 //! Nobody sends a message the other side didn't list, and both sides ignore types they don't know.
+//!
+//! Version 3 is several phones at once (#66): pairing another phone no longer forgets the first,
+//! and the `primary` cap carries which one is primary (`primary` from Brim, `make_primary` from
+//! the phone).
 
 /// The message protocol this Brim speaks.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// The first byte of a binary frame. JSON frames always start with `{`.
 pub const CHUNK: u8 = 0x01;
@@ -19,9 +23,9 @@ pub const CHUNK_MAX: usize = 256 * 1024;
 pub const CLIP_MAX: usize = 256 * 1024;
 
 /// What Brim takes, for `welcome` and `caps`. `clip` only while "Share clipboard" is on; `settings`
-/// is Brim's settings from the phone (`remote.rs`).
+/// is Brim's settings from the phone (`remote.rs`); `primary` is which paired phone is primary.
 pub fn caps(clip: bool) -> String {
-    let mut caps = vec!["\"reply\"", "\"file\"", "\"settings\""];
+    let mut caps = vec!["\"reply\"", "\"file\"", "\"settings\"", "\"primary\""];
     if clip {
         caps.push("\"clip\"");
     }
@@ -127,7 +131,7 @@ mod tests {
 
     #[test]
     fn clip_is_listed_only_when_on() {
-        assert_eq!(caps(false), "[\"reply\",\"file\",\"settings\"]");
+        assert_eq!(caps(false), "[\"reply\",\"file\",\"settings\",\"primary\"]");
         assert!(caps(true).contains("\"clip\""));
     }
 }

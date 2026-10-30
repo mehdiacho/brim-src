@@ -1026,6 +1026,8 @@ impl App {
         }
         let arrived = !fresh.is_empty();
         self.toasts.extend(fresh);
+        // With several phones paired, the primary's banners go ahead of the others' (#66).
+        self.toasts.make_contiguous().sort_by_key(crate::companion::rank);
         if self.bell_waits() {
             // They wait under the bell, except an alarm or call, which goes first.
             if let Some(i) = self.toasts.iter().position(|t| t.sticky) {
