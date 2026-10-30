@@ -331,9 +331,9 @@ stage 2 and the settings window (#55).
   - running in the background (battery optimisation);
   - screen capture and accessibility: listed, and asked for when mirroring arrives.
 - **Tested:** `remote.rs` unit tests; `fake-phone.ps1` (settings_get, set, buttons refused);
-  `phone-test.ps1` on the emulator, where the app's screen asks for the settings and opens a
-  section. Its tap-a-switch check (open Notch, flip Flared ears, settings.txt changes) is queued
-  with the tester.
+  `phone-test.ps1` on the emulator, which passed on 2026-10-30 at d1fa2ad. The app's screen asks for
+  the settings, a tap opens Notch, a tap on Flared ears changes settings.txt, and Brim logs "setting
+  14 changed from the phone".
 
 ## Stage 3: screen mirroring
 
