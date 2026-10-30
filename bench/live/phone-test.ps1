@@ -101,12 +101,19 @@ function click_dip($x, $y) {
   [P]::PostMessageW($h, 0x0201, [IntPtr]1, $l) | Out-Null; [P]::PostMessageW($h, 0x0202, [IntPtr]0, $l) | Out-Null
 }
 function listening { ((adb shell dumpsys notification) -split 'Live notification listeners')[1] -split 'Snoozed' | Select-Object -First 1 | Select-String -Quiet $pkg }
-# Live notifications only: dumpsys also lists removed ones in its archive.
-# Tap the middle of the first on-screen view whose text matches $pattern, scrolling down for it if need be.
+# Tap the middle of the first on-screen view whose text matches $pattern, scrolling down for it if
+# need be. A slow emulator's "isn't responding" dialog is waited out first, so the tap lands on the app.
 function tap_text($pattern) {
-  for ($i = 0; $i -lt 6; $i++) {
+  for ($i = 0; $i -lt 8; $i++) {
+    adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS | Out-Null
     adb shell uiautomator dump /data/local/tmp/brim-ui.xml | Out-Null
     $xml = [xml](adb shell cat /data/local/tmp/brim-ui.xml)
+    $wait = $xml.SelectNodes('//node') | Where-Object { $_.'resource-id' -eq 'android:id/aerr_wait' } | Select-Object -First 1
+    if ($wait -and $wait.bounds -match '\[(\d+),(\d+)\]\[(\d+),(\d+)\]') {
+      adb shell input tap ([int](([int]$Matches[1] + [int]$Matches[3]) / 2)) ([int](([int]$Matches[2] + [int]$Matches[4]) / 2)) | Out-Null
+      Start-Sleep -Milliseconds 800
+      continue
+    }
     $node = $xml.SelectNodes('//node') | Where-Object { $_.text -match $pattern } | Select-Object -First 1
     if ($node -and $node.bounds -match '\[(\d+),(\d+)\]\[(\d+),(\d+)\]') {
       adb shell input tap ([int](([int]$Matches[1] + [int]$Matches[3]) / 2)) ([int](([int]$Matches[2] + [int]$Matches[4]) / 2)) | Out-Null
@@ -118,6 +125,7 @@ function tap_text($pattern) {
   }
   $false
 }
+# Live notifications only: dumpsys also lists removed ones in its archive.
 function on_phone { (adb shell cmd notification list) -match '\|brimtest\|' }
 
 if ($Apk) {
