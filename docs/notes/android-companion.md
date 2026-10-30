@@ -73,10 +73,16 @@ dropped, because it needs wireless debugging.
    - `k`: Brim's static P-256 public key (X‖Y, 64 bytes, base64url).
    - `s`: a 16-byte random secret, base64url. It is good for one pairing and dies when the window
      closes, or after 10 minutes.
-3. The phone's own camera reads the code and offers to open the `brim://pair` link, which the
-   companion registers for. The app needs no CAMERA permission and no scanner library. Pasting the
-   link into the app works too. (The Google code scanner would be nicer, but it is a Play services
-   download, so it waits for Mehdi's OK.) The app connects and runs the handshake in pairing mode
+3. The phone reads the code in one of three ways:
+   - **Scan the code on your PC** in the app (#64). Android's own camera prompt comes first. The
+     camera is the framework's Camera2 (`Scan.kt`), and each frame's brightness goes to a QR
+     decoder. Which decoder to use (Google's code scanner, ZXing, ML Kit or our own) is the open
+     question in #49. Until it's settled, the button stays hidden.
+   - The phone's own camera app, which offers to open the `brim://pair` link that the companion
+     registers for.
+   - Pasting the link into the app.
+
+   The app connects and runs the handshake in pairing mode
    with `s` as the pre-shared key. A phone without the secret can't pair. A Brim without the private key for `k`
    can't finish the handshake, so the phone knows it reached the right PC.
 4. Both sides keep what they learnt:
@@ -180,6 +186,9 @@ below).
   phone sends it no `clip` or `file` and says "Update Brim" in the share sheet.
 - A later stage adds caps, not versions, wherever it can. `v` moves only if an existing message
   changes meaning.
+- **Version 3** (#66, 2026-10-30) is several phones at once. Pairing another phone no longer
+  forgets the first, and the `primary` cap says which phone is primary. Both sides send `v: 3`. A
+  v2 phone still works alongside v3 phones; it just never hears about primaries.
 
 Phone → Brim:
 
@@ -200,6 +209,7 @@ Phone → Brim:
 | `hello` (control centre adds) | `settings` in `caps` | 2, `settings` cap (#56) |
 | `settings_get` | the app's screen shows Brim's settings: send them, and again after every change | 2, only if Brim lists `settings` |
 | `set` | `id` (a row's id), `value` (a switch's wanted state 1/0, a choice's option index, or a slider's value) | 2, only if Brim lists `settings` |
+| `make_primary` | make this phone the primary one | 2, only if Brim lists `primary` |
 
 Brim → phone:
 
@@ -218,6 +228,7 @@ Brim → phone:
 | `file_no` | `id`, `why`: refused or failed; any partial file is gone | 2 |
 | `file_done` | `id`: it's on the shelf | 2 |
 | `settings` | `sections`: `[{name, rows: [{k, id, label, note, …}]}]`, where `k` is `group`, `info`, `switch` (`on`), `choice` (`options`, `index`) or `slider` (`min`, `max`, `step`, `value`) | 2, after `settings_get` and after each change while the phone watches |
+| `primary` | `on` (this phone is the primary), `count` (phones paired). Sent after `welcome`, and to every phone whenever either changes | 2, only to a phone that lists `primary` |
 
 A binary frame's plaintext starts with a byte below `0x20`; a JSON frame's always starts with `{`.
 Only `0x01` (a file chunk) exists.
@@ -335,6 +346,24 @@ stage 2 and the settings window (#55).
   the settings, a tap opens Notch, a tap on Flared ears changes settings.txt, and Brim logs "setting
   14 changed from the phone".
 
+## Several phones and the primary (#66, built 2026-10-30)
+
+- Up to four phones stay paired and connected at once. Pairing a fifth forgets the oldest one that
+  isn't the primary. **Forget phones** forgets them all.
+- **The primary** is the first phone paired, until another is picked: the settings window's
+  **Primary phone** choice (Phone section, ID 64, shown once two are paired), or **Make this the
+  primary phone** in the app (`make_primary`). The pick is stored in `companion.txt`
+  (`primary=<key>`).
+  - Its now playing is the one shown. Another phone's shows only when the primary has none,
+    playing ones first. Play/pause goes to whichever phone's music is showing.
+  - Its banners go ahead of other phones' when several are waiting. Windows' own and anything
+    sticky (alarms, calls) keep their place.
+  - The shared clipboard goes to it, and only to it. Any phone may still send its clipboard,
+    files and settings changes to the PC.
+- With several phones, a toast's app line names its phone ("Chat · Pixel 8"). A toast's id hashes
+  the phone's key with the notification key, so the same notification on two phones is two
+  toasts.
+
 ## Stage 3: screen mirroring
 
 **Plan update (2026-10-28).** Nothing is built. Stage 3 should arrive as a `mirror` cap on both
@@ -400,7 +429,9 @@ on by the user.
 companion/android/        Kotlin + Jetpack Compose app (Gradle 9.6, AGP 9.2, Kotlin 2.4,
                           compileSdk 37, minSdk 29), package app.brim.companion
   app/src/main/java/app/brim/companion/
-    MainActivity.kt         pairing (camera link or paste), status, and the cards below
+    MainActivity.kt         pairing (scan, camera link or paste), status, the primary phone,
+                            and the cards below
+    Scan.kt                 Scan the code on your PC: Camera2 frames to ML Kit's QR reader
     ControlCentre.kt        the Brim-on-your-PC, This-phone-sends and Permissions cards (#56)
     Remote.kt               Brim's settings from the phone: settings_get, set, parsing
     Sync.kt                 what the phone sends (notifications, now playing)
@@ -480,4 +511,5 @@ and versioned in this doc.
 - The minimum Android version. The app targets API 29 (Android 10) for now. API 26 would be
   enough for adaptive icons, notification channels and `continueStroke`.
 - Whether a Play listing is wanted at all, given the accessibility policy for stage 3.
-- Several paired phones. The store already keeps a list, but stage 1's UI handles one.
+- Forgetting one phone of several from the PC. Today the Settings window forgets them all, and
+  "Forget this PC" on a phone doesn't tell Brim.
