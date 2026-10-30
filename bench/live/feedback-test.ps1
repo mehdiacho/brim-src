@@ -7,9 +7,10 @@
 #     Ctrl+Enter's command.
 # With -NoSend (the default way to run it), Brim is pointed at a listener on 127.0.0.1 through
 # BRIM_FEEDBACK_ENDPOINT, so nothing reaches the Worker or GitHub; the script checks what arrived:
-# kind, message, two PNGs no wider than 1920 and under 4 MB, and settings.txt. Without -NoSend it
+# kind, message, two PNGs no wider than 1920 and under 4 MB, and settings.txt cut to its safe keys
+# (no mod.* lines, links or paths). Without -NoSend it
 # files one real issue titled "[live test]", which must be closed straight after.
-# "Add image…" opens a file dialog and isn't driven here.
+# "Add image…" (a file dialog) and clicking a thumbnail (opens the default image viewer) aren't driven here.
 # Shots and the received JSON land in bench\live\feedback\. The clipboard text, the cursor and
 # settings.txt are put back.
 param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [switch]$NoSend, [int]$Port = 47615)
@@ -164,8 +165,9 @@ try {
         check ($w -le 1920) "screenshot $n is ${w}x$h, no wider than 1920"
         check ($bytes.Length -lt 4MB) "screenshot $n is $([Math]::Round($bytes.Length / 1KB)) KB, under 4 MB"
       }
-      $want = (Get-Content $backup -Raw)
-      check ($j.settings -and $want.StartsWith($j.settings.Substring(0, [Math]::Min(200, $j.settings.Length)))) 'settings.txt came along'
+      check ($j.settings -match '(?m)^shape=') 'settings.txt came along'
+      check ($j.settings -notmatch '(?m)^mod\.' -and $j.settings -notmatch '://|\\') 'no module keys, links or paths in the settings sent'
+      $j.settings | Set-Content (Join-Path $out 'sent-settings.txt')
       check ($headers -match '(?i)user-agent:\s*Brim/') 'sent with the Brim user agent'
     }
   } else {

@@ -6,7 +6,7 @@
 //! with each message; nothing else does.
 
 use std::sync::Once;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 
 use windows::Foundation::Uri;
 use windows::Storage::Streams::UnicodeEncoding;
@@ -28,7 +28,9 @@ use windows::Win32::UI::Controls::{EM_SETCUEBANNER, SetWindowTheme};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
-use windows::Win32::UI::Shell::{DefSubclassProc, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH, SetWindowSubclass};
+use windows::Win32::UI::Shell::{
+    DefSubclassProc, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH, SetWindowSubclass, ShellExecuteW,
+};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -64,7 +66,7 @@ const THUMB_GAP: f32 = 8.0;
 const CAPTURE: D2D_RECT_F = D2D_RECT_F { left: 336.0, top: STRIP_TOP, right: W - 20.0, bottom: STRIP_TOP + 32.0 };
 const ADD: D2D_RECT_F = D2D_RECT_F { left: 336.0, top: STRIP_TOP + 36.0, right: W - 20.0, bottom: STRIP_TOP + THUMB_H };
 const CONTACT: D2D_RECT_F = D2D_RECT_F { left: 20.0, top: 420.0, right: W - 20.0, bottom: 454.0 };
-const SETTINGS: D2D_RECT_F = D2D_RECT_F { left: 16.0, top: 464.0, right: 260.0, bottom: 496.0 };
+const SETTINGS: D2D_RECT_F = D2D_RECT_F { left: 16.0, top: 464.0, right: 420.0, bottom: 496.0 };
 const PRIVACY: D2D_RECT_F = D2D_RECT_F { left: 20.0, top: 500.0, right: W - 20.0, bottom: 534.0 };
 const CLOSE: D2D_RECT_F = D2D_RECT_F { left: W - 52.0, top: 8.0, right: W - 12.0, bottom: 40.0 };
 const SEND: D2D_RECT_F = D2D_RECT_F { left: W - 116.0, top: H - 54.0, right: W - 20.0, bottom: H - 20.0 };
@@ -81,6 +83,8 @@ const ID_CONTACT: usize = 2;
 const WM_SENT: u32 = WM_APP + 1;
 /// Add the image on the clipboard, from Ctrl+V or Paste in either field.
 const WM_PASTE_IMAGE: u32 = WM_APP + 2;
+/// A screenshot finished encoding: `lParam` is a `Box<Prepared>`.
+const WM_SHOT: u32 = WM_APP + 3;
 const T_CLOSE: usize = 1;
 const T_CAPTURE: usize = 2;
 const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -107,6 +111,7 @@ enum Hit {
     Capture,
     Add,
     Remove(usize),
+    View(usize),
     Settings,
 }
 
@@ -114,6 +119,16 @@ enum Hit {
 struct Shot {
     png: Vec<u8>,
     thumb: Option<ID2D1Bitmap>,
+    /// A temporary copy, made the first time it's opened full size.
+    file: Option<std::path::PathBuf>,
+}
+
+impl Drop for Shot {
+    fn drop(&mut self) {
+        if let Some(path) = &self.file {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 struct Fonts {
@@ -145,6 +160,8 @@ struct Feedback {
     /// A problem with the last screenshot, shown on the status line until the next change.
     notice: Option<&'static str>,
     capturing: bool,
+    /// Screenshots still encoding on a worker thread.
+    pending: usize,
 }
 
 /// Open the feedback window, or bring it forward if it's already open.
@@ -254,16 +271,58 @@ fn body(m: &Message, os: &str) -> String {
     out + "}"
 }
 
-/// The first `MAX_SETTINGS` characters of settings.txt, if there is one.
-fn settings_text() -> Option<String> {
-    let text = std::fs::read_to_string(util::data_dir().join("settings.txt")).ok()?;
-    Some(text.chars().take(MAX_SETTINGS).collect())
+/// The settings.txt keys that may go with feedback: Brim's own look and behaviour choices. Module
+/// keys (`mod.*`) are left out, since they hold calendar links, home places and file paths.
+const SAFE_SETTINGS: &[&str] = &[
+    "minimal", "mascot", "auto_download", "auto_install", "version", "page", "hotkey", "shape", "ears", "roundness",
+    "banners", "toast_style", "lyrics_view", "bar_battery", "bar_percent", "bar_time", "bar_date", "bar_record", "bar_rim",
+    "bar_width", "together", "font", "open_on", "notch_edge", "notch_x", "peek", "corner_island", "live_downloads",
+    "live_calls", "live_recording", "addons", "keep_history", "bar_height", "corner", "modules",
+];
+
+/// Only the known-safe lines of settings.txt, and only values that don't look like a link or a
+/// path, with a count of what was left out.
+fn safe_settings(text: &str) -> String {
+    let mut out = String::new();
+    let mut left = 0;
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let (k, v) = line.split_once('=').map_or((line.trim(), ""), |(k, v)| (k.trim(), v.trim()));
+        if SAFE_SETTINGS.contains(&k) && !v.contains(['\\', '/', ':']) {
+            out += &format!("{k}={v}\n");
+        } else {
+            left += 1;
+        }
+    }
+    if left > 0 {
+        out += &format!("# {left} other line(s) left out: links, places and paths stay on this PC\n");
+    }
+    out.chars().take(MAX_SETTINGS).collect()
 }
 
-/// Post the message; the HTTP status, or 0 if it never got an answer. `BRIM_FEEDBACK_ENDPOINT`
-/// points it elsewhere, for the live test.
+/// settings.txt cut down to `safe_settings`, if there is one.
+fn settings_text() -> Option<String> {
+    let text = std::fs::read_to_string(util::data_dir().join("settings.txt")).ok()?;
+    Some(safe_settings(&text))
+}
+
+/// Where messages go. `BRIM_FEEDBACK_ENDPOINT` can point it at a listener on this PC for the live
+/// test, and only there: anything but plain http to 127.0.0.1 or localhost is ignored.
+fn endpoint() -> String {
+    std::env::var("BRIM_FEEDBACK_ENDPOINT")
+        .ok()
+        .filter(|e| loopback(e))
+        .unwrap_or_else(|| ENDPOINT.to_string())
+}
+
+fn loopback(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("http://") else { return false };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let name = host.rsplit_once(':').filter(|(_, port)| port.chars().all(|c| c.is_ascii_digit())).map_or(host, |(name, _)| name);
+    matches!(name, "127.0.0.1" | "localhost")
+}
+
+/// Post the message; the HTTP status, or 0 if it never got an answer.
 fn post(m: &Message) -> windows::core::Result<u16> {
-    let endpoint = std::env::var("BRIM_FEEDBACK_ENDPOINT").unwrap_or_else(|_| ENDPOINT.to_string());
     let client = HttpClient::new()?;
     client.DefaultRequestHeaders()?.UserAgent()?.TryParseAdd(&HSTRING::from(USER_AGENT))?;
     let content = HttpStringContent::CreateFromStringWithEncodingAndMediaType(
@@ -271,7 +330,7 @@ fn post(m: &Message) -> windows::core::Result<u16> {
         UnicodeEncoding::Utf8,
         &HSTRING::from("application/json"),
     )?;
-    let response = client.PostAsync(&Uri::CreateUri(&HSTRING::from(endpoint))?, &content)?.join()?;
+    let response = client.PostAsync(&Uri::CreateUri(&HSTRING::from(endpoint()))?, &content)?.join()?;
     Ok(response.StatusCode()?.0 as u16)
 }
 
@@ -377,8 +436,78 @@ fn round_corners(px: &mut [u8], w: u32, h: u32, r: f32) {
     }
 }
 
-/// The monitor `hwnd` is on, as a bitmap.
-fn grab_monitor(wic: &IWICImagingFactory, hwnd: HWND) -> windows::core::Result<IWICBitmap> {
+/// Where a screenshot comes from, in a form that can go to the worker thread.
+enum Source {
+    /// 32bpp BGR pixels, top row first, from a screen grab or a clipboard bitmap.
+    Pixels { w: u32, h: u32, data: Vec<u8> },
+    /// PNG or JPEG bytes, from the clipboard.
+    Bytes(Vec<u8>),
+    /// A PNG or JPEG file.
+    File(String),
+}
+
+/// What the worker hands back: the PNG to send and the thumbnail's pixels, or what went wrong.
+type Prepared = Result<(Vec<u8>, Vec<u8>), &'static str>;
+
+/// Turn `src` into a PNG and a `w`×`h` thumbnail with corners `r` pixels round. Slow for a big
+/// screen, so it runs on a worker thread.
+fn prepare(src: Source, w: u32, h: u32, r: f32) -> Prepared {
+    let fail = match src {
+        Source::Pixels { .. } => "Couldn't capture the screen.",
+        Source::Bytes(_) => "Couldn't use the image on the clipboard.",
+        Source::File(_) => "Couldn't open that image. Try a PNG or JPEG.",
+    };
+    let run = || -> windows::core::Result<(Vec<u8>, Vec<u8>)> {
+        let f = wic()?;
+        unsafe {
+            let (image, alpha): (IWICBitmapSource, bool) = match &src {
+                Source::Pixels { w, h, data } => (f.CreateBitmapFromMemory(*w, *h, &GUID_WICPixelFormat32bppBGR, w * 4, data)?.into(), false),
+                Source::Bytes(bytes) => {
+                    let s = f.CreateStream()?;
+                    s.InitializeFromMemory(bytes)?;
+                    (f.CreateDecoderFromStream(&s, std::ptr::null(), WICDecodeMetadataCacheOnLoad)?.GetFrame(0)?.into(), true)
+                }
+                Source::File(path) => {
+                    let d = f.CreateDecoderFromFilename(&HSTRING::from(path.as_str()), None, GENERIC_READ, WICDecodeMetadataCacheOnLoad)?;
+                    (d.GetFrame(0)?.into(), true)
+                }
+            };
+            Ok((encode(&f, &image, alpha)?, thumb_pixels(&f, &image, w, h, r)?))
+        }
+    };
+    run().map_err(|_| fail)
+}
+
+/// A GDI bitmap's pixels as 32bpp BGR, top row first.
+fn bitmap_pixels(bmp: HBITMAP) -> Option<Source> {
+    unsafe {
+        let mut info = BITMAP::default();
+        if GetObjectW(bmp.into(), size_of::<BITMAP>() as i32, Some(&mut info as *mut _ as _)) == 0 {
+            return None;
+        }
+        let (w, h) = (info.bmWidth.max(1) as u32, info.bmHeight.unsigned_abs().max(1));
+        let mut bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w as i32,
+                biHeight: -(h as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut data = vec![0u8; (w * h * 4) as usize];
+        let screen = GetDC(None);
+        let lines = GetDIBits(screen, bmp, 0, h, Some(data.as_mut_ptr() as _), &mut bmi, DIB_RGB_COLORS);
+        ReleaseDC(None, screen);
+        (lines == h as i32).then_some(Source::Pixels { w, h, data })
+    }
+}
+
+/// The monitor `hwnd` is on, as pixels.
+fn grab_monitor(hwnd: HWND) -> Option<Source> {
     unsafe {
         let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
         let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -393,7 +522,7 @@ fn grab_monitor(wic: &IWICImagingFactory, hwnd: HWND) -> windows::core::Result<I
         SelectObject(mem, old);
         let _ = DeleteDC(mem);
         ReleaseDC(None, screen);
-        let out = copied.and_then(|_| wic.CreateBitmapFromHBITMAP(bmp, HPALETTE::default(), WICBitmapIgnoreAlpha));
+        let out = copied.ok().and_then(|_| bitmap_pixels(bmp));
         let _ = DeleteObject(bmp.into());
         out
     }
@@ -416,6 +545,10 @@ fn clipboard_has_image() -> bool {
 impl Feedback {
     fn send(&mut self, hwnd: HWND) {
         if self.state == State::Sending || self.state == State::Sent || self.capturing {
+            return;
+        }
+        if self.pending > 0 {
+            self.notice = Some("One moment: a screenshot is still being added.");
             return;
         }
         let message = text_of(self.message).trim().to_string();
@@ -451,21 +584,52 @@ impl Feedback {
     }
 
     fn can_add(&self) -> bool {
-        self.shots.len() < MAX_SHOTS && matches!(self.state, State::Editing | State::Failed(_)) && !self.capturing
+        self.shots.len() + self.pending < MAX_SHOTS && matches!(self.state, State::Editing | State::Failed(_)) && !self.capturing
     }
 
-    /// Encode `src` and add it with its thumbnail; says so on the status line if it can't.
-    fn add(&mut self, wic: &IWICImagingFactory, src: &IWICBitmapSource, alpha: bool) {
+    /// The thumbnail's size in pixels, and its corner radius.
+    fn thumb_px(&self) -> (u32, u32, f32) {
+        let scale = self.canvas.as_ref().map_or(1.0, |c| c.scale);
+        ((THUMB_W * scale).round() as u32, (THUMB_H * scale).round() as u32, 6.0 * scale)
+    }
+
+    /// Encode `src` on a worker thread; `WM_SHOT` brings the result back to `added`.
+    fn add(&mut self, hwnd: HWND, src: Source) {
         if !self.can_add() {
             return;
         }
-        let Ok(png) = encode(wic, src, alpha) else {
-            self.notice = Some("Couldn't use that image. Try a PNG or JPEG.");
-            return;
+        self.pending += 1;
+        self.notice = None;
+        let (w, h, r) = self.thumb_px();
+        let target = hwnd.0 as isize;
+        std::thread::spawn(move || {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            }
+            let result = Box::into_raw(Box::new(prepare(src, w, h, r)));
+            unsafe {
+                if PostMessageW(Some(HWND(target as _)), WM_SHOT, WPARAM(0), LPARAM(result as isize)).is_err() {
+                    drop(Box::from_raw(result));
+                }
+            }
+        });
+    }
+
+    /// A screenshot is ready (or failed): add it with its thumbnail.
+    fn added(&mut self, result: Prepared) {
+        self.pending = self.pending.saturating_sub(1);
+        let (png, px) = match result {
+            Ok(done) => done,
+            Err(why) => {
+                self.notice = Some(why);
+                return;
+            }
         };
+        if !matches!(self.state, State::Editing | State::Failed(_)) || self.shots.len() >= MAX_SHOTS {
+            return;
+        }
+        let (w, h, _) = self.thumb_px();
         let thumb = self.canvas.as_ref().and_then(|c| {
-            let (w, h) = ((THUMB_W * c.scale).round() as u32, (THUMB_H * c.scale).round() as u32);
-            let px = thumb_pixels(wic, src, w, h, 6.0 * c.scale).ok()?;
             let props = D2D1_BITMAP_PROPERTIES {
                 pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
                 dpiX: 96.0,
@@ -473,10 +637,28 @@ impl Feedback {
             };
             unsafe { c.rt.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(px.as_ptr() as _), w * 4, &props).ok() }
         });
-        self.shots.push(Shot { png, thumb });
-        self.notice = None;
+        self.shots.push(Shot { png, thumb, file: None });
         if let State::Failed(_) = self.state {
             self.state = State::Editing;
+        }
+    }
+
+    /// Open screenshot `i` full size in the default image viewer, from a temporary copy.
+    fn view(&mut self, i: usize) {
+        let Some(shot) = self.shots.get_mut(i) else { return };
+        if shot.file.is_none() {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!("brim-feedback-{}-{n}.png", std::process::id()));
+            if std::fs::write(&path, &shot.png).is_err() {
+                return;
+            }
+            shot.file = Some(path);
+        }
+        if let Some(path) = &shot.file {
+            unsafe {
+                ShellExecuteW(None, w!("open"), &HSTRING::from(path.as_os_str()), None, None, SW_SHOWNORMAL);
+            }
         }
     }
 
@@ -494,15 +676,15 @@ impl Feedback {
     }
 
     fn finish_capture(&mut self, hwnd: HWND) {
-        let grabbed = wic().and_then(|f| grab_monitor(&f, hwnd).map(|b| (f, b)));
+        let grabbed = grab_monitor(hwnd);
         self.capturing = false;
-        match grabbed {
-            Ok((f, bmp)) => self.add(&f, &bmp.into(), false),
-            Err(_) => self.notice = Some("Couldn't capture the screen."),
-        }
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOW);
             let _ = SetForegroundWindow(hwnd);
+        }
+        match grabbed {
+            Some(src) => self.add(hwnd, src),
+            None => self.notice = Some("Couldn't capture the screen."),
         }
     }
 
@@ -530,29 +712,20 @@ impl Feedback {
             };
             pick().unwrap_or_default()
         };
-        let Ok(f) = wic() else { return };
         for path in paths {
-            let frame = unsafe {
-                f.CreateDecoderFromFilename(&HSTRING::from(path.as_str()), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)
-                    .and_then(|d| d.GetFrame(0))
-            };
-            match frame {
-                Ok(frame) => self.add(&f, &frame.into(), true),
-                Err(_) => self.notice = Some("Couldn't open that image. Try a PNG or JPEG."),
-            }
+            self.add(hwnd, Source::File(path));
         }
     }
 
     /// Add the image on the clipboard: its PNG if it has one, or else its bitmap.
     fn paste(&mut self, hwnd: HWND) {
         if !self.can_add() {
-            if self.shots.len() >= MAX_SHOTS {
+            if self.shots.len() + self.pending >= MAX_SHOTS {
                 self.notice = Some("Three screenshots is the most. Remove one to add another.");
             }
             return;
         }
-        let Ok(f) = wic() else { return };
-        unsafe {
+        let src = unsafe {
             if OpenClipboard(Some(hwnd)).is_err() {
                 return;
             }
@@ -564,26 +737,15 @@ impl Feedback {
                 }
                 let bytes = std::slice::from_raw_parts(p, GlobalSize(g)).to_vec();
                 let _ = GlobalUnlock(g);
-                Some(bytes)
+                Some(Source::Bytes(bytes))
             });
-            let bitmap = if png.is_none() {
-                GetClipboardData(CF_BITMAP.0 as u32).ok().and_then(|h| f.CreateBitmapFromHBITMAP(HBITMAP(h.0), HPALETTE::default(), WICBitmapIgnoreAlpha).ok())
-            } else {
-                None
-            };
+            let src = png.or_else(|| GetClipboardData(CF_BITMAP.0 as u32).ok().and_then(|h| bitmap_pixels(HBITMAP(h.0))));
             let _ = CloseClipboard();
-            if let Some(mut bytes) = png {
-                let frame = f.CreateStream().and_then(|s| {
-                    s.InitializeFromMemory(&mut bytes)?;
-                    f.CreateDecoderFromStream(&s, std::ptr::null(), WICDecodeMetadataCacheOnLoad)?.GetFrame(0)
-                });
-                match frame {
-                    Ok(frame) => self.add(&f, &frame.into(), true),
-                    Err(_) => self.notice = Some("Couldn't use the image on the clipboard."),
-                }
-            } else if let Some(bmp) = bitmap {
-                self.add(&f, &bmp.into(), false);
-            }
+            src
+        };
+        match src {
+            Some(src) => self.add(hwnd, src),
+            None => self.notice = Some("Couldn't use the image on the clipboard."),
         }
     }
 
@@ -609,7 +771,10 @@ impl Feedback {
         if let Some(i) = (0..KINDS.len()).find(|&i| contains(&Self::chip(i), x, y)) {
             return Some(Hit::Kind(i));
         }
-        (0..self.shots.len()).find(|&i| contains(&Self::remove(i), x, y)).map(Hit::Remove)
+        if let Some(i) = (0..self.shots.len()).find(|&i| contains(&Self::remove(i), x, y)) {
+            return Some(Hit::Remove(i));
+        }
+        (0..self.shots.len()).find(|&i| contains(&Self::thumb(i), x, y)).map(Hit::View)
     }
 
     fn status(&self) -> (String, D2D1_COLOR_F) {
@@ -683,7 +848,7 @@ impl Feedback {
         }
 
         // Screenshot strip: thumbnails, empty slots, and the two ways to add one.
-        if self.shots.is_empty() {
+        if self.shots.is_empty() && self.pending == 0 {
             let r = D2D_RECT_F { left: 20.0, top: STRIP_TOP, right: Self::thumb(MAX_SHOTS - 1).right, bottom: STRIP_TOP + THUMB_H };
             c.stroke(r, 8.0, ui::FAINT, 1.0);
             c.text("Paste one with Ctrl+V,\nor capture or add one.", &f.hint, r, DIM);
@@ -691,7 +856,10 @@ impl Feedback {
         for i in 0..MAX_SHOTS {
             let r = Self::thumb(i);
             let Some(shot) = self.shots.get(i) else {
-                if !self.shots.is_empty() {
+                if i < self.shots.len() + self.pending {
+                    c.fill(r, 6.0, FIELD_D2D);
+                    c.text("Adding…", &f.hint, r, ui::MIST);
+                } else if !self.shots.is_empty() || self.pending > 0 {
                     c.stroke(r, 6.0, ui::FAINT, 1.0);
                 }
                 continue;
@@ -700,7 +868,9 @@ impl Feedback {
                 Some(b) => unsafe { c.rt.DrawBitmap(b, Some(&r), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None) },
                 None => c.fill(r, 6.0, FIELD_D2D),
             }
-            c.stroke(r, 6.0, rgba(255, 255, 255, 0.1), 1.0);
+            // Hover says it opens: a brighter edge.
+            let viewing = self.hot == Some(Hit::View(i));
+            c.stroke(r, 6.0, rgba(255, 255, 255, if viewing { 0.45 } else { 0.1 }), 1.0);
             if editable {
                 let (cx, cy) = (r.right - 13.0, r.top + 13.0);
                 let dot = D2D_RECT_F { left: cx - 9.0, top: cy - 9.0, right: cx + 9.0, bottom: cy + 9.0 };
@@ -731,7 +901,9 @@ impl Feedback {
             }
             c.stroke(bx, 4.0, rgba(238, 240, 244, 0.45), 1.0);
         }
-        c.text("Include my Brim settings", &f.body, rect(bx.right + 10.0, SETTINGS.top, 220.0, SETTINGS.bottom - SETTINGS.top), ui::TEXT);
+        let middle = SETTINGS.bottom - SETTINGS.top;
+        c.text("Include my Brim settings", &f.body, rect(bx.right + 10.0, SETTINGS.top, 160.0, middle), ui::TEXT);
+        c.text("(no links, places or file paths)", &f.body, rect(bx.right + 166.0, SETTINGS.top, 220.0, middle), ui::MIST);
 
         c.text(
             "It goes to the Brim developers as an issue in a private GitHub repo, and nowhere else. Screenshots show whatever is on screen, so look them over first.",
@@ -767,6 +939,7 @@ impl Feedback {
                 self.shots.remove(i);
                 self.notice = None;
             }
+            Hit::View(i) => self.view(i),
             Hit::Capture => self.start_capture(hwnd),
             Hit::Add => self.pick_files(hwnd),
             _ => {}
@@ -892,6 +1065,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             settings: false,
             notice: None,
             capturing: false,
+            pending: 0,
         });
         if let Ok(c) = Canvas::new(hwnd) {
             let f = |family, weight, size| ui::format(&c.dwrite, family, weight, size);
@@ -974,6 +1148,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         }
         WM_PASTE_IMAGE => {
             fb.paste(hwnd);
+            repaint();
+        }
+        WM_SHOT => {
+            let result = unsafe { Box::from_raw(lp.0 as *mut Prepared) };
+            fb.added(*result);
             repaint();
         }
         WM_COMMAND => {
@@ -1069,6 +1248,28 @@ mod tests {
         let b = body(&m, "");
         assert!(b.contains("\"images\":[]"));
         assert!(!b.contains("settings"));
+    }
+
+    #[test]
+    fn settings_keep_only_safe_keys() {
+        let text = "shape=pill\nhotkey=Ctrl+Alt+N\nmod.calendar.url=https://calendar.example/secret.ics\nmod.weather.lat=51.5\n\
+                    mod.weather.place=London\nmod.dock.items=C:\\Users\\me\\app.exe\nversion=0.6.0\nmystery=1\n";
+        let out = safe_settings(text);
+        assert!(out.contains("shape=pill\n") && out.contains("hotkey=Ctrl+Alt+N\n") && out.contains("version=0.6.0\n"));
+        for gone in ["calendar", "secret", "51.5", "London", "Users", "mystery"] {
+            assert!(!out.contains(gone), "{gone} leaked");
+        }
+        assert!(out.contains("# 5 other line(s) left out"));
+    }
+
+    #[test]
+    fn endpoint_override_is_loopback_only() {
+        assert!(loopback("http://127.0.0.1:47615/feedback"));
+        assert!(loopback("http://localhost/feedback"));
+        assert!(!loopback("https://127.0.0.1/feedback"));
+        assert!(!loopback("http://evil.example/feedback"));
+        assert!(!loopback("http://127.0.0.1.evil.example/feedback"));
+        assert!(!loopback("http://localhost@evil.example/"));
     }
 
     #[test]
