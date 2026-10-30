@@ -10,12 +10,15 @@ import java.nio.ByteBuffer
  * The handshake stays at v1. Stage 2 is negotiated inside the sealed channel: `hello` and
  * `welcome` each carry `v` (the message protocol) and `caps` (the stage-2 features that side
  * takes). A Brim that lists no caps is a stage-1 Brim and gets only stage-1 messages.
+ *
+ * Version 3: a PC can have several phones paired (#66). With the `primary` cap, Brim says whether
+ * this phone is the primary one and how many are paired, and this phone can ask to be primary.
  */
 object Wire {
-  const val VERSION = 2
+  const val VERSION = 3
 
-  /** What this app takes from Brim. `settings`: Brim's settings, changed from the phone. */
-  val CAPS = listOf("reply", "clip", "file", "settings")
+  /** What this app takes from Brim. `settings`: Brim's settings, changed from the phone. `primary`: which of the PC's phones is primary. */
+  val CAPS = listOf("reply", "clip", "file", "settings", "primary")
 
   /** The first byte of a binary frame; JSON frames always start with `{`. */
   const val CHUNK: Byte = 1
@@ -24,6 +27,14 @@ object Wire {
   const val CHUNK_SIZE = 64 * 1024
   /** Longest clipboard text either way, in UTF-8 bytes. */
   const val CLIP_MAX = 256 * 1024
+
+  /** Where this phone stands, from Brim's `primary` message. */
+  data class Primary(val on: Boolean, val count: Int)
+
+  fun primary(json: JSONObject): Primary = Primary(json.optBoolean("on"), json.optInt("count", 1).coerceAtLeast(1))
+
+  /** Ask Brim to make this phone the primary. */
+  fun makePrimary(): JSONObject = JSONObject().put("t", "make_primary")
 
   fun caps(json: JSONObject): Set<String> {
     val a: JSONArray = json.optJSONArray("caps") ?: return emptySet()

@@ -32,6 +32,13 @@ class WireTest {
   }
 
   @Test
+  fun speaksVersion3WithPrimary() {
+    // org.json is only a stub off the phone, so the `primary` message itself is checked by fake-phone.
+    assertEquals(3, Wire.VERSION)
+    assertTrue("primary" in Wire.CAPS)
+  }
+
+  @Test
   fun jsonIsNotAChunk() {
     assertNull(Wire.parseChunk("""{"t":"ping"}""".toByteArray()))
     assertNull(Wire.parseChunk(ByteArray(12) { 1 }))

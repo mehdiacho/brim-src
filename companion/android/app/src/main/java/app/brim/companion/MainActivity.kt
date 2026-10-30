@@ -97,6 +97,8 @@ class MainActivity : ComponentActivity() {
         }
       }
 
+      Link.primary?.takeIf { it.count > 1 && Link.status is Status.Connected }?.let { p -> PrimaryCard(p) }
+
       if (Link.status is Status.Connected) {
         Card(Modifier.fillMaxWidth()) {
           Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -125,6 +127,22 @@ class MainActivity : ComponentActivity() {
             OutlinedTextField(typed, { typed = it }, Modifier.fillMaxWidth(), placeholder = { Text("brim://pair?…") }, singleLine = true)
             Button(onClick = { pair(typed) }, enabled = typed.isNotBlank()) { Text("Pair") }
           }
+        }
+      }
+    }
+  }
+
+  /** With several phones paired to the PC: whether this one is primary, and a way to make it so. */
+  @Composable
+  private fun PrimaryCard(p: Wire.Primary) {
+    Card(Modifier.fillMaxWidth()) {
+      Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Primary phone", style = MaterialTheme.typography.titleMedium)
+        if (p.on) {
+          Text("This is the PC's primary phone, of ${p.count}. Its music shows in Brim, its notifications come first and the clipboard comes here.")
+        } else {
+          Text("The PC has ${p.count} phones paired, and another one is primary. Its music shows in Brim, its notifications come first and the clipboard goes to it.")
+          Button(onClick = { Link.makePrimary() }) { Text("Make this the primary phone") }
         }
       }
     }
