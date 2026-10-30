@@ -3,8 +3,9 @@
 # WM_SETTINGS to BrimWindow) and shoots every section. In the dark run it also makes two live
 # changes from the keyboard (the next shape, then the widest notch) and shoots the window with the
 # notch beside it, then the slimmed tray menu. Keys go only to Brim's own windows, by PostMessage.
-# -Clipboard also turns on the clipboard and mic modules, makes one test copy, and shoots the
-# Studio modules section scrolled down to the clipboard's list (text on the clipboard is put back after;
+# -Clipboard also turns on the clipboard and mic modules, makes test copies, shoots the
+# Studio modules section scrolled down to the clipboard's list, and checks that a Copy row puts back
+# the entry it shows after the list has moved (text on the clipboard is put back after;
 # anything else can't be, and the output says so).
 # Shots land in bench\live\settings-window\. The cursor is put back and settings.txt restored.
 param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [string[]]$Themes = ('dark', 'light'), [switch]$Clipboard)
@@ -128,6 +129,20 @@ try {
     shot "$($Themes[0])-modules-notes"
     wheel 12
     shot "$($Themes[0])-modules-clipboard"
+    # A Copy row puts back the entry it shows, even when the list moved before the window redrew:
+    # with B, A listed, focus A's row, copy C "from another app", and press Enter before the
+    # repaint (a posted key goes ahead of WM_PAINT). Going by place, that row would now be B.
+    Set-Clipboard -Value 'Brim test A'; Start-Sleep -Milliseconds 800
+    Set-Clipboard -Value 'Brim test B'; Start-Sleep -Milliseconds 800
+    key 0x27                                     # Right: onto the first row
+    for ($i = 0; $i -lt 12; $i++) { key 0x28 }   # Down past the 11 modules and B, onto A
+    shot "$($Themes[0])-modules-copy-focus"
+    Set-Clipboard -Value 'Brim test C'; Start-Sleep -Milliseconds 30
+    [W]::PostMessageW((find 'BrimSettings'), 0x0100, [IntPtr]0x0D, [IntPtr]1) | Out-Null   # Enter
+    Start-Sleep -Milliseconds 800
+    $got = Get-Clipboard -Raw
+    "copy check: the clipboard holds '$got' (want 'Brim test A'): $(if ($got -eq 'Brim test A') { 'PASS' } else { 'FAIL' })"
+    shot "$($Themes[0])-modules-copy-after"
   }
 } finally {
   [W]::SetCursorPos($cursor.X, $cursor.Y) | Out-Null
