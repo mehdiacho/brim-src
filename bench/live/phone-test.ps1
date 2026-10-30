@@ -104,7 +104,10 @@ function listening { ((adb shell dumpsys notification) -split 'Live notification
 # Tap the middle of the first on-screen view whose text matches $pattern, scrolling down for it if
 # need be. A slow emulator's "isn't responding" dialog is waited out first, so the tap lands on the app.
 function tap_text($pattern) {
-  for ($i = 0; $i -lt 8; $i++) {
+  # From the top, so a view above the first one shown is found too.
+  1..3 | ForEach-Object { adb shell input swipe 500 700 500 1700 200 | Out-Null }
+  Start-Sleep -Milliseconds 600
+  for ($i = 0; $i -lt 10; $i++) {
     adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS | Out-Null
     adb shell uiautomator dump /data/local/tmp/brim-ui.xml | Out-Null
     $xml = [xml](adb shell cat /data/local/tmp/brim-ui.xml)
@@ -120,8 +123,9 @@ function tap_text($pattern) {
       Start-Sleep -Milliseconds 800
       return $true
     }
-    adb shell input swipe 500 1500 500 700 300 | Out-Null
-    Start-Sleep -Milliseconds 600
+    # The first few misses wait for Brim's settings to arrive; then scroll, slowly enough not to fling.
+    if ($i -ge 3) { adb shell input swipe 500 1500 500 1000 800 | Out-Null }
+    Start-Sleep -Milliseconds 1000
   }
   $false
 }
