@@ -1,12 +1,19 @@
-// Brim's feedback endpoint: the tray menu's "Send feedback" posts here. Each message is kept in
-// KV and mailed to Mehdi through Email Routing (the destination is a verified routing address).
+// Brim's feedback endpoint: the feedback box in the app posts here. Each message is kept in KV and
+// filed as an issue on mehdiacho/brim-src (label `feedback`, Feedback column of the Brim Dev
+// project). The GitHub token is the secret GH_TOKEN: `npx wrangler secret put GH_TOKEN`.
 {
   "name": "brim-feedback",
   "main": "src/index.js",
   "compatibility_date": "2026-10-01",
   "workers_dev": true,
   "kv_namespaces": [{ "binding": "FEEDBACK", "id": "66466fa856ba4e54ac5e4750637037f7" }],
-  "send_email": [{ "name": "EMAIL", "destination_address": "mehdiacho@gmail.com" }],
-  "vars": { "FROM": "brim@greenforrest.app", "TO": "mehdiacho@gmail.com" },
+  "triggers": { "crons": ["17 * * * *"] },
+  "vars": {
+    "REPO": "mehdiacho/brim-src",
+    "ASSETS_BRANCH": "feedback-assets",
+    "PROJECT_ID": "PVT_kwHOBYG77M4BpHI7",
+    "STATUS_FIELD": "PVTSSF_lAHOBYG77M4BpHI7zhnkMk0",
+    "FEEDBACK_OPTION": "fd6c6fe3"
+  },
   "observability": { "enabled": true }
 }

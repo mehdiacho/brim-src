@@ -1,7 +1,8 @@
 # Brim handoff
 
-Everything a new person or a new Claude account needs to pick Brim up on this PC. Read this first,
-then `docs/roadmap.md`, then the newest entries in the work log
+Everything a new person or a new Claude account needs to pick Brim up on this PC. Read
+`docs/DIRECTIONS.md` (Mehdi's directions) and `docs/CLAIMS.md` (claim issues before working) first,
+then this, then `docs/roadmap.md`, then the newest entries in the work log
 (`X:\ai.tools\worklog\projects\windows-notch.md`). If this file and the work log disagree, the work log
 wins: it is append-only, dated and signed.
 
@@ -21,7 +22,7 @@ output in `X:\Soft\NusaSetup\look\`. Never copy Nusa's code or art.
 | Working branch | `phase3` (master is fast-forwarded to it at each release) |
 | Site and releases (public) | `X:\Projects\brim-public`, GitHub `mehdiacho/brim`, served at <https://mehdiacho.tech/brim/> |
 | Update feed the app polls | `https://github.com/mehdiacho/brim/releases/latest/download/latest.json` |
-| Feedback Worker | `feedback/` in this repo; Cloudflare Worker `brim-feedback` (see the capability index) |
+| Feedback Worker | `feedback/` in this repo; Cloudflare Worker `brim-feedback`. Each message becomes an issue labelled `feedback` in the project's Feedback column; screenshots on branch `feedback-assets`. Its GitHub token is the Worker secret `GH_TOKEN` |
 | Signing key | `%USERPROFILE%\.secrets\brim-signing.pfx` + `brim-signing.password.txt`. Never in a repo. Public cert: `packaging\Brim.cer` (`CN=Mehdi Acho`, valid to 2031-10-23) |
 | User data at run time | `%LOCALAPPDATA%\Brim\` (`settings.txt`, `brim.log`, `banners.txt`, shelf, todo, water) |
 | Work log | `X:\ai.tools\worklog\projects\windows-notch.md` |
