@@ -4,7 +4,8 @@
 # changes from the keyboard (the next shape, then the widest notch) and shoots the window with the
 # notch beside it, then the slimmed tray menu. Keys go only to Brim's own windows, by PostMessage.
 # -Clipboard also turns on the clipboard and mic modules, makes one test copy, and shoots the
-# Studio modules section scrolled down to the clipboard's list (the clipboard is put back after).
+# Studio modules section scrolled down to the clipboard's list (text on the clipboard is put back after;
+# anything else can't be, and the output says so).
 # Shots land in bench\live\settings-window\. The cursor is put back and settings.txt restored.
 param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [string[]]$Themes = ('dark', 'light'), [switch]$Clipboard)
 if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
@@ -22,6 +23,7 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern int GetSystemMetrics(int i);
+  [DllImport("user32.dll")] public static extern bool IsClipboardFormatAvailable(uint f);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint f);
 }
 '@
@@ -78,7 +80,9 @@ function wheel($ticks) {
   Start-Sleep -Milliseconds 700
 }
 $cursor = New-Object W+POINT; [W]::GetCursorPos([ref]$cursor) | Out-Null
-$clip = if ($Clipboard) { Get-Clipboard -Raw }
+# Only text can be put back, so it's saved only when the clipboard holds text (CF_UNICODETEXT).
+$clipText = $Clipboard -and [W]::IsClipboardFormatAvailable(13)
+$clip = if ($clipText) { Get-Clipboard -Raw }
 [W]::SetCursorPos(400, 900) | Out-Null
 Copy-Item $settings $backup -Force
 try {
@@ -126,7 +130,6 @@ try {
     shot "$($Themes[0])-modules-clipboard"
   }
 } finally {
-  if ($Clipboard) { if ($clip) { Set-Clipboard -Value $clip } else { Set-Clipboard -Value $null } }
   [W]::SetCursorPos($cursor.X, $cursor.Y) | Out-Null
   # Every test Brim gone before settings.txt goes back, so none can save over it afterwards.
   $left = Get-Process brim -ErrorAction SilentlyContinue
@@ -134,4 +137,11 @@ try {
   Copy-Item $backup $settings -Force
   if ((Get-FileHash $settings).Hash -ne (Get-FileHash $backup).Hash) { 'settings.txt was NOT restored; the backup is kept at ' + $backup }
   else { Remove-Item $backup; 'settings.txt restored' }
+  # Last, and on its own, so a clipboard that won't open can't stop the steps above.
+  if ($Clipboard) {
+    try {
+      if ($clipText) { Set-Clipboard -Value $clip; 'clipboard text restored' }
+      else { 'clipboard not restored: it held no text before the test, so it now holds the test copy' }
+    } catch { "clipboard not restored: $_" }
+  }
 }

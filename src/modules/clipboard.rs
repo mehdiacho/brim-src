@@ -44,6 +44,11 @@ impl Clipboard {
         self.entries.get(i).is_some_and(|t| set_text(hwnd, t))
     }
 
+    /// Put back the entry whose `key` is this, wherever it has moved to since it was listed.
+    pub fn restore_key(&mut self, k: u32, hwnd: HWND) -> bool {
+        self.entries.iter().find(|t| key(t) == k).is_some_and(|t| set_text(hwnd, t))
+    }
+
     pub fn clear(&mut self) {
         self.entries.iter_mut().for_each(wipe);
         self.entries.clear();
@@ -61,8 +66,17 @@ impl Drop for Clipboard {
     }
 }
 
+/// An entry's key, the same for the same text however the list moves: lets a list shown elsewhere
+/// (the settings window's) name an entry without holding on to its place.
+pub fn key(s: &str) -> u32 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish() as u32
+}
+
 /// Zero a string's bytes before it's freed, so a copied password doesn't linger in freed memory.
-fn wipe(s: &mut String) {
+pub fn wipe(s: &mut String) {
     // Zero bytes are valid UTF-8, so the string stays a string.
     unsafe { s.as_bytes_mut().fill(0) };
 }
@@ -190,6 +204,12 @@ mod tests {
     fn entries_read_on_one_line() {
         assert_eq!(one_line("  fn main() {\r\n    println!();\r\n}  "), "fn main() { println!(); }");
         assert_eq!(one_line(&"x".repeat(100)).chars().count(), 60);
+    }
+
+    #[test]
+    fn keys_follow_the_text() {
+        assert_eq!(key("one"), key(&String::from("one")));
+        assert_ne!(key("one"), key("two"));
     }
 
     #[test]

@@ -684,7 +684,8 @@ impl Win {
     fn activate(&mut self, after: &mut After) {
         let Focus::Row(r) = self.focus else { return };
         match self.rows.get(r) {
-            Some(Row::Switch { id, .. } | Row::Button { id, .. }) => after.sends.push((*id, 0)),
+            Some(Row::Switch { id, .. }) => after.sends.push((*id, 0)),
+            Some(Row::Button { id, send, .. }) => after.sends.push((*id, *send)),
             Some(Row::Choice { index, options, .. }) => {
                 let next = (index + 1) % options.len();
                 self.pick(r, next, after);
@@ -1202,7 +1203,8 @@ impl App {
                         slot: self.modules.slot(k),
                         field: m.and_then(|m| m.field()),
                         note: m.and_then(|m| m.note()),
-                        clips: m.and_then(|m| m.clips()).map(<[String]>::to_vec),
+                        // Only what the list shows: a short preview of each, wiped when the view goes.
+                        clips: m.and_then(|m| m.clips()).map(|c| rows::Clips(c.iter().take(rows::CLIPS_SHOWN).map(|t| (crate::modules::clipboard::key(t), rows::one_line(t))).collect())),
                     };
                     (k, view)
                 })
@@ -1229,8 +1231,11 @@ impl App {
             }
             rows::ID_LYRICS_VIEW => self.toggle_lyrics_view(),
             rows::ID_CLIPS_CLEAR => self.studio_click(crate::studio::StudioHit::ClipsClear),
-            id if (rows::ID_CLIP..rows::ID_CLIP + rows::CLIPS_SHOWN as u32).contains(&id) => {
-                self.studio_click(crate::studio::StudioHit::Clip((id - rows::ID_CLIP) as usize))
+            rows::ID_CLIP => {
+                let hwnd = self.hwnd;
+                if let Some(c) = self.modules.get_mut(Kind::Clipboard).and_then(|m| m.clipboard()) {
+                    c.restore_key(value as u32, hwnd);
+                }
             }
             rows::ID_ROUNDNESS_SET => {
                 // Stand one before the pick, so the tray's own step lands on it and clears the radius.

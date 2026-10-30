@@ -2560,6 +2560,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     if a.studio_showing() {
                         a.dirty = true;
                     }
+                    // The settings window's list too, so its rows never stand for entries that moved.
+                    crate::settings_app::changed();
                 }
                 true
             }
