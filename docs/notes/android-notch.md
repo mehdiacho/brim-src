@@ -2,7 +2,8 @@
 
 Design notes for #57: a notch on the phone itself, around the camera cutout, with Brim's live
 activities, and two-way sync with Brim on the PC. Written 2026-10-30 (session `0584cd7c`), before
-any of it is built. The companion's pairing, wire format and stages 1–3 are in
+any of it is built, and updated the same day with Mehdi's answers (`docs/DIRECTIONS.md`, #49).
+The companion's pairing, wire format and stages 1–3 are in
 `docs/notes/android-companion.md`; this note builds on them. Where the notes disagree, that note
 wins for the wire, and this note for the phone's notch.
 
@@ -84,7 +85,7 @@ screen around the cutout.
   [restricted settings][restricted]), so a sideloaded APK gets the same one-switch path.
   **Unverified:** whether any OEM adds overlay to its own restricted list.
 
-### B. An accessibility-service overlay — later, opt-in, not for Play
+### B. An accessibility-service overlay — an opt-in mode, outside Play
 
 An `AccessibilityService` can add a `TYPE_ACCESSIBILITY_OVERLAY` window, or since API 34 attach a
 `SurfaceControl` with `attachAccessibilityOverlayToDisplay`, for "general service UI"
@@ -113,10 +114,26 @@ An `AccessibilityService` can add a `TYPE_ACCESSIBILITY_OVERLAY` window, or sinc
   - **Battery.** "Using `typeAllMask` can be resource intensive because it forces the system to
     notify your application of every accessibility event" ([accessibility service][a11y-guide]).
     The notch would ask for no event types at all.
-- **When it's worth it:** stage 3's remote control already needs an accessibility service
-  (`docs/notes/android-companion.md`). If that ships in a build outside Play, an "above the status
-  bar" switch could use the same service. It stays a separate, off-by-default choice, so the Play
-  build never carries it.
+- **Mehdi's answer (2026-10-30): build it, as an opt-in mode outside Play.** The plan for it:
+  - **Two builds** from one source, as Gradle product flavours: `direct` (the APK on
+    `brim-android`'s releases) declares the accessibility service; `play` (if a listing ever
+    happens) doesn't declare it at all, so the Play build never carries it and needs no
+    accessibility declaration. My call: flavours rather than a runtime switch, because Play reviews
+    what the manifest declares, not what's switched on.
+  - **One service, `BrimAccessibility`**, shared later with stage 3's remote control
+    (`docs/notes/android-companion.md`). For the notch it asks for no event types, so it costs no
+    more than approach A. It adds its overlay with `TYPE_ACCESSIBILITY_OVERLAY` from the service's
+    own context, or `attachAccessibilityOverlayToDisplay` on API 34+.
+  - **Off by default.** The notch's settings have an "Above the status bar" switch. Turning it on
+    shows Brim's own disclosure screen first (what the service can see, that Brim reads nothing,
+    a clear Agree / Not now), then walks through Android's Accessibility page, and on a sideloaded
+    install the **Allow restricted settings** step before it. Play's disclosure rules don't bind a
+    build outside Play, but they're the right bar anyway ([Play: AccessibilityService
+    API][play-a11y]).
+  - **What changes when it's on:** the resting pill can sit above the status bar and take taps
+    itself, so the live pill doesn't need to grow below the status bar to be tapped.
+  - Turning the service off, or Android turning it off (it does after a crash or an update on some
+    phones, **unverified**), falls back to approach A without a gap.
 
 ### C. Notifications and Live Updates — the fallback
 
@@ -144,12 +161,13 @@ shade and on the lock screen ([Live Updates][live]).
 
 ### The choice
 
-**A, with C as the fallback, and B only later and only outside Play.** A gets an always-on pill
-from one ordinary Settings switch, with no Play declaration and no access to the screen's content.
-Its one weakness, sitting under the status bar, is designed around: the resting ring shows state,
-and the live pill's lower lip takes the taps. C covers the people who say no and the lock screen.
-B is the only way above the status bar, but it puts the Play listing and Mehdi's developer account
-at risk for something cosmetic, so it waits for stage 3's own accessibility decision.
+**A by default, B as an opt-in mode in the build outside Play, and C as the fallback and for the
+lock screen** (Mehdi, 2026-10-30). A gets an always-on pill from one ordinary Settings switch, with
+no Play declaration and no access to the screen's content. Its one weakness, sitting under the
+status bar, is designed around: the resting ring shows state, and the live pill's lower lip takes
+the taps. B lifts the notch above the status bar for people who choose it, and never ships in a
+Play build. C covers the people who say no to the overlay, and carries the PC's live activities to
+the lock screen.
 
 ## Placement and size
 
@@ -242,7 +260,8 @@ In order. Each comes from what the companion already reads, or from Brim over th
    - **Other apps' timers and stopwatches**, read from their ongoing notifications. The companion
      already sees them but skips ongoing ones. One that sets a chronometer
      (`EXTRA_SHOW_CHRONOMETER`, `EXTRA_CHRONOMETER_COUNT_DOWN`, API 24) or `CATEGORY_STOPWATCH`
-     (API 31) becomes a timer activity ([`Notification`][notif-ref]). No new permission.
+     (API 31) becomes a timer activity ([`Notification`][notif-ref]). No new permission. Mehdi
+     OK'd reading other apps' timers and calls this way (2026-10-30).
 4. **Calls.** A notification of `CATEGORY_CALL` (or `Notification.CallStyle`) becomes a call
    activity with the caller and the duration; answer and hang up fire the notification's own
    actions. No phone or call-log permission. A call on the PC (Brim's consent-store reading) shows
@@ -250,7 +269,8 @@ In order. Each comes from what the companion already reads, or from Brim over th
 5. **Notifications.** Android already shows its own heads-up banner, and Brim can't stop it, so the
    phone's notch only pulses and shows the app's icon by the hole for a moment. Notifications from
    the **PC** (Windows toasts that Brim mirrors) are new to the phone, and those get the full
-   banner in the panel. Whether to do that at all is a question for Mehdi (below).
+   banner in the notch, with dismiss, open on the PC and reply (Mehdi: yes, 2026-10-30). See the
+   `notif` cap below.
 6. **PC activities.** Downloads (progress), recordings (#67: time, pause, stop), and the PC's battery
    on a laptop. Downloads and recordings also fit as Live Updates (approach C).
 
@@ -274,10 +294,27 @@ cap (`settings_get`, `settings`, `set`). The notch does the same: **no new versi
 | Cap | Who lists it | Means |
 |---|---|---|
 | `act` | both | "Send me your live activities, and take commands for mine." |
-| `act_notif` | phone | "Send me the PC's notifications for the notch's panel" (only if Mehdi wants it) |
+| `notif` | phone | "Send me the PC's notifications" (Mehdi: yes, 2026-10-30) |
 
 Phone settings for the notch ride on #56's `settings` cap in the other direction later (the phone
 as the source of rows), so they need no cap here.
+
+### The PC's notifications on the phone
+
+The `notif` cap turns stage 1's notification messages round, so nothing new is invented. Only to a
+phone that lists `notif`, and only while the PC's Settings say to send them (a switch, on by
+default once paired):
+
+- **Brim → phone:** `notif` and `removed`, with the same fields as the phone sends. `key` is
+  Brim's own toast id as a string; `pkg` is the Windows app's AUMID; `reply` is the index of the
+  toast's reply box, or -1.
+- **Phone → Brim:** `dismiss`, `open` (activate the toast on the PC) and `action` (`key`, `i`,
+  `text` for a reply), the same as Brim sends the phone today.
+- Brim never sends a phone's own notification back to it (no echo), and holds them while Windows'
+  Do Not Disturb is on, the same as its own banners.
+- The phone shows them in the notch only, never as Android notifications, so they don't land in
+  the phone's shade twice over. **Mine to settle in N3:** whether a missed one should wait in the
+  notch's panel until the phone is next unlocked.
 
 ### New messages (both directions, symmetric)
 
@@ -354,37 +391,37 @@ Redmi before it's done.
 
 1. **N1 (#77): Notch overlay spike.** Overlay permission flow, a ring around the hole from
    `DisplayCutout`, hosted in the listener's process. Answers the unverified points: taps on the
-   lip vs the shade, full screen, HyperOS's pop-up permission, a night's battery. Throwaway if it
-   shows A doesn't work.
+   lip vs the shade, full screen, HyperOS's pop-up permission, a night's battery, and (cheaply,
+   with a throwaway service) whether an accessibility overlay sits above the status bar on the
+   Redmi. Throwaway if it shows A doesn't work.
 2. **N2 (#78): The notch with the phone's own activities.** Music, timers and stopwatches, calls from
    notifications; the open panel with controls; springs; hides in full screen and landscape; a
    quick-settings tile; battery measured.
 3. **N3 (#79): Two-way activities.** The `act` cap and messages on both sides, the shared examples, the
    PC's music, focus timer, downloads and recordings on the phone; the phone's timers and calls on
-   the PC. Needs stage 2 merged.
+   the PC; the `notif` cap, so the PC's notifications show as banners in the phone's notch. Needs
+   stage 2 merged.
 4. **N4 (#80): The fallback.** Live Updates and ongoing notifications when the overlay is off, and on the
-   lock screen; the PC's call, timer and recording as Live Updates.
+   lock screen; the PC's call, timer and recording as Live Updates, on the lock screen too.
 5. **N5 (#81): Notch settings in the control centre.** The phone's own notch section in #56's control
    centre (on or off, size, which activities show, PC notifications), and the same switches in
    the PC's Settings app for the phone.
-6. **Later, outside this plan:** the accessibility mode (B) with stage 3, lyrics, the mascot,
-   several activities at once, landscape.
+6. **N6 (#86): Above the status bar.** The opt-in accessibility mode (approach B) in the `direct`
+   build only: product flavours, the shared `BrimAccessibility` service, the disclosure and the
+   guided Settings steps, and the fallback to A. Needs N2.
+7. **Later, outside this plan:** lyrics, the mascot, several activities at once, landscape.
 
-## Questions for Mehdi
+## Mehdi's answers
 
-Also in #49.
+Asked in #49; answered 2026-10-30 (`docs/DIRECTIONS.md`).
 
-1. **The status bar.** The Play-safe overlay sits *under* the status bar: the resting ring shows,
-   but only the live pill's lower lip takes taps. Is that acceptable, or is "above the status bar"
-   worth an accessibility mode that can't go on Play?
-2. **PC notifications on the phone.** Should the phone's notch show the PC's notifications (Windows
-   toasts) as banners, or only live activities?
-3. **Other apps' timers and calls.** Is it fine for the notch to show timers, stopwatches and calls
-   from other apps' notifications (it needs no new permission, only the notification access the
-   app already has)?
-4. **Lock screen.** Should the PC's live activities reach the lock screen as Live Updates?
-5. **A test phone.** Is there a Samsung and a Pixel to test on, or does the matrix stay the Redmi
-   plus emulators for now?
+1. **The status bar:** the normal overlay, **plus** an opt-in mode above the status bar through the
+   accessibility service, in the build outside Play only (approach B, N6).
+2. **PC notifications on the phone:** yes, as banners in the notch (the `notif` cap, N3).
+3. **Other apps' timers and calls,** read from their notifications: yes (N2).
+4. **The PC's live activities on the lock screen** as Live Updates: yes (N4).
+5. **Test phones:** still open. Until there's a Samsung or a Pixel, the matrix is the Redmi plus
+   emulators, and the Samsung and Pixel columns stay unverified.
 
 [lp-overlay]: https://developer.android.com/reference/android/view/WindowManager.LayoutParams#TYPE_APPLICATION_OVERLAY
 [lp-cutout-always]: https://developer.android.com/reference/android/view/WindowManager.LayoutParams#LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
