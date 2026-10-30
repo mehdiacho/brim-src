@@ -2,8 +2,9 @@
 
 Design notes for #65: moving the Android app out of `companion/android/` into its own repository,
 with its history, while the pairing protocol stays shared and versioned between the two. Written
-2026-10-30 (session `0584cd7c`). Nothing here has been done yet: **the new repository isn't created
-until Mehdi says so** (#49).
+2026-10-30 (session `0584cd7c`), and updated the same day with Mehdi's answers (`docs/DIRECTIONS.md`,
+#49). **`mehdiacho/brim-android` exists, private and empty.** The split itself waits for stage 2
+and the control centre (#56) to merge.
 
 ## Why
 
@@ -16,13 +17,13 @@ and versioned" (`docs/notes/android-companion.md`, "Same repo or a separate one?
 - **Goals:** the Android app's code and history in its own repository; its own builds, tests and
   releases; one protocol spec that both apps are tested against.
 - **Non-goals:** moving the PC side of the companion (`src/companion/`); changing the app's package
-  name; a public source repository (that's Mehdi's call, below).
+  name; a public source repository (Mehdi chose private).
 - **Anti-goals:** a split that lets the two apps drift until they can't pair; a release that breaks
   the PC's update feed; secrets in either repository or in CI logs.
 
 ## Name
 
-**`mehdiacho/brim-android`.** It matches "Brim on Android" and sits beside `brim-src` (the PC's
+**`mehdiacho/brim-android`**, private (Mehdi, 2026-10-30). It matches "Brim on Android" and sits beside `brim-src` (the PC's
 source) and `brim` (the public site and releases). The companion notes once suggested
 `brim-companion`; with its own notch, the app is more than a companion now.
 
@@ -55,7 +56,7 @@ Three ways were considered:
 | Way | Needs | Trade-off |
 |---|---|---|
 | **`git subtree split`** (recommended) | nothing new: it's part of Git for Windows (2.55 here) | Rewrites only `companion/android` to the root. Can't also carry other paths (the notes), so those are copied in one new commit. |
-| `git filter-repo --subdirectory-filter` | installing `git-filter-repo` (a Python download, so Mehdi's OK first) | The tool Git itself recommends for rewriting; can also keep the docs and rename paths in one pass. More than this small move needs. |
+| `git filter-repo --subdirectory-filter` | installing `git-filter-repo` (a Python download; not needed, since the plan uses `subtree split`) | The tool Git itself recommends for rewriting; can also keep the docs and rename paths in one pass. More than this small move needs. |
 | A fresh copy | nothing | Loses the history and the stage notes in the commit messages. |
 
 **Recommended steps** (run once stage 2 and #56 have merged, from a clean clone, never from Mehdi's
@@ -67,8 +68,7 @@ git checkout phase3
 git subtree split --prefix=companion/android -b android-only
 git log --oneline android-only                 # expect the companion commits, no Rust files
 git ls-tree -r --name-only android-only | head # expect app/, gradlew, settings.gradle.kts at the root
-# only after Mehdi's OK:
-gh repo create mehdiacho/brim-android --private --description "Brim on Android"
+# the repository already exists, private and empty (created 2026-10-30):
 git push https://github.com/mehdiacho/brim-android.git android-only:main
 ```
 
@@ -150,6 +150,9 @@ runner.
   - This needs Gradle and the Android SDK's packages on the runner, all downloaded by the runner in
     the cloud, not on Mehdi's PC. The versions pinned for the offline build
     (`android-companion.md`, "Building and testing") can move up, which #49 already asks about.
+- **Both builds.** CI builds the `direct` and `play` flavours (`docs/notes/android-notch.md`,
+  approach B) and checks that the `play` manifest declares no accessibility service, so it can't
+  slip in by accident.
 - **No signing in CI to start with.** The release key stays on Mehdi's PC, like the PC's
   (`~\.secrets\`), until he decides otherwise.
 - Cloud sessions can then build and unit-test the app without the Android SDK on Mehdi's PC; live
@@ -164,14 +167,21 @@ runner.
   `ship.ps1`: test, build the release APK (and an AAB if there's a Play listing), sign, checksum,
   tag `android-v<version>`, publish. If Mehdi wants a Play listing, Play App Signing holds the app
   key and this keystore becomes the upload key.
-- **Where users get it:** the APK goes to the public `mehdiacho/brim` releases, so the site and the
-  pairing window can link to it.
-  - **Careful:** the PC's update feed is `releases/latest/download/latest.json` on that repo. An
-    Android release marked "latest" would break every PC's update check. Android releases are
-    published with `gh release create --latest=false`, and `ship.ps1`'s check of `latest.json`
-    stays as it is. A separate public releases repo (`mehdiacho/brim-android-releases`) avoids the
-    risk entirely, at the cost of a second page to link to.
-  - Play, F-Droid or both are Mehdi's call (#40, #49).
+- **Where users get it:** `brim-android`'s own releases page (Mehdi, 2026-10-30), never
+  `mehdiacho/brim`. That keeps the PC's update feed safe: it reads
+  `releases/latest/download/latest.json` on `mehdiacho/brim`, and an Android release there marked
+  "latest" would have broken every PC's update check.
+  - The release is the `direct` flavour's signed APK, with `SHA256SUMS.txt`. Tags are
+    `v<version>`, since the repository holds only the Android app.
+  - **The catch: the repository is private.** GitHub shows releases to "anyone with read access to
+    a repository" ([About releases][gh-releases]), and on a private repository that's only its
+    collaborators. So the site, the pairing window and people without access can't download the
+    APK from there. It works as it stands for Mehdi and invited testers. Before the app is for
+    everyone, one of these is needed (asked in #49):
+    - make `brim-android` public, or
+    - keep it private and copy each APK to a public place as well: a public releases-only
+      repository, or the site (`mehdiacho.tech/brim`).
+  - Play, F-Droid or both are still open (#40). A Play listing would use the `play` flavour's AAB.
 - **Issues and the board:** new Android issues go on `brim-android`, and the Brim Dev project
   (number 4) takes items from both repositories. Existing open `android` issues can move with
   `gh issue transfer`, or stay where they are until they close; staying is simpler.
@@ -190,7 +200,8 @@ In order:
    path, then `git am --directory=` with the prefix stripped).
 4. **The protocol is written out** as `protocol/` in `brim-src` and frozen at `v` 2 (a docs-only
    change that can happen any time before).
-5. **Mehdi says yes** to creating the repository, to its visibility, and to where releases go.
+5. ~~Mehdi says yes to creating the repository, to its visibility, and to where releases go.~~
+   Done 2026-10-30: created, private, releases on its own page.
 
 ## Staged plan
 
@@ -199,23 +210,25 @@ Each stage is its own issue, labelled `android`, in the Brim Dev backlog.
 1. **R1 (#82): The protocol as its own spec.** `protocol/` in `brim-src` with `spec.md`, `caps.md`,
    `VERSION`, `CHANGELOG.md` and vectors; the Rust and Kotlin tests read the vectors;
    `fake-phone.ps1` reads `messages.jsonl`. Can start now, docs and tests only.
-2. **R2 (#83): The split.** After stages 2 and #56 merge and Mehdi's OK: create `brim-android`, push the
-   `subtree split`, add `protocol/` (copy), `docs/`, `README.md`, `AGENTS.md`; replace
+2. **R2 (#83): The split.** After stages 2 and #56 merge: push the `subtree split` to the existing
+   `brim-android`, add `protocol/` (copy), `docs/`, `README.md`, `AGENTS.md`; replace
    `companion/android/` in `brim-src` with the pointer; update `phone-test.ps1`, the notes and
    `docs/HANDOFF.md`.
 3. **R3 (#84): CI.** The GitHub Actions build and tests, the protocol-copy check, and
    `tools/sync-protocol.sh`.
-4. **R4 (#85): Releases.** `ship-android.ps1`, the release keystore, publishing that doesn't touch the PC's
-   `latest` release, and links from the site and the pairing window.
+4. **R4 (#85): Releases.** `ship-android.ps1`, the release keystore, the `direct` APK on
+   `brim-android`'s releases, and, once the private-repository catch is settled, a public download
+   the site and the pairing window can link to.
 
-## Questions for Mehdi
+## Mehdi's answers
 
-Also in #49.
+Asked in #49; answered 2026-10-30 (`docs/DIRECTIONS.md`).
 
-1. **Create `mehdiacho/brim-android`?** And should it be private like `brim-src`, or public?
-2. **Where do Android releases go?** The public `mehdiacho/brim` releases (marked not-latest, so the
-   PC's updates keep working), or a separate public releases repository?
-3. **History tool.** `git subtree split` needs nothing new. Is installing `git-filter-repo` fine if
-   it turns out to be needed?
-4. **CI.** OK to add GitHub Actions to `brim-android` (cloud runners download Gradle and the
-   Android SDK; nothing is installed on your PC)?
+1. **The repository:** `mehdiacho/brim-android`, **private**, created empty. The split waits for
+   stage 2 and #56.
+2. **Releases:** on `brim-android`'s own releases page, never `mehdiacho/brim`. Still open: a
+   public download, because the repository is private (see "Releases").
+3. **`git-filter-repo`:** not needed; the plan uses `git subtree split`.
+4. **GitHub Actions on `brim-android`:** still open.
+
+[gh-releases]: https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases
