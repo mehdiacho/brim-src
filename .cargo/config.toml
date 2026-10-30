@@ -1,0 +1,4 @@
+# Link the C runtime into brim.exe, so it starts on a PC without the Visual C++ Redistributable
+# (a clean Windows install has none; #91). The universal CRT ships with Windows 10 and later.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
