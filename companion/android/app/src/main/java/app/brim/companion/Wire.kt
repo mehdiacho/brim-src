@@ -11,11 +11,11 @@ import java.nio.ByteBuffer
  * `welcome` each carry `v` (the message protocol) and `caps` (the stage-2 features that side
  * takes). A Brim that lists no caps is a stage-1 Brim and gets only stage-1 messages.
  *
- * Version 3: a PC can have several phones paired (#66). With the `primary` cap, Brim says whether
- * this phone is the primary one and how many are paired, and this phone can ask to be primary.
+ * Later features add caps, not versions. With `primary` (#66, several phones on one PC), Brim
+ * says whether this phone is the primary one and how many are paired, and this phone can ask to be.
  */
 object Wire {
-  const val VERSION = 3
+  const val VERSION = 2
 
   /** What this app takes from Brim. `settings`: Brim's settings, changed from the phone. `primary`: which of the PC's phones is primary. */
   val CAPS = listOf("reply", "clip", "file", "settings", "primary")

@@ -186,9 +186,9 @@ below).
   phone sends it no `clip` or `file` and says "Update Brim" in the share sheet.
 - A later stage adds caps, not versions, wherever it can. `v` moves only if an existing message
   changes meaning.
-- **Version 3** (#66, 2026-10-30) is several phones at once. Pairing another phone no longer
-  forgets the first, and the `primary` cap says which phone is primary. Both sides send `v: 3`. A
-  v2 phone still works alongside v3 phones; it just never hears about primaries.
+- **Several phones** (#66, 2026-10-30) stay at `v: 2`: pairing another phone no longer forgets
+  the first, and the `primary` cap says which phone is primary. A phone without the cap still
+  works alongside; it just never hears about primaries.
 
 Phone → Brim:
 

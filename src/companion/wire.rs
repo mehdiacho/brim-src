@@ -6,12 +6,11 @@
 //! carry `v` (the message protocol, 2 here) and `caps`, the stage-2 features that side will take.
 //! Nobody sends a message the other side didn't list, and both sides ignore types they don't know.
 //!
-//! Version 3 is several phones at once (#66): pairing another phone no longer forgets the first,
-//! and the `primary` cap carries which one is primary (`primary` from Brim, `make_primary` from
-//! the phone).
+//! Later features add caps, not versions. `primary` (#66, several phones at once) carries which
+//! phone is primary: `primary` from Brim, `make_primary` from the phone.
 
 /// The message protocol this Brim speaks.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 2;
 
 /// The first byte of a binary frame. JSON frames always start with `{`.
 pub const CHUNK: u8 = 0x01;

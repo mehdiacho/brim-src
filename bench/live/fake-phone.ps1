@@ -13,7 +13,7 @@
 #   echoed. Files onto the shelf: a good one (safe name, Mark of the Web, on the shelf), and a too
 #   big, an out-of-order and a dropped one, which leave nothing behind.
 # - Several phones (issue #66): a second phone pairs without the first being forgotten, and both
-#   stay connected. A v3 phone hears which one is primary; the shared clipboard goes to the primary
+#   stay connected. A phone with the `primary` cap hears which one is primary; the shared clipboard goes to the primary
 #   only; `make_primary` from a phone and the settings' Primary phone choice both move it, and the
 #   pick survives a restart. The same notification key from two phones is two toasts.
 # Listens on 127.0.0.1 only (BRIM_COMPANION_BIND), and so registers no mDNS record either: the
@@ -138,7 +138,7 @@ function expect($L, $type, [int]$ms = 3000) {
   $null
 }
 # The handshake; returns the link (with its welcome), or $null if Brim hung up.
-function connect($mode, [byte[]]$psk, [string]$name = 'Fake Pixel', [string[]]$caps, [int]$v = 3) {
+function connect($mode, [byte[]]$psk, [string]$name = 'Fake Pixel', [string[]]$caps, [int]$v = 2) {
   $e = newkey
   $tcp = [Net.Sockets.TcpClient]::new(); $tcp.Connect('127.0.0.1', $script:port); $s = $tcp.GetStream(); $s.ReadTimeout = 5000
   send_frame $s (utf8 (@{ v = 1; mode = $mode; id = (b64 $script:me); e = (b64 (pub $e)) } | ConvertTo-Json -Compress))
@@ -298,7 +298,7 @@ try {
   'Stage 2, Share clipboard off'
   $all = @('reply', 'clip', 'file', 'settings')
   $d = connect 'resume' $a.PairKey 'Fake Pixel' $all 2; $links += $d
-  check "a stage-2 phone gets v3 and caps" ($d -and $d.Welcome.v -eq 3 -and $d.Welcome.caps -contains 'file' -and $d.Welcome.caps -contains 'reply')
+  check "a stage-2 phone gets v2 and caps" ($d -and $d.Welcome.v -eq 2 -and $d.Welcome.caps -contains 'file' -and $d.Welcome.caps -contains 'reply')
   check "without clip while Share clipboard is off" ($d -and $d.Welcome.caps -notcontains 'clip')
   Set-Clipboard 'brim test: before'
   seal $d @{ t = 'clip'; text = 'brim test: should not land' }
@@ -425,7 +425,7 @@ try {
   check "Brim is still running" (-not $script:proc.HasExited)
 
   'Several phones (#66)'
-  $v3 = @('reply', 'clip', 'file', 'settings', 'primary')
+  $withPrimary = @('reply', 'clip', 'file', 'settings', 'primary')
   $pixel = @{ Key = $script:phone; Me = $script:me }
   $galaxy = @{ Key = (newkey) }; $galaxy.Me = pub $galaxy.Key
   function as_phone($p) { $script:phone = $p.Key; $script:me = $p.Me }
@@ -434,12 +434,12 @@ try {
   for ($i = 0; $i -lt 20 -and -not (Test-Path $linkFile); $i++) { Start-Sleep -Milliseconds 250 }
   $q2 = [Web.HttpUtility]::ParseQueryString(([Uri](Get-Content $linkFile -Raw).Trim()).Query)
   as_phone $pixel
-  $p1 = connect 'resume' $a.PairKey 'Fake Pixel' $v3; $links += $p1
+  $p1 = connect 'resume' $a.PairKey 'Fake Pixel' $withPrimary; $links += $p1
   $pm = if ($p1) { expect $p1 'primary' } else { $null }
-  check "a v3 phone hears it's the primary of one ($($pm | ConvertTo-Json -Compress))" ($pm -and $pm.on -eq $true -and $pm.count -eq 1)
-  check "and caps include primary" ($p1 -and $p1.Welcome.v -eq 3 -and $p1.Welcome.caps -contains 'primary')
+  check "a phone with the primary cap hears it's the primary of one ($($pm | ConvertTo-Json -Compress))" ($pm -and $pm.on -eq $true -and $pm.count -eq 1)
+  check "and caps include primary" ($p1 -and $p1.Welcome.v -eq 2 -and $p1.Welcome.caps -contains 'primary')
   as_phone $galaxy
-  $p2 = connect 'pair' (unb64 $q2['s']) 'Fake Galaxy' $v3; $links += $p2
+  $p2 = connect 'pair' (unb64 $q2['s']) 'Fake Galaxy' $withPrimary; $links += $p2
   as_phone $pixel
   check "a second phone pairs" ($null -ne $p2)
   if (-not ($p1 -and $p2)) { throw 'two phones could not connect' }
@@ -488,13 +488,13 @@ try {
   }
   hangup $p1; hangup $p2
   launch
-  $p1 = connect 'resume' $a.PairKey 'Fake Pixel' $v3; $links += $p1
+  $p1 = connect 'resume' $a.PairKey 'Fake Pixel' $withPrimary; $links += $p1
   $pm = if ($p1) { expect $p1 'primary' } else { $null }
   check "after a restart the pick holds, with both still paired" ($pm -and $pm.on -eq $true -and $pm.count -eq 2)
   as_phone $galaxy
-  $p2 = connect 'resume' $p2.PairKey 'Fake Galaxy' @('reply', 'clip', 'file', 'settings') 2; $links += $p2
+  $p2 = connect 'resume' $p2.PairKey 'Fake Galaxy' @('reply', 'clip', 'file', 'settings'); $links += $p2
   as_phone $pixel
-  check "a v2 phone (no primary cap) still resumes alongside" ($p2 -and $p2.Welcome.v -eq 3)
+  check "a phone without the primary cap still resumes alongside" ($p2 -and $p2.Welcome.v -eq 2)
   check "and hears nothing about primaries" ($p2 -and $null -eq (expect $p2 'primary' 1500))
   check "Brim is still running" (-not $script:proc.HasExited)
 } finally {

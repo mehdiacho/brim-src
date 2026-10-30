@@ -32,9 +32,9 @@ class WireTest {
   }
 
   @Test
-  fun speaksVersion3WithPrimary() {
+  fun listsPrimaryAtVersion2() {
     // org.json is only a stub off the phone, so the `primary` message itself is checked by fake-phone.
-    assertEquals(3, Wire.VERSION)
+    assertEquals(2, Wire.VERSION)
     assertTrue("primary" in Wire.CAPS)
   }
 
