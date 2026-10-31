@@ -125,7 +125,7 @@ impl Row {
     }
 }
 
-/// Sent from the settings window only (the tray's ids are 1–99; 110–119 are this window's).
+/// Sent from the settings window only (the tray's ids are 1–99; 110–129 are this window's).
 pub const ID_SETTINGS: u32 = 110;
 pub const ID_PAUSE: u32 = 111;
 pub const ID_BAR_HEIGHT: u32 = 112;
@@ -137,6 +137,11 @@ pub const ID_LYRICS_VIEW: u32 = 115;
 pub const ID_ROUNDNESS_SET: u32 = 116;
 /// Empties the clipboard history.
 pub const ID_CLIPS_CLEAR: u32 = 117;
+/// The focus timer's lengths, in minutes, and its rounds before the long break.
+pub const ID_FOCUS_MIN: u32 = 118;
+pub const ID_SHORT_MIN: u32 = 119;
+pub const ID_LONG_MIN: u32 = 120;
+pub const ID_FOCUS_ROUNDS: u32 = 121;
 /// Puts a clipboard history entry back on the clipboard: the value is its `clipboard::key`, so
 /// the right one goes back however the history has moved since. Above the add-ons' ids.
 pub const ID_CLIP: u32 = 0x20000;
@@ -214,6 +219,11 @@ pub fn one_line(s: &str) -> String {
     cut
 }
 
+/// A stepper for one of the focus timer's numbers, with its (min, max, step).
+fn minutes(id: u32, icon: &'static str, label: &str, note: &str, (min, max, step): (u32, u32, u32), value: u32) -> Row {
+    Row::Slider { id, icon, label: label.into(), note: note.into(), min: min as i32, max: max as i32, step: step as i32, value: value as i32 }
+}
+
 fn group(name: &str) -> Row {
     Row::Group(name.into())
 }
@@ -277,6 +287,11 @@ pub fn rows(section: Section, v: &Snapshot) -> Vec<Row> {
             switch(ID_LIVE_RECORDING, "\u{E7C8}", "Screen recording", "While an app captures the screen", s.live_recording),
             group("Together"),
             choice(ID_TOGETHER, "\u{E916}", "Several at once", "How the focus timer shows while music plays", Together::LABELS, s.together.index()),
+            group("Focus timer"),
+            minutes(ID_FOCUS_MIN, "\u{E916}", "Focus", "Minutes in each focus round", crate::pomodoro::FOCUS_RANGE, s.timer.focus),
+            minutes(ID_SHORT_MIN, "\u{E708}", "Short break", "Minutes after each focus round", crate::pomodoro::SHORT_RANGE, s.timer.short),
+            minutes(ID_LONG_MIN, "\u{E708}", "Long break", "Minutes after the last round of a set", crate::pomodoro::LONG_RANGE, s.timer.long),
+            minutes(ID_FOCUS_ROUNDS, "\u{E8EF}", "Rounds", "Focus rounds before the long break", crate::pomodoro::ROUNDS_RANGE, s.timer.rounds),
         ],
         Section::Notifications => vec![
             group("Showing"),
@@ -403,6 +418,10 @@ pub fn keys(id: u32) -> &'static [&'static str] {
         ID_LIVE_CALLS => &["live_calls"],
         ID_LIVE_RECORDING => &["live_recording"],
         ID_TOGETHER => &["together"],
+        ID_FOCUS_MIN => &["focus_min"],
+        ID_SHORT_MIN => &["short_min"],
+        ID_LONG_MIN => &["long_min"],
+        ID_FOCUS_ROUNDS => &["focus_rounds"],
         ID_TOAST_STYLE => &["toast_style"],
         ID_BANNERS => &["banners"],
         ID_KEEP_HISTORY => &["keep_history"],

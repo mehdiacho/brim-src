@@ -77,11 +77,13 @@ pub struct Settings {
     pub live_downloads: bool,
     pub live_calls: bool,
     pub live_recording: bool,
+    /// The focus timer's lengths and rounds (`focus_min`, `short_min`, `long_min`, `focus_rounds`).
+    pub timer: crate::pomodoro::Plan,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round, banners: false, toast_style: ToastStyle::Notch, lyrics_view: false, bar_battery: true, bar_percent: false, bar_time: true, bar_date: false, bar_record: true, bar_rim: false, bar_width: 0, together: Together::Stacked, font: Font::SegoeVariable, open_on: OpenOn::Hover, peek: true, notch_edge: crate::edge::Edge::Top, notch_x: 0.0, corner_island: false, bar_height: 0, corner: -1, modules: Vec::new(), prefs: Prefs::new(), keep_history: true, addons: Vec::new(), live_downloads: true, live_calls: true, live_recording: true }
+        Self { minimal: false, mascot: false, auto_download: true, auto_install: false, version: String::new(), page: 0, hotkey: "Ctrl+Alt+B".into(), shape: Shape::Pill, ears: false, roundness: Roundness::Round, banners: false, toast_style: ToastStyle::Notch, lyrics_view: false, bar_battery: true, bar_percent: false, bar_time: true, bar_date: false, bar_record: true, bar_rim: false, bar_width: 0, together: Together::Stacked, font: Font::SegoeVariable, open_on: OpenOn::Hover, peek: true, notch_edge: crate::edge::Edge::Top, notch_x: 0.0, corner_island: false, bar_height: 0, corner: -1, modules: Vec::new(), prefs: Prefs::new(), keep_history: true, addons: Vec::new(), live_downloads: true, live_calls: true, live_recording: true, timer: crate::pomodoro::Plan::default() }
     }
 }
 
@@ -131,6 +133,10 @@ impl Settings {
                 "live_downloads" => s.live_downloads = on,
                 "live_calls" => s.live_calls = on,
                 "live_recording" => s.live_recording = on,
+                "focus_min" => s.timer.focus = v.parse().unwrap_or(s.timer.focus),
+                "short_min" => s.timer.short = v.parse().unwrap_or(s.timer.short),
+                "long_min" => s.timer.long = v.parse().unwrap_or(s.timer.long),
+                "focus_rounds" => s.timer.rounds = v.parse().unwrap_or(s.timer.rounds),
                 "addons" => s.addons = v.split(',').map(str::trim).filter(|id| !id.is_empty()).map(String::from).collect(),
                 "keep_history" => s.keep_history = on,
                 "bar_height" => s.bar_height = tidy_height(v.parse().unwrap_or(0)),
@@ -142,6 +148,8 @@ impl Settings {
                 _ => {}
             }
         }
+        // A hand-edited settings.txt still gives lengths Settings offers.
+        s.timer = s.timer.tidy();
         s
     }
 
@@ -153,7 +161,7 @@ impl Settings {
     /// The lines of settings.txt.
     pub(crate) fn text(&self) -> String {
         let text = format!(
-            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\ntoast_style={}\nlyrics_view={}\nbar_battery={}\nbar_percent={}\nbar_time={}\nbar_date={}\nbar_record={}\nbar_rim={}\nbar_width={}\ntogether={}\nfont={}\nopen_on={}\npeek={}\nnotch_edge={}\nnotch_x={}\ncorner_island={}\nbar_height={}\ncorner={}\nmodules={}\nkeep_history={}\naddons={}\nlive_downloads={}\nlive_calls={}\nlive_recording={}\n",
+            "minimal={}\nmascot={}\nauto_download={}\nauto_install={}\nversion={}\npage={}\nhotkey={}\nshape={}\nears={}\nroundness={}\nbanners={}\ntoast_style={}\nlyrics_view={}\nbar_battery={}\nbar_percent={}\nbar_time={}\nbar_date={}\nbar_record={}\nbar_rim={}\nbar_width={}\ntogether={}\nfont={}\nopen_on={}\npeek={}\nnotch_edge={}\nnotch_x={}\ncorner_island={}\nbar_height={}\ncorner={}\nmodules={}\nkeep_history={}\naddons={}\nlive_downloads={}\nlive_calls={}\nlive_recording={}\nfocus_min={}\nshort_min={}\nlong_min={}\nfocus_rounds={}\n",
             self.minimal as u8,
             self.mascot as u8,
             self.auto_download as u8,
@@ -188,7 +196,11 @@ impl Settings {
             self.addons.join(","),
             self.live_downloads as u8,
             self.live_calls as u8,
-            self.live_recording as u8
+            self.live_recording as u8,
+            self.timer.focus,
+            self.timer.short,
+            self.timer.long,
+            self.timer.rounds
         );
         let mut text = text;
         for (k, v) in &self.prefs {

@@ -528,6 +528,7 @@ impl App {
             let page = settings.page.min(PAGES.len() - 1);
             let modules = crate::modules::Modules::new(&settings.modules, &settings.prefs);
             let (day, minute) = local_now();
+            let timer = settings.timer;
             let mut app = Self {
                 hwnd,
                 gfx,
@@ -589,7 +590,7 @@ impl App {
                 title_layout: None,
                 marquee: false,
                 clock: clock_strings(),
-                pomodoro: Pomodoro::new(),
+                pomodoro: Pomodoro::new(timer),
                 water: Water::load(),
                 todo: Todo::load(),
                 studio: Default::default(),
@@ -1459,7 +1460,7 @@ impl App {
 
     fn on_phase_end(&mut self, ended: pomodoro::Mode) {
         let next = self.pomodoro.mode;
-        let mins = (next.secs() / 60.0).round() as u32;
+        let mins = (self.pomodoro.plan.secs(next) / 60.0).round() as u32;
         let (chime, glyph, title, body) = match ended {
             pomodoro::Mode::Focus => {
                 (Chime::Rest, "\u{E708}", "Round done, take a breather".to_string(), format!("{} · {mins} min", next.label()))

@@ -1234,6 +1234,23 @@ impl App {
             ID_BAR_WIDTH => self.set_bar_width(value),
             rows::ID_BAR_HEIGHT => self.set_bar_height(value),
             rows::ID_CORNER => self.set_corner(value),
+            rows::ID_FOCUS_MIN | rows::ID_SHORT_MIN | rows::ID_LONG_MIN | rows::ID_FOCUS_ROUNDS => {
+                let mut plan = self.settings.timer;
+                let v = value.max(0) as u32;
+                match id {
+                    rows::ID_FOCUS_MIN => plan.focus = v,
+                    rows::ID_SHORT_MIN => plan.short = v,
+                    rows::ID_LONG_MIN => plan.long = v,
+                    _ => plan.rounds = v,
+                }
+                let plan = plan.tidy();
+                if plan != self.settings.timer {
+                    self.settings.timer = plan;
+                    self.settings.save();
+                    self.pomodoro.set_plan(plan);
+                    self.dirty = true;
+                }
+            }
             rows::ID_MODULE_SLOT => {
                 let Some(&k) = Kind::ALL.get(value as usize / 3) else { return };
                 let slot = [None, Some(Slot::Left), Some(Slot::Right)][value as usize % 3];
