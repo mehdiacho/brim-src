@@ -91,7 +91,7 @@ function Invoke-PcCargo([string]$Wt, [string]$Logs, [string]$Stage, [bool]$TestO
         $res.Exe = $exe
         $mb = [math]::Round((Get-Item $exe).Length / 1MB, 2)
         $crt = @()
-        try { $crt = @(Get-PcPeImports $exe | Where-Object { $_ -match '^(vcruntime|msvcp|api-ms-win-crt|ucrtbase)' }) } catch { $crt = @("(couldn't read imports: $($_.Exception.Message))") }
+        try { $imps = Get-PcPeImports $exe; $crt = @($imps | Where-Object { $_ -match '^(vcruntime|msvcp|api-ms-win-crt|ucrtbase)' }) } catch { $crt = @("(couldn't read imports: $($_.Exception.Message))") }
         if ($crt.Count -eq 0) { $res.Lines.Add("**brim.exe:** $mb MB; no C runtime DLL imports (good: #91 stays fixed)") }
         else { $res.Lines.Add("**brim.exe:** $mb MB; imports $($crt -join ', ') (#91 regression: it won't start on a PC without the VC++ runtime)") }
       } else { $res.Ok = $false; $res.Lines.Add('**Build:** cargo said ok but there is no brim.exe') }

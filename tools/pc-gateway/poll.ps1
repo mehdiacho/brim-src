@@ -236,6 +236,10 @@ function Invoke-PcSelfTest {
   # PE import reader on a system binary
   $imps = @(Get-PcPeImports (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'))
   Check (@($imps | Where-Object { $_ -match '^kernel32\.dll$' }).Count -eq 1) "PE imports read (got $($imps.Count))"
+  # As job.ps1 uses it: assigned first, so the pipe sees names, not the one array (#107 said System.String[]).
+  $np = Get-PcPeImports (Join-Path $env:SystemRoot 'System32\notepad.exe')
+  $crtNames = @($np | Where-Object { $_ -match '^(vcruntime|msvcp|api-ms-win-crt|ucrtbase)' }) -join ', '
+  Check ($crtNames -match '^api-ms-win-crt' -and $crtNames -notmatch 'System') "CRT imports listed by name (got '$crtNames')"
 
   # The ask sandbox settings
   $set = Get-Content (Join-Path $PSScriptRoot 'ask-settings.json') -Raw | ConvertFrom-Json
