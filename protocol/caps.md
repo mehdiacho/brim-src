@@ -12,3 +12,7 @@ whose cap the other side didn't list. "First in" is the first build of each app 
 | `primary` | Several phones at once, one of them primary (#66) | both | #66 | `make_primary`, `primary` |
 
 A stage-1 phone and a stage-1 Brim (0.5.0) list no caps at all.
+
+**First releases.** Every cap above first ships in Brim on Android **0.1** (the app's first release
+from `brim-android`) and in the first Brim on PC release that carries stage 2, which isn't out yet.
+At each release, put the version of either app that first lists a new cap in the "First in" column.
