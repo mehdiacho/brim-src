@@ -1,0 +1,1 @@
+Feedback from the tray now says what kind it is (bug, idea, praise or question) and can carry screenshots; click a thumbnail to see it full size. Brim Settings shows your clipboard history, and each entry copies back with one click. Brim now starts on a fresh Windows install without the Visual C++ Redistributable.
