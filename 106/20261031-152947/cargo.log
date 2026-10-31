@@ -1,0 +1,95 @@
+== cargo.exe (exit 101)
+== stdout
+
+running 26 tests
+test companion::clip::tests::private_text_stays_on_the_pc ... ok
+test companion::crypto::tests::base64_round_trip ... ok
+test companion::qr::tests::dump_for_a_decoder ... ignored
+test companion::crypto::tests::hkdf_matches_rfc5869_case_1 ... ok
+test companion::files::tests::shell_links_are_defused ... ok
+test companion::qr::tests::alignment_matches_the_standard ... ok
+test companion::qr::tests::capacities_match_the_standard ... ok
+test companion::qr::tests::generator_degree_7 ... ok
+test companion::tests::phone_ids_stay_in_their_half ... ok
+test companion::crypto::tests::rejects_points_off_the_curve ... ok
+test companion::tests::percent_encodes_names ... ok
+test companion::wire::tests::chunk_matches_the_protocol_vector ... ok
+test companion::remote::tests::a_set_is_checked_against_the_rows ... ok
+test companion::wire::tests::bad_chunks_are_refused ... ok
+test companion::wire::tests::clip_is_listed_only_when_on ... ok
+test companion::qr::tests::pairing_link_fits ... ok
+test companion::wire::tests::clip_text_is_cut_on_a_character ... ok
+test companion::crypto::tests::agreement_and_seal_round_trip ... ok
+test companion::crypto::tests::handshake_matches_the_protocol_vectors ... FAILED
+test companion::crypto::tests::dpapi_round_trip ... ok
+test companion::files::tests::only_a_few_at_once ... ok
+test companion::remote::tests::the_message_is_json_with_no_buttons ... ok
+test companion::files::tests::bad_transfers_leave_nothing ... ok
+test companion::wire::tests::chunks_round_trip ... ok
+test companion::files::tests::a_file_arrives_whole ... ok
+test companion::files::tests::names_cannot_escape_the_folder ... ok
+
+failures:
+
+---- companion::crypto::tests::handshake_matches_the_protocol_vectors stdout ----
+
+thread 'companion::crypto::tests::handshake_matches_the_protocol_vectors' (42704) panicked at src\companion\crypto.rs:342:13:
+assertion `left == right` failed
+  left: [123, 34, 116, 34, 58, 34, 104, 101, 108, 108, 111, 34, 44, 34, 110, 97, 109, 101, 34, 58, 34, 80, 105, 120, 101, 108, 32, 56, 34, 44, 34, 109, 111, 100, 101, 108, 34, 58, 34, 80, 105, 120, 101, 108, 32, 56, 34, 44, 34, 118, 34, 58, 50, 44, 34, 99, 97, 112, 115, 34, 58, 91, 34, 114, 101, 112, 108, 121, 34, 44, 34, 99, 108, 105, 112, 34, 44, 34, 102, 105, 108, 101, 34, 44, 34, 115, 101, 116, 116, 105, 110, 103, 115, 34, 44, 34, 112, 114, 105, 109, 97, 114, 121, 34, 93, 125]
+ right: [123, 92]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    companion::crypto::tests::handshake_matches_the_protocol_vectors
+
+test result: FAILED. 24 passed; 1 failed; 1 ignored; 0 measured; 120 filtered out; finished in 0.22s
+
+
+== stderr
+   Compiling proc-macro2 v1.0.107
+   Compiling unicode-ident v1.0.27
+   Compiling quote v1.0.47
+   Compiling windows-link v0.2.1
+   Compiling brim v0.6.0 (X:\Projects\brim-tests\gateway\wt\current)
+   Compiling windows-strings v0.5.1
+   Compiling windows-result v0.4.1
+   Compiling windows-threading v0.2.1
+   Compiling syn v2.0.119
+   Compiling windows-interface v0.59.3
+   Compiling windows-implement v0.60.2
+   Compiling windows-core v0.62.2
+   Compiling windows-collections v0.3.2
+   Compiling windows-future v0.3.2
+   Compiling windows-numerics v0.3.1
+   Compiling windows v0.62.2
+   Compiling brim-addon v0.1.0 (X:\Projects\brim-tests\gateway\wt\current\addons\sdk)
+   Compiling brim-crosshair v0.1.0 (X:\Projects\brim-tests\gateway\wt\current\addons\crosshair)
+warning: unreachable pattern
+    --> src\app.rs:2615:13
+     |
+2587 |             WM_CLIPBOARDUPDATE => {
+     |             ------------------ matches all the relevant values
+...
+2615 |             WM_CLIPBOARDUPDATE => {
+     |             ^^^^^^^^^^^^^^^^^^ no value can reach this
+     |
+     = note: `#[warn(unreachable_patterns)]` (part of `#[warn(unused)]`) on by default
+
+warning: variant `Label` is never constructed
+  --> src\menu.rs:48:5
+   |
+37 | pub enum Item {
+   |          ---- variant in this enum
+...
+48 |     Label(&'static str),
+   |     ^^^^^
+   |
+   = note: `Item` has a derived impl for the trait `Clone`, but this is intentionally ignored during dead code analysis
+   = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: `brim` (bin "brim" test) generated 2 warnings
+    Finished `release` profile [optimized] target(s) in 7m 22s
+     Running unittests src\main.rs (X:\Projects\brim-tests\gateway\target\release\deps\brim-f3d6087dae2dc56c.exe)
+error: test failed, to rerun pass `-p brim --bin brim`
+
