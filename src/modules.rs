@@ -11,6 +11,13 @@ use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
 
+pub mod battery;
+pub mod clipboard;
+pub mod dock;
+pub mod gpu;
+pub mod media;
+pub mod mic;
+
 /// Each module's own settings, as the `mod.<kind>.<key>=value` lines of settings.txt.
 pub type Prefs = BTreeMap<String, String>;
 
@@ -21,11 +28,17 @@ pub enum Kind {
     Network,
     Calendar,
     Weather,
+    Gpu,
+    Battery,
+    Media,
+    Mic,
+    Clipboard,
+    Dock,
 }
 
 impl Kind {
     /// In the order the Modules view lists them.
-    pub const ALL: [Kind; 5] = [Kind::Stopwatch, Kind::System, Kind::Network, Kind::Calendar, Kind::Weather];
+    pub const ALL: [Kind; 11] = [Kind::Stopwatch, Kind::System, Kind::Network, Kind::Calendar, Kind::Weather, Kind::Gpu, Kind::Battery, Kind::Media, Kind::Mic, Kind::Clipboard, Kind::Dock];
 
     pub fn key(self) -> &'static str {
         match self {
@@ -34,6 +47,12 @@ impl Kind {
             Kind::Network => "network",
             Kind::Calendar => "calendar",
             Kind::Weather => "weather",
+            Kind::Gpu => "gpu",
+            Kind::Battery => "battery",
+            Kind::Media => "media",
+            Kind::Mic => "mic",
+            Kind::Clipboard => "clipboard",
+            Kind::Dock => "dock",
         }
     }
 
@@ -48,6 +67,12 @@ impl Kind {
             Kind::Network => "Network",
             Kind::Calendar => "Calendar",
             Kind::Weather => "Weather",
+            Kind::Gpu => "GPU",
+            Kind::Battery => "Battery",
+            Kind::Media => "Now playing",
+            Kind::Mic => "Microphone",
+            Kind::Clipboard => "Clipboard",
+            Kind::Dock => "Dock",
         }
     }
 
@@ -59,6 +84,12 @@ impl Kind {
             Kind::Network => "Download and upload",
             Kind::Calendar => "Next event, from an iCal link",
             Kind::Weather => "Temperature and sky",
+            Kind::Gpu => "Graphics load and memory",
+            Kind::Battery => "Time left and charge rate",
+            Kind::Media => "Song and artist",
+            Kind::Mic => "In use, and Windows' mute",
+            Kind::Clipboard => "Recent copies, in memory only",
+            Kind::Dock => "Pinned apps and folders",
         }
     }
 
@@ -70,6 +101,12 @@ impl Kind {
             Kind::Network => Box::new(Network::default()),
             Kind::Calendar => Box::new(crate::feeds::Calendar::load(prefs)),
             Kind::Weather => Box::new(crate::feeds::Weather::load(prefs)),
+            Kind::Gpu => Box::new(gpu::Gpu::new()),
+            Kind::Battery => Box::new(battery::Battery::default()),
+            Kind::Media => Box::new(media::Media::default()),
+            Kind::Mic => Box::new(mic::Mic::default()),
+            Kind::Clipboard => Box::new(clipboard::Clipboard::new()),
+            Kind::Dock => Box::new(dock::Dock::load(prefs)),
         }
     }
 }
@@ -142,6 +179,8 @@ pub enum Tone {
     Dim,
     /// A Segoe Fluent icon.
     Glyph,
+    /// A file's or an app's icon from the shell; the text is its path.
+    Image,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -165,6 +204,19 @@ pub fn glyph(s: &'static str) -> Run {
     Run { text: s.into(), tone: Tone::Glyph }
 }
 
+pub fn image(path: impl Into<String>) -> Run {
+    Run { text: path.into(), tone: Tone::Image }
+}
+
+/// `s` cut to `n` characters, with an ellipsis when it was longer.
+pub fn clip(s: &str, n: usize) -> String {
+    let s = s.trim();
+    if s.chars().count() <= n {
+        return s.to_string();
+    }
+    s.chars().take(n.saturating_sub(1)).collect::<String>().trim_end().to_string() + "\u{2026}"
+}
+
 pub trait Module {
     /// Called once a second while it's on and Brim isn't hidden. True when what it shows
     /// changed: the only time the notch redraws for it.
@@ -184,6 +236,14 @@ pub trait Module {
     /// Running on its own (the stopwatch), for its play or pause button.
     fn ticking(&self) -> bool {
         false
+    }
+    /// The clipboard history, for the window's clipboard messages and its list in the studio.
+    fn clipboard(&mut self) -> Option<&mut clipboard::Clipboard> {
+        None
+    }
+    /// The clipboard history's entries, newest first, for its list in the studio.
+    fn clips(&self) -> Option<&[String]> {
+        None
     }
     /// A line for the Modules view under its name, when its face isn't enough (what to set up,
     /// or what went wrong).
@@ -226,6 +286,11 @@ impl Modules {
             (None, Some(s)) => self.on.push((k, s, k.make(prefs))),
             (None, None) => {}
         }
+    }
+
+    /// None is on.
+    pub fn is_empty(&self) -> bool {
+        self.on.is_empty()
     }
 
     pub fn list(&self) -> Vec<(Kind, Slot)> {

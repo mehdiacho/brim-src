@@ -1,0 +1,1 @@
+A new Brim Settings window replaces the long tray menu. Open it from the tray, the gear in the open notch, or by starting Brim again. The tray now has just Settings, Hide, Move the notch, Pause notifications and Quit. Notch Studio gets more modules: GPU, microphone, media, battery, clipboard and dock. While any module is on, it takes the place of the mascot on the resting bar.

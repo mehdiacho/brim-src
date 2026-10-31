@@ -1,7 +1,8 @@
 # Brim handoff
 
-Everything a new person or a new Claude account needs to pick Brim up on this PC. Read this first,
-then `docs/roadmap.md`, then the newest entries in the work log
+Everything a new person or a new Claude account needs to pick Brim up on this PC. Read
+`docs/DIRECTIONS.md` (Mehdi's directions) and `docs/CLAIMS.md` (claim issues before working) first,
+then this, then `docs/roadmap.md`, then the newest entries in the work log
 (`X:\ai.tools\worklog\projects\windows-notch.md`). If this file and the work log disagree, the work log
 wins: it is append-only, dated and signed.
 
@@ -21,7 +22,7 @@ output in `X:\Soft\NusaSetup\look\`. Never copy Nusa's code or art.
 | Working branch | `phase3` (master is fast-forwarded to it at each release) |
 | Site and releases (public) | `X:\Projects\brim-public`, GitHub `mehdiacho/brim`, served at <https://mehdiacho.tech/brim/> |
 | Update feed the app polls | `https://github.com/mehdiacho/brim/releases/latest/download/latest.json` |
-| Feedback Worker | `feedback/` in this repo; Cloudflare Worker `brim-feedback` (see the capability index) |
+| Feedback Worker | `feedback/` in this repo; Cloudflare Worker `brim-feedback`. Each message becomes an issue labelled `feedback` in the project's Feedback column; screenshots on branch `feedback-assets`. Its GitHub token is the Worker secret `GH_TOKEN` |
 | Signing key | `%USERPROFILE%\.secrets\brim-signing.pfx` + `brim-signing.password.txt`. Never in a repo. Public cert: `packaging\Brim.cer` (`CN=Mehdi Acho`, valid to 2031-10-23) |
 | User data at run time | `%LOCALAPPDATA%\Brim\` (`settings.txt`, `brim.log`, `banners.txt`, shelf, todo, water) |
 | Work log | `X:\ai.tools\worklog\projects\windows-notch.md` |
@@ -168,7 +169,8 @@ environment just for the launch and remove it straight after:
 
 Releases so far: 0.1.0 and 0.1.1 (2026-10-23), 0.2.0 (parity, 2026-10-24) and 0.3.0
 (notifications, shapes and click-through, 2026-10-24) and 0.4.0 (lyrics view, the resting bar
-and its settings, page tabs, 2026-10-26).
+and its settings, page tabs, 2026-10-26), 0.5.0 (studio, add-ons, phone, 2026-10-27) and 0.6.0
+(Settings window, more Studio modules, 2026-10-29).
 
 ## How the code is laid out
 
@@ -300,3 +302,10 @@ Everything up to 0.5.0 is merged into phase3. `git branch --no-merged phase3` li
   protocol and the table of sessions): builders queue a request and the tester runs it through
   `run.ps1`. Six builders are working: reliability (#43–#47), perf (#41), studio modules (#32),
   look (#30, #51), add-ons (#35, #36) and Android stage 2 (#40). The coordinator merges and releases.
+- 2026-10-29 (`ba220b5d`): merged into phase3 and pushed: Studio modules #32 (`bd521d4`; modules win
+  over the mascot on the resting bar, except on the half-sun) and the Brim Settings window #55 (`a831ff2`;
+  the tray menu is now Settings…, Hide, Move the notch, Pause notifications, Quit). 137 tests pass. Not
+  released yet: a regression run with brim-tester comes first. Android stage 2 (`claude/android-stage2-270dff`)
+  stays unmerged by Mehdi's choice while brim-android continues with #58 and #56.
+- 2026-10-29 (`ba220b5d`): Brim 0.6.0 released at Mehdi's word with `ship.ps1`
+  (https://github.com/mehdiacho/brim/releases/tag/v0.6.0, tag `v0.6.0`): the Settings window and more Studio modules.

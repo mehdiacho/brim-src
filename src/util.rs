@@ -13,6 +13,11 @@ pub fn set_main_hwnd(hwnd: HWND) {
     MAIN_HWND.store(hwnd.0 as isize, Ordering::Release);
 }
 
+/// The notch window, once it exists.
+pub fn main_hwnd() -> HWND {
+    HWND(MAIN_HWND.load(Ordering::Acquire) as _)
+}
+
 /// Post a bare `WM_APP+n` notification to the notch window from any thread.
 pub fn post(msg: u32) {
     post_with(msg, 0);
