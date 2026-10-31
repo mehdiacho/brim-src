@@ -3,9 +3,13 @@
 # panel is showing. Then: shoot the panel on Media (its tab open with its name), hover the
 # Notifications tab, click it (straight there, no stepping through; shot mid-slide too), click the
 # Shelf tab, wheel one notch (paging still works) and click Media again. `-Baseline` only shoots each page in turn, for a build without tabs.
+# `-Arrows` (#99), in the NAS VM only, because real key presses go to whatever app is in front: with
+# the panel open, Right goes to the next page, Left comes back and Left again wraps to the last page;
+# with the panel closed, Right leaves the page alone.
 # Messages go to Brim's window only; the cursor is put back where it was, and settings.txt is restored.
-param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [switch]$Baseline, [int[]]$Pages = 0..5)
+param([string]$Exe = 'X:\Projects\brim\target\release\brim.exe', [switch]$Baseline, [int[]]$Pages = 0..5, [switch]$Arrows)
 if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
+if ($Arrows -and $env:USERNAME -ne 'brim') { throw '-Arrows presses real keys, which reach the app in front: run it in the NAS VM (bench\vm\vm-run.ps1), not on a desktop in use.' }
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type @'
@@ -20,6 +24,7 @@ public static class H {
   [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int dx, int dy, uint d, IntPtr e);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extra);
 }
 '@
 [H]::SetProcessDPIAware() | Out-Null
@@ -106,6 +111,21 @@ try {
     wheel 300 20 -1; Start-Sleep -Milliseconds 700; shot '6-wheeled'; "  after a wheel notch: $(page)"
     $script:on = [int]((page) -replace 'page=', '')
     click-tab $tab.media; Start-Sleep -Milliseconds 700; shot '7-media'; "  after Media: $(page)"
+    if ($Arrows) {
+      function key($vk) { [H]::keybd_event($vk, 0, 0, [IntPtr]::Zero); Start-Sleep -Milliseconds 60; [H]::keybd_event($vk, 0, 2, [IntPtr]::Zero); Start-Sleep -Milliseconds 700 }
+      $fails = 0
+      function expect($what, $want) { $got = page; if ($got -eq "page=$want") { "  ok   $what ($got)" } else { "  FAIL $what (wanted page=$want, got $got)"; $script:fails++ } }
+      point 470 60; Start-Sleep -Milliseconds 500
+      key 0x27; shot '8-right'; expect 'Right goes to the next page' 1
+      key 0x25; expect 'Left comes back' 0
+      key 0x25; shot '9-left-wraps'
+      $wrapped = [int]((page) -replace 'page=', '')
+      if ($wrapped -gt 1) { "  ok   Left from the first page wraps round (page=$wrapped)" } else { "  FAIL Left from the first page should wrap to the last (page=$wrapped)"; $fails++ }
+      point 400 900; Start-Sleep -Seconds 2
+      $before = page; key 0x27
+      if ((page) -eq $before) { "  ok   with the panel closed, Right leaves the page alone ($before)" } else { "  FAIL Right changed the page with the panel closed ($before to $(page))"; $fails++ }
+      if ($fails) { "$fails arrow check(s) FAILED" } else { 'arrow checks: all passed' }
+    }
   }
 } finally {
   [H]::SetCursorPos($cursor.X, $cursor.Y) | Out-Null

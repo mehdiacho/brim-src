@@ -30,6 +30,9 @@ dropped later.
   - A drag that arrives with the button held still opens the shelf.
 - **Ctrl+Alt+B hides and shows Brim.** It's also a switch in the tray menu. The shortcut is
   `hotkey` in settings.txt.
+- **Left and Right switch pages while the panel is open** (#99), like the wheel, wrapping round.
+  Only then, only with no modifier held, and not while something is being typed; the rest of the
+  time the keys go to the app in front as usual.
 - **A click puts a notification away**, instead of waiting for it to time out.
 - **The notch's look is three separate choices** in the tray menu, which now stays open while you
   change them (`shape`, `ears`, `roundness` in settings.txt):

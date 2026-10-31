@@ -1,9 +1,11 @@
 //! Global input hooks.
 //!
 //! * A `WH_KEYBOARD_LL` hook on its own thread (with its own message loop, so the main thread's
-//!   rendering can never stall system input). It only observes: every event is passed on with
-//!   `CallNextHookEx`. Volume keys, Caps Lock and layout-switch chords are posted to the window,
-//!   and it notes whether Ctrl is being held by itself (for seeing through the notch).
+//!   rendering can never stall system input). It observes, passing every event on with
+//!   `CallNextHookEx`: volume keys, Caps Lock and layout-switch chords are posted to the window,
+//!   and it notes whether Ctrl is being held by itself (for seeing through the notch). The one
+//!   exception is Left and Right while the panel is open and nothing is being typed (`set_paging`):
+//!   those switch pages and go no further, their key-up and auto-repeat included.
 //! * Out-of-context WinEvent hooks for foreground changes and move/size ends, which trigger the
 //!   fullscreen check. These are delivered on the main thread through its message loop.
 
@@ -15,7 +17,7 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::app::{WM_CAPS, WM_FULLSCREEN, WM_LAYOUT, WM_VOLUME_KEY};
+use crate::app::{WM_CAPS, WM_FULLSCREEN, WM_LAYOUT, WM_PAGE_KEY, WM_VOLUME_KEY};
 use crate::util::{log, post};
 
 /// The non-repeating key currently held, so auto-repeat doesn't re-fire chords.
@@ -23,9 +25,31 @@ static HELD: AtomicU32 = AtomicU32::new(0);
 /// Ctrl is down and nothing else has been pressed since: not a shortcut like Ctrl+C.
 static CTRL_ALONE: AtomicBool = AtomicBool::new(false);
 
+/// The panel is open and nothing is being typed: Left and Right switch pages.
+static PAGING: AtomicBool = AtomicBool::new(false);
+/// The arrow key taken for paging, so its auto-repeat and key-up are taken too.
+static TAKEN: AtomicU32 = AtomicU32::new(0);
+
 /// Whether Ctrl is being held by itself.
 pub fn ctrl_alone() -> bool {
     CTRL_ALONE.load(Ordering::Relaxed)
+}
+
+/// Set by the UI thread whenever the panel opens or closes, or typing starts or stops.
+pub fn set_paging(on: bool) {
+    PAGING.store(on, Ordering::Relaxed);
+}
+
+/// What an arrow key does to the page: +1 for Right (the next tab), -1 for Left, 0 for a key
+/// that isn't taken. Only with no modifier held, so Alt+Left and friends still reach the app
+/// underneath.
+pub fn page_step(vk: u32, modifier: bool) -> i32 {
+    match vk {
+        _ if modifier => 0,
+        v if v == VK_RIGHT.0 as u32 => 1,
+        v if v == VK_LEFT.0 as u32 => -1,
+        _ => 0,
+    }
 }
 
 pub fn spawn_keyboard() {
@@ -61,6 +85,23 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
         let is_down = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
         let is_up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
         let ctrl = [VK_CONTROL, VK_LCONTROL, VK_RCONTROL];
+
+        // Paging: the key and everything that follows from it stop here.
+        if TAKEN.load(Ordering::Relaxed) == vk {
+            if is_up {
+                TAKEN.store(0, Ordering::Relaxed);
+            }
+            return LRESULT(1);
+        }
+        if is_down && PAGING.load(Ordering::Relaxed) {
+            let modifier = down(VK_SHIFT) || down(VK_CONTROL) || down(VK_MENU) || down(VK_LWIN) || down(VK_RWIN);
+            let step = page_step(vk, modifier);
+            if step != 0 {
+                TAKEN.store(vk, Ordering::Relaxed);
+                crate::util::post_with(WM_PAGE_KEY, step as isize as usize);
+                return LRESULT(1);
+            }
+        }
 
         if is(vk, &ctrl) {
             // Only the first press counts, not its auto-repeat, and only with no other modifier.
@@ -107,4 +148,18 @@ pub fn install_win_events() {
 
 unsafe extern "system" fn win_event(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
     post(WM_FULLSCREEN);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_bare_left_and_right_page() {
+        assert_eq!(page_step(VK_RIGHT.0 as u32, false), 1);
+        assert_eq!(page_step(VK_LEFT.0 as u32, false), -1);
+        assert_eq!(page_step(VK_LEFT.0 as u32, true), 0);
+        assert_eq!(page_step(VK_UP.0 as u32, false), 0);
+        assert_eq!(page_step(VK_SPACE.0 as u32, false), 0);
+    }
 }

@@ -75,6 +75,8 @@ pub const WM_ADDON: u32 = WM_APP + 21;
 /// Switch add-on `wParam` (its place in `addons::CATALOG`) off (`lParam` 0), on (1) or over (2);
 /// what the Add-ons page's switch does, also used by the live tests.
 pub const WM_ADDON_SWITCH: u32 = WM_APP + 22;
+/// Left or Right while the panel is open (`hooks::set_paging`): wParam is the step, +1 or -1.
+pub const WM_PAGE_KEY: u32 = WM_APP + 23;
 /// Something happened with the paired phone (`companion::EVENTS`).
 pub const WM_PHONE: u32 = WM_APP + 31;
 /// Open the settings window: from the open notch's gear, or from Brim started a second time
@@ -700,7 +702,27 @@ impl App {
         held == self.hwnd
     }
 
+    /// Left and Right page while the panel is open and nothing is being typed (#99).
+    fn panel_takes_arrows(&self) -> bool {
+        self.hover && self.osd.is_none() && !self.toast_in_bubble() && !self.focused && self.reply.is_none()
+    }
+
+    fn sync_paging(&self) {
+        crate::hooks::set_paging(self.panel_takes_arrows());
+    }
+
+    /// Left or Right from the keyboard hook: the tab beside this one, wrapping round like the wheel.
+    fn page_key(&mut self, step: i32) {
+        // The hook's view may be a moment old; the panel may have closed since.
+        if !self.panel_takes_arrows() {
+            return;
+        }
+        let n = PAGES.len();
+        self.set_page(if step > 0 { self.page + 1 } else { self.page + n - 1 });
+    }
+
     pub fn retarget(&mut self) {
+        self.sync_paging();
         // A notification in the bubble leaves the notch as it was, and the notch doesn't open
         // under the pointer while it's there.
         let beside = self.toast_in_bubble();
@@ -1598,6 +1620,7 @@ impl App {
             SetTimer(Some(self.hwnd), T_BLINK, 265, None);
         }
         self.focused = true;
+        self.sync_paging();
     }
 
     /// Give keyboard focus back to whatever had it before `request_focus`.
@@ -1606,6 +1629,7 @@ impl App {
             return;
         }
         self.focused = false;
+        self.sync_paging();
         let prev = std::mem::take(&mut self.prev_foreground);
         unsafe {
             if !prev.is_invalid() && IsWindow(Some(prev)).as_bool() {
@@ -2527,6 +2551,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             WM_VOLUME_KEY => {
                 unsafe { SetTimer(Some(hwnd), T_VOLUME, 60, None) };
+                true
+            }
+            WM_PAGE_KEY => {
+                a.page_key(wp.0 as isize as i32);
                 true
             }
             WM_CAPS => {
