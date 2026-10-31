@@ -1,0 +1,138 @@
+1793402789.509 thread main tid=4756
+1793402789.860 thread update tid=8536
+1793402789.892 thread media tid=8476
+1793402790.096 thread kbd-hook tid=7608
+1793402790.096 thread bluetooth tid=276
+1793402790.100 thread capture tid=6348
+1793402790.102 thread downloads tid=6632
+1793402790.112 thread notifications tid=8732
+1793402790.803 notifications: no change event (Element not found. (0x80070490)), polling every 3 s
+1793402791.578 notifications: access allowed, 5 in Action Center
+1793402793.943 bluetooth: watching 0 paired devices
+1793402795.609 fps 38.1
+1793402800.672 fps 32.0
+1793402802.493 thread main tid=7716
+1793402802.666 thread update tid=4744
+1793402802.668 thread media tid=7152
+1793402802.765 thread kbd-hook tid=8044
+1793402802.778 thread notifications tid=7676
+1793402802.779 thread bluetooth tid=8448
+1793402802.779 thread downloads tid=8196
+1793402802.779 thread capture tid=2996
+1793402802.919 notifications: no change event (Element not found. (0x80070490)), polling every 3 s
+1793402803.035 notifications: access allowed, 5 in Action Center
+1793402803.140 bluetooth: watching 0 paired devices
+1793402807.950 fps 45.7
+1793402924.197 thread main tid=7888
+1793402924.415 thread update tid=6784
+1793402924.421 thread media tid=5172
+1793402924.421 thread kbd-hook tid=5884
+1793402924.421 thread bluetooth tid=5996
+1793402924.443 thread capture tid=6380
+1793402924.444 thread downloads tid=1092
+1793402924.447 thread notifications tid=3068
+1793402924.553 notifications: no change event (Element not found. (0x80070490)), polling every 3 s
+1793402924.563 bluetooth: watching 0 paired devices
+1793402924.653 notifications: access allowed, 5 in Action Center
+1793402929.528 fps 45.4
+1793402934.530 fps 33.2
+1793402936.702 thread main tid=5512
+1793402936.903 thread update tid=5428
+1793402936.905 thread media tid=4092
+1793402936.952 thread kbd-hook tid=6604
+1793402936.956 thread bluetooth tid=5232
+1793402936.957 thread downloads tid=8888
+1793402936.959 thread capture tid=3848
+1793402936.960 thread notifications tid=3500
+1793402937.127 notifications: no change event (Element not found. (0x80070490)), polling every 3 s
+1793402937.211 notifications: access allowed, 5 in Action Center
+1793402937.562 bluetooth: watching 0 paired devices
+1793402942.112 fps 49.5
+1793403058.228 thread main tid=532
+1793403058.341 thread media tid=4232
+1793403058.342 thread bluetooth tid=3660
+1793403058.342 thread kbd-hook tid=5004
+1793403058.346 thread capture tid=8848
+1793403058.348 thread update tid=3396
+1793403058.376 thread downloads tid=5148
+1793403058.425 thread notifications tid=1324
+1793403058.524 notifications: no change event (Element not found. (0x80070490)), polling every 3 s
+1793403058.567 bluetooth: watching 0 paired devices
+1793403058.629 notifications: access allowed, 5 in Action Center
+1793403063.533 fps 31.4
+1793403068.565 fps 31.8
+1793403069.592 thread main tid=8792
+1793403069.715 thread media tid=9072
+1793403069.715 thread update tid=7172
+1793403069.715 thread kbd-hook tid=2216
+1793403069.715 thread bluetooth tid=2316
+1793403069.715 thread notifications tid=1632
+1793403069.715 thread downloads tid=5440
+1793403069.726 thread capture tid=8048
+1793403069.815 notifications: no change event (Element not found. (0x80070490)), polling every 3 s
+1793403069.898 bluetooth: watching 0 paired devices
+1793403069.942 notifications: access allowed, 5 in Action Center
+1793403074.842 fps 31.6
+1793433205.504 thread main tid=7000
+1793433205.869 thread update tid=3908
+1793433205.890 thread media tid=3972
+1793433206.105 thread kbd-hook tid=4612
+1793433206.106 thread bluetooth tid=4616
+1793433206.107 thread capture tid=6244
+1793433206.124 thread notifications tid=4104
+1793433206.139 thread downloads tid=4332
+1793433206.424 notifications: no change event (Element not found. (0x80070490)), polling every 3 s
+1793433206.832 notifications: access allowed, 4 in Action Center
+1793433206.843 bluetooth: watching 0 paired devices
+1793433211.261 fps 20.5 · probes 1 (1 clear, 0 no answer) avg 85 µs, slowest 85 µs
+1793433216.290 fps 23.1 · probes 1 (1 clear, 0 no answer) avg 96 µs, slowest 96 µs
+1793433219.070 thread main tid=5868
+1793433219.233 thread update tid=6436
+1793433219.251 thread media tid=6184
+1793433219.263 thread kbd-hook tid=6260
+1793433219.268 thread downloads tid=6044
+1793433219.268 thread notifications tid=4544
+1793433219.268 thread bluetooth tid=1420
+1793433219.283 thread capture tid=3560
+1793433219.431 notifications: no change event (Element not found. (0x80070490)), polling every 3 s
+1793433219.477 bluetooth: watching 0 paired devices
+1793433219.557 notifications: access allowed, 4 in Action Center
+1793433224.408 fps 24.9 · probes 2 (1 clear, 0 no answer) avg 524 µs, slowest 743 µs
+1793433341.317 thread main tid=4496
+1793433341.470 thread update tid=2884
+1793433341.471 thread media tid=6896
+1793433341.492 thread kbd-hook tid=2272
+1793433341.493 thread bluetooth tid=6564
+1793433341.493 thread capture tid=5612
+1793433341.493 thread downloads tid=6740
+1793433341.493 thread notifications tid=6596
+1793433341.630 notifications: no change event (Element not found. (0x80070490)), polling every 3 s
+1793433341.723 bluetooth: watching 0 paired devices
+1793433341.737 notifications: access allowed, 4 in Action Center
+1793433346.637 fps 29.8 · probes 3 (0 clear, 0 no answer) avg 262 µs, slowest 337 µs
+1793433351.649 fps 28.9 · probes 1 (1 clear, 0 no answer) avg 250 µs, slowest 250 µs
+1793433352.459 thread main tid=4660
+1793433352.552 thread update tid=4796
+1793433352.558 thread media tid=1016
+1793433352.568 thread kbd-hook tid=3636
+1793433352.569 thread bluetooth tid=7160
+1793433352.575 thread downloads tid=3568
+1793433352.587 thread capture tid=4352
+1793433352.587 thread notifications tid=6836
+1793433352.669 bluetooth: watching 0 paired devices
+1793433352.689 notifications: no change event (Element not found. (0x80070490)), polling every 3 s
+1793433352.761 notifications: access allowed, 4 in Action Center
+1793433357.682 fps 28.2 · probes 2 (1 clear, 0 no answer) avg 291 µs, slowest 353 µs
+1793470322.063 thread main tid=6600
+1793470322.213 thread update tid=6992
+1793470322.239 thread media tid=6588
+1793470322.302 thread kbd-hook tid=6280
+1793470322.305 thread bluetooth tid=1284
+1793470322.305 thread notifications tid=3612
+1793470322.305 thread capture tid=5280
+1793470322.312 thread downloads tid=6880
+1793470322.765 notifications: no change event (Element not found. (0x80070490)), polling every 3 s
+1793470323.036 notifications: access allowed, 6 in Action Center
+1793470323.461 bluetooth: watching 0 paired devices
+1793470327.529 fps 27.3 · probes 1 (1 clear, 0 no answer) avg 69 µs, slowest 69 µs
+1793470332.532 fps 29.8

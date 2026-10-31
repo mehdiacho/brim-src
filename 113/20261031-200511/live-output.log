@@ -1,0 +1,15 @@
+Pausing the android emulator container
+Sending tabs-test.ps1 and 1.6 MB brim.exe to brimvm
+Display set to 2560x1600 (code 0, 0 is fine)
+  after Notifications: page=6
+panel not showing; no click at 328.538818359375,153
+At X:\Projects\brim\bench\live\tabs-test.ps1:59 char:45
++ ... (tab-x $script:on))) { throw "panel not showing; no click at $x,$y" }
++                            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : OperationStopped: (panel not showi...38818359375,153:String) [], RuntimeException
+    + FullyQualifiedErrorId : panel not showing; no click at 328.538818359375,153
+ 
+
+Starting the android emulator container again
+Results in X:\Projects\brim-tests\gateway\jobs\113-20261031-200511\vmout
+
