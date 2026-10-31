@@ -233,6 +233,9 @@ Everything up to 0.5.0 is merged into phase3. `git branch --no-merged phase3` li
   - The first real pairing needs a firewall OK for private networks.
   - The newer AndroidX, junit and the Google code scanner need an OK to download.
   - Stages 2 and 3 are planned in `docs/notes/android-companion.md`.
+  - The app lives in `mehdiacho/brim-android` since 2026-10-31 (#83): build, CI and releases are
+    there. `brim-src` keeps the PC side (`src/companion/`), the protocol (`protocol/`, the source of
+    truth) and the live tests; `phone-test.ps1 -Apk <path>` takes an APK built there.
 - **Decisions waiting:**
   - Nusa's soft shadow. The options are in the work log's `2b291934` entry; (b) or (c) with NCHITTEST look best.
   - The shelf's arc layout while dragging on the Sun.

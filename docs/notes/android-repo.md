@@ -3,8 +3,10 @@
 Design notes for #65: moving the Android app out of `companion/android/` into its own repository,
 with its history, while the pairing protocol stays shared and versioned between the two. Written
 2026-10-30 (session `0584cd7c`), and updated the same day with Mehdi's answers (`docs/DIRECTIONS.md`,
-#49). **`mehdiacho/brim-android` exists, private and empty.** The split itself waits for stage 2
-and the control centre (#56) to merge.
+#49). **Done 2026-10-31** at Mehdi's word (R1–R4, #82–#85), before stage 2 and the control centre
+merged: the app's history was split from a branch holding every Android commit (stage 2, #56, #64,
+#66 and `protocol/`), so nothing had to be replayed, and `brim-src`'s side (`claude/android-split`)
+merges together with them.
 
 ## Why
 

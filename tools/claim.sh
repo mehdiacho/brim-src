@@ -57,7 +57,7 @@ if holder and datetime.datetime.now(datetime.timezone.utc) - last <= lease:
 
 item_id() {
   gh project item-list "$PROJECT_NUMBER" --owner "$PROJECT_OWNER" --format json --limit 500 \
-    | "$PY" -c 'import json,sys; n=int(sys.argv[1]); print(next((i["id"] for i in json.load(sys.stdin)["items"] if (i.get("content") or {}).get("number")==n and (i.get("content") or {}).get("repository","").endswith("brim-src")), ""))' "$1"
+    | "$PY" -c 'import json,sys; n=int(sys.argv[1]); print(next((i["id"] for i in json.load(sys.stdin)["items"] if (i.get("content") or {}).get("number")==n and (i.get("content") or {}).get("repository","").endswith("/"+sys.argv[2].split("/")[-1])), ""))' "$1" "$REPO"
 }
 
 set_status() { # <n> <backlog|ready|progress|review|done>

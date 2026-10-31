@@ -47,6 +47,13 @@ These hold until an entry below changes them.
 
 ## Entries
 
+### 2026-10-31 · `cloud-0184v1uV` (Claude Code, cloud)
+
+- **The Android repository split, R2–R4 (#83–#85): go.** Mehdi said to go ahead while stage 2 (#40)
+  and the control centre (#56) are still held. So the split was taken from a branch holding every
+  Android commit, and `brim-src`'s side (`claude/android-split`) merges into `phase3` together with
+  them, when he releases stage 2. From now on Android app work happens in `mehdiacho/brim-android`.
+
 ### 2026-10-30 · `ba220b5d` (coordinator, desktop): Android answers
 
 - **QR scanner (#64):** CameraX plus bundled ML Kit barcode scanning, with no Play services. He OK'd the download.

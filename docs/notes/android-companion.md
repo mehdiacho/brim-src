@@ -341,28 +341,10 @@ on by the user.
 
 ## Repository layout
 
+The app is in its own repository, `mehdiacho/brim-android` (#83), with its own `README.md` and
+`docs/building.md`. In `brim-src`:
+
 ```
-companion/android/        Kotlin + Jetpack Compose app (Gradle 9.6, AGP 9.2, Kotlin 2.4,
-                          compileSdk 37, minSdk 29), package app.brim.companion
-  app/src/main/java/app/brim/companion/
-    MainActivity.kt         pairing (scan, camera link or paste), status, the primary phone,
-                            and the cards below
-    Scan.kt                 Scan the code on your PC: Camera2 frames to ML Kit's QR reader
-    ControlCentre.kt        the Brim-on-your-PC, This-phone-sends and Permissions cards (#56)
-    Remote.kt               Brim's settings from the phone: settings_get, set, parsing
-    Sync.kt                 what the phone sends (notifications, now playing)
-    Link.kt                 connection: handshake, sealed frames, reconnect, mDNS fallback
-    Crypto.kt               P-256, HKDF, AES-GCM (javax.crypto only)
-    Pairing.kt              the brim://pair link, the stored pairing (sealed by the Keystore)
-    NotifyService.kt        NotificationListenerService: notif / removed / battery / media,
-                            and Brim's dismiss / open / action / media_cmd
-    Wire.kt                 versions and caps, chunk frames, clipboard limits
-    Clip.kt                 the shared clipboard, phone side
-    Files.kt                files to Brim's shelf
-    ShareActivity.kt        "Send to PC" in the share sheet
-    ClipTile.kt             the Clipboard to PC tile and its invisible reader
-  app/src/test/.../CryptoTest.kt, WireTest.kt
-  jvm-checks/               a JUnit stand-in and run.sh, for the tests without junit
 src/companion/            Brim side, off unless paired
   mod.rs                    state, settings, the server thread, messages to and from the UI
   crypto.rs                 CNG: P-256, SHA-256, HKDF, AES-GCM, DPAPI, random
@@ -396,7 +378,7 @@ and versioned in this doc.
     refused wrong key, and resume (including after a restart).
 - **App.** `gradlew assembleDebug testDebugUnitTest` with JDK 21 and the Android SDK. The APKs are
   `app-<abi>-debug.apk` and `app-universal-debug.apk` (#64).
-  - Until junit is in the Gradle cache, `companion/android/jvm-checks/run.sh` runs CryptoTest and
+  - Until junit is in the Gradle cache, `jvm-checks/run.sh` (in `brim-android`) runs CryptoTest and
     WireTest on the plain JVM. It uses the Kotlin compiler from the Gradle cache and a small JUnit
     stand-in. Run it with the sandbox off.
   - On 2026-10-27 it was built offline from the Gradle cache. The versions are pinned to what was
