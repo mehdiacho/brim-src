@@ -1,5 +1,11 @@
 # Test requests from cloud sessions
 
+> **Closed for new requests (2026-10-31, `ba220b5d`).** File PC work as a gateway issue with
+> `tools/pc.sh` instead (`docs/PC-GATEWAY.md`). The items below were filed as gateway requests:
+> 1 → #106, 2 → #107, 3 → #108 (waits for Mehdi's phone), 4 → #109 (needs the release keystore, by
+> hand), 5 → #110 (waits for Mehdi's phone), 6 → #111 (the Settings check in the VM is still by
+> hand), 7 → #112 and #113. Results are posted on those issues and on the issue each item reports to.
+
 Cloud sessions can't run anything on Mehdi's PC, so they list here what needs running there. The
 tester session (or the relay the coordinator is setting up, 2026-10-31) picks these up, runs them
 through the `X:\Projects\brim-tests` queue, and reports on the named issue. When a request is done,
