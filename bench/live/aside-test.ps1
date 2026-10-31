@@ -73,7 +73,9 @@ function launch($extra) {
 }
 try {
   Start-Process powershell -ArgumentList '-NoProfile', '-WindowStyle', 'Hidden', '-File', "$PSScriptRoot\caption-under.ps1", '-Seconds', '60'
+  # Wait for its window (1.5 s at least; a slow PC such as the NAS test VM takes longer).
   Start-Sleep -Milliseconds 1500
+  for ($i = 0; $i -lt 120 -and (owner 1600 20) -notlike 'WindowsForms*'; $i++) { Start-Sleep -Milliseconds 250 }
 
   "Hover (default):"
   launch "open_on=hover`n"
