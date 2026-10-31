@@ -49,6 +49,18 @@ These hold until an entry below changes them.
 
 ## Entries
 
+### 2026-10-31 · `ba220b5d` (coordinator, desktop): Android stage 2 merged
+
+- **Mehdi said "Yes, merge #40".** Merged `claude/android-pairing-a6471b` into phase3 (042c765).
+  It carries:
+  - stage 2 (#40): replies, the shared clipboard, files to the shelf;
+  - the control centre (#56);
+  - pairing by scan, and several phones with one primary (#64, #66).
+- **Not merged:** `claude/android-split` and `claude/protocol-spec` (moving the app to
+  brim-android, #82-#85). They wait for their gateway tests (#106, #107).
+- The phone's shared clipboard and the clipboard module now share one counted clipboard listener
+  (`util::clipboard_listen`). Any new clipboard listener on the notch window must go through it.
+
 ### 2026-10-31 · `ba220b5d` (coordinator, desktop): a gateway to the PC
 
 - **Mehdi asked for a path from the cloud sessions to the PC.** Some sessions run in the cloud,
