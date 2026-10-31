@@ -308,6 +308,12 @@ pub fn register(hwnd: HWND) {
     }
 }
 
+/// A file the paired phone sent: it goes on the shelf as if it had been dropped there.
+pub fn received(path: PathBuf) {
+    DROPPED.lock().unwrap().push(path);
+    util::post_with(WM_DRAG, 2);
+}
+
 /// Set while `drag_out` runs, so the notch doesn't offer to take back what's being dragged off it.
 static OUTGOING: AtomicBool = AtomicBool::new(false);
 
@@ -781,7 +787,7 @@ unsafe fn read_text(data: &IDataObject) -> Vec<PathBuf> {
 }
 
 /// `%LOCALAPPDATA%\Brim\Shelf`, where the files the shelf makes live.
-fn shelf_dir() -> PathBuf {
+pub(crate) fn shelf_dir() -> PathBuf {
     data_dir().join("Shelf")
 }
 
@@ -828,7 +834,7 @@ fn discard(paths: &[PathBuf]) {
 /// A safe single file name: no separators, characters Windows forbids or direction overrides (which
 /// let "photo<U+202E>gpj.exe" pass for a picture), no trailing dots or spaces, no reserved device
 /// name, and at most `MAX_NAME` characters (keeping the extension).
-fn sanitize(name: &str) -> String {
+pub(crate) fn sanitize(name: &str) -> String {
     const BAD: [char; 9] = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
     let bidi = |c: char| matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
     let clean: String = name.chars().filter(|&c| !bidi(c)).map(|c| if c.is_control() || BAD.contains(&c) { '_' } else { c }).collect();
@@ -850,7 +856,7 @@ fn sanitize(name: &str) -> String {
 }
 
 /// `dir\name`, or `dir\name (2)`, `(3)`… when that's taken. Folders keep any dots in the name.
-fn unique(dir: &Path, name: &str, folder: bool, taken: impl Fn(&Path) -> bool) -> PathBuf {
+pub(crate) fn unique(dir: &Path, name: &str, folder: bool, taken: impl Fn(&Path) -> bool) -> PathBuf {
     let first = dir.join(name);
     if !taken(&first) {
         return first;

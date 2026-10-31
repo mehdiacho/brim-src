@@ -5,12 +5,26 @@
 #   would and pairs, then gets notification access.
 # - A notification posted on the phone shows as a toast; its close button clears it on the phone.
 # - After Brim restarts, the phone reconnects by itself.
-# Afterwards the app's notification access and data are cleared (it stays installed), the tunnel is
-# removed, and settings.txt and companion.txt are restored. Needs PowerShell 7.
+# - Stage 2 (issue #40), with Share clipboard on: text shared to "Send to PC" lands on the PC's
+#   clipboard, a copy on the PC goes to the phone, and a file shared to "Send to PC" reaches the
+#   shelf folder whole (through a media-store URI, or the debug build's own folder where the shell
+#   can't grant one, as on the emulator).
+# -Apk installs that build first (HyperOS may ask on the phone for Install to be tapped; the NAS
+# emulator, -Serial 192.168.0.2:5555, never asks).
+# The test Brim keeps its files in a folder of its own (BRIM_DATA, under TEMP, seeded with a copy of
+# settings.txt), so Mehdi's settings, history, shelf and paired phone are never touched. Afterwards
+# the app's notification access and data are cleared (it stays installed), the tunnel is removed,
+# the test's folder and its file on the phone are deleted, and the clipboard's text is put back.
+# Needs PowerShell 7.
 param(
   [string]$Exe = 'X:\Projects\brim\target\release\brim.exe',
-  [string]$Adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
+  [string]$Adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe",
+  [string]$Apk,
+  # Which device, when more than one is connected: the NAS emulator is 192.168.0.2:5555.
+  [string]$Serial
 )
+# pwsh from the Store can't see %LOCALAPPDATA%\Android (package virtualization): use the copy.
+if (-not (Test-Path $Adb)) { $Adb = 'X:\ai.tools\bin\platform-tools\adb.exe' }
 if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'phone-test.ps1 needs PowerShell 7 (pwsh).' }
 $ErrorActionPreference = 'Stop'
@@ -27,33 +41,45 @@ public static class P {
 '@
 [P]::SetProcessDPIAware() | Out-Null
 $pkg = 'app.brim.companion'; $listener = "$pkg/$pkg.NotifyService"
-$data = "$env:LOCALAPPDATA\Brim"
+# Mehdi's settings are only read, as the starting point for the test's own.
+$original = Get-Content "$env:LOCALAPPDATA\Brim\settings.txt" -Raw
+$data = Join-Path ([IO.Path]::GetTempPath()) "brim-phone-test-$PID"
+Remove-Item $data -Recurse -Force -ErrorAction SilentlyContinue; New-Item -ItemType Directory $data | Out-Null
 $settings = "$data\settings.txt"; $store = "$data\companion.txt"; $logFile = "$data\brim.log"
-$original = Get-Content $settings -Raw
-$hadStore = Test-Path $store; if ($hadStore) { $storeBackup = Get-Content $store -Raw }
+$shelfDir = "$data\Shelf"; $shelfBefore = @()
+$clipBefore = Get-Clipboard -Raw
+$phoneFile = '/sdcard/Download/brim-phone-test.bin'
 $out = "$PSScriptRoot\phone"; New-Item -ItemType Directory $out -Force | Out-Null
 $linkFile = "$out\link.txt"
 $script:fails = 0
 function check($what, $ok) { if ($ok) { "  ok   $what" } else { "  FAIL $what"; $script:fails++ } }
-function adb { & $Adb @args 2>&1 | Out-String }
+$device = if ($Serial) { @('-s', $Serial) } else { @() }
+function adb { & $Adb @device @args 2>&1 | Out-String }
 function window($class) { [P]::FindWindowW($class, [NullString]::Value) }
 function rect($h) { $r = New-Object P+RECT; [P]::GetWindowRect($h, [ref]$r) | Out-Null; $r }
 function shot($h, $name) {
   $r = rect $h; $b = New-Object Drawing.Bitmap ($r.r - $r.l), ($r.b - $r.t); $g = [Drawing.Graphics]::FromImage($b)
   $g.CopyFromScreen($r.l, $r.t, 0, 0, $b.Size); $g.Dispose(); $b.Save("$out\$name.png"); $b.Dispose()
 }
-function phone_shot($name) { & $Adb exec-out screencap -p > "$out\$name.png" }
+function phone_shot($name) { & $Adb @device exec-out screencap -p > "$out\$name.png" }
 function logged {
   if (-not (Test-Path $logFile)) { return '' }
-  $b = [IO.File]::ReadAllBytes($logFile); $from = [Math]::Min($script:logStart, $b.Length)
+  # Brim has the log open for writing, so read it sharing that.
+  $f = [IO.File]::Open($logFile, 'Open', 'Read', 'ReadWrite'); $b = [byte[]]::new($f.Length); [void]$f.Read($b, 0, $b.Length); $f.Close(); $from = [Math]::Min($script:logStart, $b.Length)
   [Text.Encoding]::UTF8.GetString($b, $from, $b.Length - $from)
 }
 function wait_log($pattern, [int]$seconds) {
   for ($i = 0; $i -lt $seconds * 4; $i++) { if ((logged) -match $pattern) { return $true }; Start-Sleep -Milliseconds 250 }
   $false
 }
+# Settings for the test Brim: Mehdi's, with these keys replaced. The clicks use the pill's layout,
+# and a test build must never update itself.
+function test_settings([string]$extra) {
+  $keys = 'toast_style|notch_edge|notch_x|shape|auto_download|auto_install|banners|phone_clipboard'
+  Set-Content $settings (($original -replace "(?m)^($keys)=.*\r?\n", '') + "shape=pill`nauto_download=0`nauto_install=0`nbanners=0`ntoast_style=notch`n$extra") -NoNewline
+}
 function launch([switch]$Pair) {
-  $env:BRIM_LOG = '1'; $env:BRIM_COMPANION_BIND = '127.0.0.1'
+  $env:BRIM_LOG = '1'; $env:BRIM_COMPANION_BIND = '127.0.0.1'; $env:BRIM_DATA = $data; $env:BRIM_NO_WINDOWS_NOTIFICATIONS = '1'
   if ($Pair) { $env:BRIM_COMPANION_TEST = $linkFile } else { Remove-Item Env:BRIM_COMPANION_TEST -ErrorAction SilentlyContinue }
   for ($try = 0; $try -lt 3; $try++) {
     Get-Process brim -ErrorAction SilentlyContinue | ForEach-Object { $_.Kill(); $_.WaitForExit(5000) | Out-Null }
@@ -62,7 +88,7 @@ function launch([switch]$Pair) {
     Start-Sleep -Milliseconds 800
     if (-not $script:proc.HasExited) { break }
   }
-  Remove-Item Env:BRIM_LOG, Env:BRIM_COMPANION_BIND, Env:BRIM_COMPANION_TEST -ErrorAction SilentlyContinue
+  Remove-Item Env:BRIM_LOG, Env:BRIM_COMPANION_BIND, Env:BRIM_COMPANION_TEST, Env:BRIM_DATA, Env:BRIM_NO_WINDOWS_NOTIFICATIONS -ErrorAction SilentlyContinue
   for ($i = 0; $i -lt 40 -and (window 'BrimWindow') -eq [IntPtr]::Zero; $i++) { Start-Sleep -Milliseconds 250 }
   if ($script:proc.HasExited) { throw "Brim exited at once (code $($script:proc.ExitCode))" }
   Start-Sleep -Milliseconds 2000
@@ -75,16 +101,52 @@ function click_dip($x, $y) {
   [P]::PostMessageW($h, 0x0201, [IntPtr]1, $l) | Out-Null; [P]::PostMessageW($h, 0x0202, [IntPtr]0, $l) | Out-Null
 }
 function listening { ((adb shell dumpsys notification) -split 'Live notification listeners')[1] -split 'Snoozed' | Select-Object -First 1 | Select-String -Quiet $pkg }
+# Tap the middle of the first on-screen view whose text matches $pattern, scrolling down for it if
+# need be. A slow emulator's "isn't responding" dialog is waited out first, so the tap lands on the app.
+function tap_text($pattern) {
+  # uiautomator writes UTF-8 (the app's ▸ and ▾ among it); read it as that, whatever the console says.
+  [Console]::OutputEncoding = [Text.Encoding]::UTF8
+  # From the top, so a view above the first one shown is found too.
+  1..3 | ForEach-Object { adb shell input swipe 500 700 500 1700 200 | Out-Null }
+  Start-Sleep -Milliseconds 600
+  for ($i = 0; $i -lt 10; $i++) {
+    adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS | Out-Null
+    adb shell uiautomator dump /data/local/tmp/brim-ui.xml | Out-Null
+    $xml = [xml](adb shell cat /data/local/tmp/brim-ui.xml)
+    $wait = $xml.SelectNodes('//node') | Where-Object { $_.'resource-id' -eq 'android:id/aerr_wait' } | Select-Object -First 1
+    if ($wait -and $wait.bounds -match '\[(\d+),(\d+)\]\[(\d+),(\d+)\]') {
+      adb shell input tap ([int](([int]$Matches[1] + [int]$Matches[3]) / 2)) ([int](([int]$Matches[2] + [int]$Matches[4]) / 2)) | Out-Null
+      Start-Sleep -Milliseconds 800
+      continue
+    }
+    # A clickable Compose row reports its children's text merged, so a label may be followed by its note.
+    $node = $xml.SelectNodes('//node') | Where-Object { $_.text -cmatch $pattern -or $_.'content-desc' -cmatch $pattern } | Select-Object -First 1
+    if ($node -and $node.bounds -match '\[(\d+),(\d+)\]\[(\d+),(\d+)\]') {
+      Write-Host "       tapping '$($node.text)$($node.'content-desc')' at $($node.bounds)"
+      adb shell input tap ([int](([int]$Matches[1] + [int]$Matches[3]) / 2)) ([int](([int]$Matches[2] + [int]$Matches[4]) / 2)) | Out-Null
+      Start-Sleep -Milliseconds 800
+      return $true
+    }
+    # The first few misses wait for Brim's settings to arrive; then scroll, slowly enough not to fling.
+    if ($i -ge 3) { adb shell input swipe 500 1500 500 1000 800 | Out-Null }
+    Start-Sleep -Milliseconds 1000
+  }
+  $false
+}
 # Live notifications only: dumpsys also lists removed ones in its archive.
 function on_phone { (adb shell cmd notification list) -match '\|brimtest\|' }
 
+if ($Apk) {
+  "installing $Apk (tap Install on the phone if it asks)"
+  $r = adb install -r $Apk
+  if ($r -notmatch 'Success') { throw "the app didn't install: $r" }
+}
 if ((adb shell pm list packages $pkg) -notmatch [regex]::Escape("package:$pkg")) { throw "$pkg isn't installed on the phone" }
 $port = $null
 try {
   $script:logStart = if (Test-Path $logFile) { (Get-Item $logFile).Length } else { 0 }
-  Remove-Item $store, $linkFile -ErrorAction SilentlyContinue
-  $text = ($original -replace '(?m)^(toast_style|notch_edge|notch_x)=.*\r?\n', '') + "toast_style=notch`n"
-  Set-Content $settings $text -NoNewline
+  Remove-Item $linkFile -ErrorAction SilentlyContinue
+  test_settings ''
   adb shell input keyevent KEYCODE_WAKEUP | Out-Null
   launch -Pair
 
@@ -102,8 +164,8 @@ try {
   Start-Sleep -Milliseconds 1500
   phone_shot 'app-paired'
   check "the pairing window closed" ((window 'BrimPairing') -eq [IntPtr]::Zero)
-  $kept = if (Test-Path $store) { Get-Content $store -Raw } else { '' }
-  check "companion.txt keeps the phone" ($kept -match '(?m)^phone=')
+  $stored = if (Test-Path $store) { Get-Content $store -Raw } else { '' }
+  check "companion.txt keeps the phone" ($stored -match '(?m)^phone=')
   shot (window 'BrimWindow') 'connected'
   # Grant access with the app running: granted while it's stopped (fresh install, or after
   # `pm clear`), HyperOS lists the listener as enabled but never binds it.
@@ -138,15 +200,86 @@ try {
   phone_shot 'app-reconnected'
   shot (window 'BrimWindow') 'reconnected'
   check "Brim is still running" (-not $script:proc.HasExited)
+
+  'Stage 2'
+  $script:logStart = (Get-Item $logFile).Length
+  test_settings "phone_clipboard=1`n"
+  launch
+  adb shell am start -n "$pkg/.MainActivity" | Out-Null
+  check "the phone reconnects with Share clipboard on" (wait_log 'companion: connected' 70)
+  Start-Sleep -Milliseconds 1500
+  phone_shot 'app-stage2'
+  # Text shared from any app to "Send to PC".
+  $fromPhone = "brim phone test $(Get-Random -Maximum 100000)"
+  adb shell am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "'$fromPhone'" -n "$pkg/.ShareActivity" | Out-Null
+  check "shared text reaches Brim" (wait_log 'companion: clip from the phone' 10)
+  Start-Sleep -Milliseconds 800
+  check "and lands on the PC's clipboard" ((Get-Clipboard -Raw) -eq $fromPhone)
+  shot (window 'BrimWindow') 'clip-from-phone'
+  # A copy on the PC.
+  $script:logStart = (Get-Item $logFile).Length
+  Set-Clipboard "brim phone test from the PC $(Get-Random -Maximum 100000)"
+  check "a copy on the PC is sent to the phone" (wait_log 'companion: clip sent' 5)
+  # A file shared to "Send to PC". First through the media store, as a gallery or file manager
+  # would. The shell may not be allowed to grant the app that URI (the emulator refuses), so then
+  # the debug build's own folder (run-as) and a file:// URI, which reaches the same transfer code.
+  $bytes = [byte[]]::new(300000); [Random]::new(9).NextBytes($bytes)
+  $local = "$out\brim-phone-test.bin"; [IO.File]::WriteAllBytes($local, $bytes)
+  adb push $local $phoneFile | Out-Null
+  adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://$phoneFile" | Out-Null
+  $id = $null
+  for ($i = 0; $i -lt 10 -and -not $id; $i++) {
+    Start-Sleep -Milliseconds 500
+    $q = adb shell content query --uri content://media/external/file --projection _id --where '"_display_name=''brim-phone-test.bin''"'
+    if ($q -match '_id=(\d+)') { $id = $Matches[1] }
+  }
+  $script:logStart = (Get-Item $logFile).Length
+  $via = $null
+  if ($id) {
+    adb shell am start -a android.intent.action.SEND -t application/octet-stream --grant-read-uri-permission --eu android.intent.extra.STREAM "content://media/external/file/$id" -n "$pkg/.ShareActivity" | Out-Null
+    if (wait_log 'companion: file \d+ coming' 8) { $via = 'a media-store URI' }
+  }
+  if (-not $via) {
+    adb push $local /data/local/tmp/brim-phone-test.bin | Out-Null
+    adb shell chmod 644 /data/local/tmp/brim-phone-test.bin | Out-Null
+    adb shell run-as $pkg cp /data/local/tmp/brim-phone-test.bin files/brim-phone-test.bin | Out-Null
+    adb shell am start -a android.intent.action.SEND -t application/octet-stream --eu android.intent.extra.STREAM "file:///data/user/0/$pkg/files/brim-phone-test.bin" -n "$pkg/.ShareActivity" | Out-Null
+    if (wait_log 'companion: file \d+ coming' 8) { $via = "the app's own folder (run-as)" }
+  }
+  Start-Sleep -Milliseconds 800
+  phone_shot 'share-sheet'
+  check "a shared file starts for Brim (via $via)" $via
+  if ($via) {
+    check "the file reaches the shelf" (wait_log 'companion: file \d+ on the shelf' 30)
+    Start-Sleep -Milliseconds 1200
+    shot (window 'BrimWindow') 'file-on-shelf'
+    phone_shot 'share-done'
+    $new = @(Get-ChildItem $shelfDir -Force | Where-Object { $_.Name -notin $shelfBefore -and $_.Name -notlike '.brim-*' })
+    check "one new file, whole ($($new.Name -join ', '))" ($new.Count -eq 1 -and [Linq.Enumerable]::SequenceEqual([IO.File]::ReadAllBytes($new[0].FullName), $bytes))
+    check "with the Mark of the Web" ($new.Count -eq 1 -and (Get-Content $new[0].FullName -Stream Zone.Identifier -ErrorAction SilentlyContinue) -contains 'ZoneId=3')
+  }
+
+  # The app's own screen shows Brim's settings (#56): open Notch, flip Flared ears, see it land.
+  adb shell am start -n "$pkg/.MainActivity" | Out-Null
+  check "the app's screen asks Brim for its settings" (wait_log 'companion: settings asked for' 10)
+  $earsBefore = [regex]::Match((Get-Content $settings -Raw), '(?m)^ears=(\d)').Groups[1].Value
+  check "the Notch section opens" (tap_text '(^|\s)Notch$')
+  check "and Flared ears changes on the PC" ((tap_text '^Flared ears') -and (wait_log 'companion: setting \d+ changed from the phone' 10))
+  Start-Sleep -Milliseconds 500
+  $earsAfter = [regex]::Match((Get-Content $settings -Raw), '(?m)^ears=(\d)').Groups[1].Value
+  check "settings.txt has the new value (ears $earsBefore -> $earsAfter)" ($earsAfter -ne '' -and $earsAfter -ne $earsBefore)
+  phone_shot 'control-centre'
+  check "Brim is still running" (-not $script:proc.HasExited)
 } finally {
   adb shell cmd notification disallow_listener $listener | Out-Null
   adb shell pm clear $pkg | Out-Null
   if ($port) { adb reverse --remove "tcp:$port" | Out-Null }
   Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force
-  Set-Content $settings $original -NoNewline
-  if ($hadStore) { Set-Content $store $storeBackup -NoNewline } else { Remove-Item $store -ErrorAction SilentlyContinue }
-  Remove-Item $linkFile -ErrorAction SilentlyContinue
+  if ($null -ne $clipBefore) { Set-Clipboard $clipBefore } else { Set-Clipboard $null }
+  adb shell rm -f $phoneFile /data/local/tmp/brim-phone-test.bin /data/local/tmp/brim-ui.xml | Out-Null
+  Remove-Item $linkFile, "$out\brim-phone-test.bin" -ErrorAction SilentlyContinue
   "log:"; (logged) -split "`n" | Where-Object { $_ -match 'companion' } | ForEach-Object { "  $_" }
-  "the app's access and data cleared, tunnel removed, settings.txt and companion.txt restored; shots in $out"
+  Remove-Item $data -Recurse -Force -ErrorAction SilentlyContinue
+  "the app's access and data cleared, tunnel removed, the test's folder removed, clipboard text put back; shots in $out"
 }
 if ($script:fails) { "$script:fails check(s) failed"; exit 1 } else { 'all checks passed' }

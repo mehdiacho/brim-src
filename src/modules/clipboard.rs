@@ -25,7 +25,7 @@ pub struct Clipboard {
 impl Clipboard {
     pub fn new() -> Self {
         let hwnd = crate::util::main_hwnd();
-        let listening = !hwnd.is_invalid() && unsafe { AddClipboardFormatListener(hwnd) }.is_ok();
+        let listening = !hwnd.is_invalid() && crate::util::clipboard_listen(hwnd, true);
         Self { entries: Vec::new(), shown: 0, listening }
     }
 
@@ -58,9 +58,7 @@ impl Clipboard {
 impl Drop for Clipboard {
     fn drop(&mut self) {
         if self.listening {
-            unsafe {
-                let _ = RemoveClipboardFormatListener(crate::util::main_hwnd());
-            }
+            crate::util::clipboard_listen(crate::util::main_hwnd(), false);
         }
         self.clear();
     }

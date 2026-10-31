@@ -513,6 +513,8 @@ impl App {
             banners::WANTED.store(settings.banners, std::sync::atomic::Ordering::Relaxed);
             notifications::spawn();
             crate::companion::start();
+            crate::companion::set_clipboard(settings.phone_clipboard);
+            crate::companion::clip::watch(hwnd, settings.phone_clipboard);
             network::watch();
             power::register(hwnd);
             tray::add(hwnd);
@@ -1026,6 +1028,8 @@ impl App {
         }
         let arrived = !fresh.is_empty();
         self.toasts.extend(fresh);
+        // With several phones paired, the primary's banners go ahead of the others' (#66).
+        self.toasts.make_contiguous().sort_by_key(crate::companion::rank);
         if self.bell_waits() {
             // They wait under the bell, except an alarm or call, which goes first.
             if let Some(i) = self.toasts.iter().position(|t| t.sticky) {
@@ -1059,6 +1063,27 @@ impl App {
                 Event::Connected { name, battery: None } => (name, "Connected".to_string()),
                 Event::Disconnected(name) => (name, "Disconnected".to_string()),
                 Event::LowBattery { name, level } => (name, format!("{level}% left")),
+                Event::Clip { name, text } => {
+                    if !self.settings.phone_clipboard || !crate::companion::clip::set(self.hwnd, &text) {
+                        continue;
+                    }
+                    (name, "Copied to the clipboard".to_string())
+                }
+                Event::SettingsWanted => {
+                    crate::companion::send_settings(crate::companion::remote::message(&self.settings_snapshot()));
+                    continue;
+                }
+                Event::Set { id, value } => {
+                    let sends = crate::companion::remote::commands(&self.settings_snapshot(), id, value);
+                    for (id, v) in &sends {
+                        self.settings_command(*id, *v);
+                    }
+                    if !sends.is_empty() {
+                        log(format!("companion: setting {id} changed from the phone"));
+                        crate::settings_app::changed();
+                    }
+                    continue;
+                }
             };
             self.show_osd(Osd::Bluetooth, "\u{E8EA}", name, detail);
         }
@@ -2169,6 +2194,12 @@ impl App {
                 self.settings.save();
                 self.retarget();
             }
+            tray::ID_PHONE_CLIPBOARD => {
+                self.settings.phone_clipboard = !self.settings.phone_clipboard;
+                self.settings.save();
+                crate::companion::set_clipboard(self.settings.phone_clipboard);
+                crate::companion::clip::watch(self.hwnd, self.settings.phone_clipboard);
+            }
             tray::ID_LIVE_DOWNLOADS | tray::ID_LIVE_CALLS | tray::ID_LIVE_RECORDING => {
                 let s = &mut self.settings;
                 let flag = match cmd {
@@ -2558,9 +2589,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 a.on_bluetooth();
                 true
             }
-            // Only while the clipboard module is on: it adds the listener and removes it.
+            // While the clipboard module or the phone's shared clipboard is on (util::clipboard_listen).
             WM_CLIPBOARDUPDATE => {
                 let hwnd = a.hwnd;
+                crate::companion::clip::changed(hwnd);
                 if let Some(c) = a.modules.get_mut(crate::modules::Kind::Clipboard).and_then(|m| m.clipboard()) {
                     c.copied(hwnd);
                     if a.studio_showing() {

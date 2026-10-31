@@ -176,6 +176,11 @@ fn subscribe(listener: &UserNotificationListener) -> Changes {
 }
 
 pub fn spawn() {
+    // Live tests of the phone link set this, so the PC's own notifications don't move the rows
+    // they click, and a test Brim never touches anyone's banners.
+    if std::env::var_os("BRIM_NO_WINDOWS_NOTIFICATIONS").is_some() {
+        return;
+    }
     let _ = std::thread::Builder::new().name("notifications".into()).spawn(|| {
         crate::util::log_thread("notifications");
         unsafe {

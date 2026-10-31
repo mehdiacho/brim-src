@@ -20,6 +20,7 @@ import android.os.BatteryManager
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import androidx.core.app.NotificationCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
@@ -61,6 +62,8 @@ class NotifyService : NotificationListenerService() {
       sendBattery()
       sendMedia()
     }
+    Sync.load(this)
+    Sync.onChanged = ::syncChanged
     registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
     val msm = getSystemService(MediaSessionManager::class.java)
     val me = ComponentName(this, NotifyService::class.java)
@@ -75,6 +78,7 @@ class NotifyService : NotificationListenerService() {
   override fun onListenerDisconnected() {
     Link.handler = null
     Link.onConnected = null
+    Sync.onChanged = null
     runCatching { unregisterReceiver(battery) }
     runCatching { getSystemService(MediaSessionManager::class.java).removeOnActiveSessionsChangedListener(sessions) }
     media?.unregisterCallback(playback)
@@ -84,7 +88,24 @@ class NotifyService : NotificationListenerService() {
   override fun onNotificationPosted(sbn: StatusBarNotification) {
     if (!worthSending(sbn)) return
     shown[sbn.key] = sbn
+    // A chat updating to show the reply just sent isn't news: keep it for actions, don't send it.
+    if (lastIsMine(sbn.notification) || !Sync.notifications) return
     Link.send(describe(sbn))
+  }
+
+  /** A sync switch changed: what's off is cleared from Brim, what's on is sent again. */
+  private fun syncChanged() {
+    if (!Sync.notifications) shown.keys.forEach { Link.send(JSONObject().put("t", "removed").put("key", it)) }
+    sendMedia()
+  }
+
+  /** The newest message in a chat notification is the user's own (a reply from Brim or the phone). */
+  private fun lastIsMine(n: Notification): Boolean {
+    val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(n) ?: return false
+    val last = style.messages.lastOrNull() ?: return false
+    val person = last.person ?: return true
+    val me = style.user
+    return person.key != null && person.key == me.key || person.name != null && person.name == me.name
   }
 
   override fun onNotificationRemoved(sbn: StatusBarNotification) {
@@ -134,7 +155,7 @@ class NotifyService : NotificationListenerService() {
         val sbn = shown[msg.optString("key")] ?: return
         val action = sbn.notification.actions?.getOrNull(msg.optInt("i", -1)) ?: return
         val inputs = action.remoteInputs?.filter { it.allowFreeFormInput }.orEmpty()
-        val text = msg.optString("text")
+        val text = msg.optString("text").take(MAX_REPLY)
         if (inputs.isNotEmpty() && text.isNotBlank()) {
           val fill = Intent()
           RemoteInput.addResultsToIntent(inputs.toTypedArray(), fill, Bundle().apply { inputs.forEach { putCharSequence(it.resultKey, text) } })
@@ -172,7 +193,8 @@ class NotifyService : NotificationListenerService() {
     val meta = c?.metadata
     val state = c?.playbackState
     val msg = JSONObject().put("t", "media")
-    if (meta != null) {
+    // With media sync off, Brim is told nothing is playing.
+    if (meta != null && Sync.media) {
       msg.put("title", meta.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty())
         .put("artist", meta.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty())
         .put("album", meta.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty())
@@ -188,6 +210,11 @@ class NotifyService : NotificationListenerService() {
   private fun sendBattery() {
     val (level, charging) = lastBattery ?: return
     Link.send(JSONObject().put("t", "battery").put("level", level).put("charging", charging))
+  }
+
+  private companion object {
+    /** Longest reply passed on, in characters; Brim's own box stops well short of it. */
+    const val MAX_REPLY = 4000
   }
 
   private fun appName(pkg: String): String = runCatching {

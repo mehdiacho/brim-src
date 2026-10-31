@@ -2,7 +2,7 @@ package app.brim.companion
 
 import android.content.Intent
 import android.os.Bundle
-import android.provider.Settings
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -31,12 +31,20 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.core.app.NotificationManagerCompat
 
-/** Pairing (from a scanned `brim://pair` link, or one pasted in), the link's state, and notification access. */
+/** Pairing (from a scanned `brim://pair` link, or one pasted in), the link's state, Brim's settings, and permissions. */
 class MainActivity : ComponentActivity() {
   private var access by mutableStateOf(false)
+  private var unrestricted by mutableStateOf(false)
   private var message by mutableStateOf<String?>(null)
+
+  /** The in-app scanner (#64): a code it read goes straight into pairing. */
+  private val scan = registerForActivityResult(ScanActivity.Contract()) { r ->
+    when {
+      r.link != null -> pair(r.link)
+      r.why != null -> message = r.why
+    }
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
@@ -56,8 +64,11 @@ class MainActivity : ComponentActivity() {
 
   override fun onResume() {
     super.onResume()
-    access = NotificationManagerCompat.getEnabledListenerPackages(this).contains(packageName)
+    access = Permissions.hasAccess(this)
+    unrestricted = Permissions.unrestricted(this)
+    Sync.load(this)
     Link.start(this)
+    Remote.open()
   }
 
   /** The phone's camera read Brim's QR code and opened its link here. */
@@ -78,7 +89,6 @@ class MainActivity : ComponentActivity() {
 
   @Composable
   private fun Screen() {
-    var typed by remember { mutableStateOf("") }
     Column(
       Modifier.safeDrawingPadding().padding(20.dp).verticalScroll(rememberScrollState()),
       verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -94,24 +104,63 @@ class MainActivity : ComponentActivity() {
         }
       }
 
-      if (!access) {
+      Link.primary?.takeIf { it.count > 1 && Link.status is Status.Connected }?.let { p -> PrimaryCard(p) }
+
+      if (Link.status is Status.Connected) {
         Card(Modifier.fillMaxWidth()) {
           Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Let Brim see your notifications", style = MaterialTheme.typography.titleMedium)
-            Text("They go only to your paired PC, encrypted, over your Wi-Fi. Nothing goes to the internet.")
-            Button(onClick = { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }) { Text("Open notification access") }
+            Text("Clipboard and files", style = MaterialTheme.typography.titleMedium)
+            if (Link.has("clip")) {
+              Text("What you copy on the PC lands here. To send this phone's clipboard, use the button, the Clipboard to PC tile, or share text to Send to PC.")
+              Button(onClick = { Toast.makeText(this@MainActivity, Clip.send(Clip.current(this@MainActivity)), Toast.LENGTH_SHORT).show() }) { Text("Send clipboard to PC") }
+            } else {
+              Text("To share the clipboard, turn on Share clipboard under Phone in Brim's settings, below or on the PC.")
+            }
+            if (Link.has("file")) Text("Share files to Send to PC and they land on Brim's shelf.")
           }
         }
       }
 
-      if (Link.status is Status.NotPaired || Link.status is Status.Failed) {
-        Card(Modifier.fillMaxWidth()) {
-          Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Pair with your PC", style = MaterialTheme.typography.titleMedium)
-            Text("In Brim, open the tray menu and choose Pair a phone…. Point your camera at the code and open the link it finds. Or paste the link here:")
-            OutlinedTextField(typed, { typed = it }, Modifier.fillMaxWidth(), placeholder = { Text("brim://pair?…") }, singleLine = true)
-            Button(onClick = { pair(typed) }, enabled = typed.isNotBlank()) { Text("Pair") }
-          }
+      val paired = Link.status !is Status.NotPaired && Link.status !is Status.Failed
+      if (paired) PcSettingsCard()
+      if (paired) SyncCard(this@MainActivity)
+      PermissionsCard(this@MainActivity, access, unrestricted)
+
+      if (!paired) PairCard()
+    }
+  }
+
+  /** Pairing: scan the code in the app, open it from the camera app, or paste the link. */
+  @Composable
+  private fun PairCard() {
+    var typed by remember { mutableStateOf("") }
+    Card(Modifier.fillMaxWidth()) {
+      Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Pair with your PC", style = MaterialTheme.typography.titleMedium)
+        Text("In Brim on your PC, open Settings, then Phone, and choose Pair a phone. A code shows on the screen.")
+        if (ScanActivity.decoder != null) {
+          Button(onClick = { scan.launch(Unit) }, Modifier.fillMaxWidth()) { Text("Scan the code on your PC") }
+          Text("Or point your camera app at the code and open the link it finds, or paste the link here:")
+        } else {
+          Text("Point your camera at the code and open the link it finds. Or paste the link here:")
+        }
+        OutlinedTextField(typed, { typed = it }, Modifier.fillMaxWidth(), placeholder = { Text("brim://pair?…") }, singleLine = true)
+        Button(onClick = { pair(typed) }, enabled = typed.isNotBlank()) { Text("Pair") }
+      }
+    }
+  }
+
+  /** With several phones paired to the PC: whether this one is primary, and a way to make it so. */
+  @Composable
+  private fun PrimaryCard(p: Wire.Primary) {
+    Card(Modifier.fillMaxWidth()) {
+      Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Primary phone", style = MaterialTheme.typography.titleMedium)
+        if (p.on) {
+          Text("This is the PC's primary phone, of ${p.count}. Its music shows in Brim, its notifications come first and the clipboard comes here.")
+        } else {
+          Text("The PC has ${p.count} phones paired, and another one is primary. Its music shows in Brim, its notifications come first and the clipboard goes to it.")
+          Button(onClick = { Link.makePrimary() }) { Text("Make this the primary phone") }
         }
       }
     }

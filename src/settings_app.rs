@@ -69,6 +69,8 @@ pub(crate) fn with_win<R>(f: impl FnOnce(&mut Win) -> R) -> Option<R> {
 /// Something the rows show changed (a setting was saved, from here or anywhere else).
 pub fn changed() {
     STALE.with(|s| s.set(true));
+    // The phone's copy too, if it has them open.
+    crate::companion::settings_changed();
     if let Some(hwnd) = OPEN.with(Cell::get) {
         unsafe {
             let _ = InvalidateRect(Some(hwnd), None, false);
@@ -1206,7 +1208,7 @@ impl App {
             autostart: crate::tray::autostart_enabled(),
             paused: crate::notifications::PAUSED.load(std::sync::atomic::Ordering::Relaxed),
             update: crate::update::status(),
-            phone: crate::companion::status(),
+            phones: crate::companion::paired(),
             addons: self.addons.page(),
             modules: Kind::ALL
                 .iter()
@@ -1250,6 +1252,7 @@ impl App {
                     c.restore_key(value as u32, hwnd);
                 }
             }
+            crate::tray::ID_PRIMARY_PHONE => crate::companion::set_primary(value.max(0) as usize),
             rows::ID_ROUNDNESS_SET => {
                 // Stand one before the pick, so the tray's own step lands on it and clears the radius.
                 let pick = (value.max(0) as usize).min(crate::shape::Roundness::LABELS.len() - 1);

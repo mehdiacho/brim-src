@@ -34,8 +34,17 @@ sealed interface Status {
 object Link {
   private const val MAX_FRAME = 1 shl 20
   private const val PING_MS = 30_000L
+  private val PING = """{"t":"ping"}""".toByteArray()
 
   var status: Status by mutableStateOf(Status.NotPaired)
+    private set
+
+  /** The stage-2 features the connected Brim takes ("clip" only while its Share clipboard is on). */
+  var brimCaps: Set<String> by mutableStateOf(emptySet())
+    private set
+
+  /** Whether this phone is the PC's primary and how many phones it has; null until Brim says. */
+  var primary: Wire.Primary? by mutableStateOf(null)
     private set
 
   /** The notification listener, when it's running: it answers Brim's dismiss, open and action. */
@@ -46,7 +55,9 @@ object Link {
 
   private var thread: Thread? = null
   private var socket: Socket? = null
-  private var outbox = LinkedBlockingQueue<String>()
+  private var outbox = LinkedBlockingQueue<ByteArray>()
+  /** Counts connections, so a file sender notices when the one it started on has gone. */
+  @Volatile private var generation = 0
   @Volatile private var invite: Invite? = null
   @Volatile private var stopped = false
 
@@ -88,7 +99,32 @@ object Link {
   }
 
   fun send(msg: JSONObject) {
-    if (status is Status.Connected) outbox.offer(msg.toString())
+    if (status is Status.Connected) outbox.offer(msg.toString().toByteArray())
+  }
+
+  /** Ask Brim to make this phone its primary one; Brim answers with `primary`. */
+  fun makePrimary() {
+    if (has("primary")) send(Wire.makePrimary())
+  }
+
+  /** Whether the connected Brim takes [cap]. */
+  fun has(cap: String): Boolean = status is Status.Connected && cap in brimCaps
+
+  /** The current connection, for [sendChunk]; 0 while offline. */
+  fun connection(): Int = if (status is Status.Connected) generation else 0
+
+  /**
+   * Queue a binary frame on connection [gen], waiting while a few are already queued so a large
+   * file never sits in memory. False once that connection has gone.
+   */
+  fun sendChunk(gen: Int, frame: ByteArray): Boolean {
+    while (outbox.size >= 8) {
+      if (generation != gen || status !is Status.Connected) return false
+      Thread.sleep(5)
+    }
+    if (generation != gen || status !is Status.Connected) return false
+    outbox.offer(frame)
+    return true
   }
 
   private fun run(context: Context, store: Store) {
@@ -167,7 +203,7 @@ object Link {
       val okm = Crypto.hkdf(psk, ikm, th, 96)
       val up = Seal(okm.copyOfRange(0, 32))
       val down = Seal(okm.copyOfRange(32, 64))
-      val first = JSONObject().put("t", "hello").put("name", deviceName(context)).put("model", Build.MODEL).put("v", 1)
+      val first = JSONObject().put("t", "hello").put("name", deviceName(context)).put("model", Build.MODEL).put("v", Wire.VERSION).put("caps", org.json.JSONArray(Wire.CAPS))
       write(output, up.seal(first.toString().toByteArray()))
       val welcome = try {
         JSONObject(String(down.open(read(input))))
@@ -184,13 +220,15 @@ object Link {
       }
 
       outbox = LinkedBlockingQueue()
+      generation++
+      brimCaps = Wire.caps(welcome)
       status = Status.Connected(pc)
       val queue = outbox
       val writer = Thread({
         try {
           while (true) {
-            val msg = queue.poll(PING_MS, TimeUnit.MILLISECONDS) ?: """{"t":"ping"}"""
-            write(output, up.seal(msg.toByteArray()))
+            val msg = queue.poll(PING_MS, TimeUnit.MILLISECONDS) ?: PING
+            write(output, up.seal(msg))
           }
         } catch (_: Exception) {
           runCatching { s.close() }
@@ -201,10 +239,23 @@ object Link {
         s.soTimeout = 75_000
         while (true) {
           val msg = JSONObject(String(down.open(read(input))))
-          if (msg.optString("t") != "pong") handler?.invoke(msg)
+          when (msg.optString("t")) {
+            "pong" -> {}
+            "caps" -> brimCaps = Wire.caps(msg)
+            "primary" -> primary = Wire.primary(msg)
+            "file_ok", "file_no", "file_done" -> Files.fromBrim(msg)
+            "clip" -> Clip.fromBrim(context, msg)
+            "settings" -> Remote.fromBrim(msg)
+            else -> handler?.invoke(msg)
+          }
         }
       } catch (e: Exception) {
         writer.interrupt()
+        generation++
+        brimCaps = emptySet()
+        primary = null
+        Files.linkLost()
+        Remote.linkLost()
         if (e is IOException) throw e
         throw IOException(e)
       }
