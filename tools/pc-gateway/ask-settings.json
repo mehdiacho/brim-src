@@ -1,0 +1,52 @@
+{
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "allow": [
+      "Read(./**)",
+      "Edit(./.pc-out/**)",
+      "Write(./.pc-out/**)",
+      "Bash(pcjob build *)",
+      "Bash(pcjob test *)",
+      "Bash(pcjob live *)"
+    ],
+    "deny": [
+      "WebFetch",
+      "WebSearch",
+      "PowerShell",
+      "NotebookEdit",
+      "Read(~/.secrets/**)",
+      "Read(~/.ssh/**)",
+      "Read(~/.claude/**)",
+      "Read(~/.claude.json)",
+      "Read(~/.config/**)",
+      "Read(~/AppData/**)",
+      "Read(//x/Projects/brim-tests/**)",
+      "Read(//X:/Projects/brim-tests/**)",
+      "Read(./.git/**)",
+      "Bash(git *)",
+      "Bash(git)",
+      "Bash(gh *)",
+      "Bash(curl *)",
+      "Bash(wget *)",
+      "Bash(ssh *)",
+      "Bash(scp *)",
+      "Bash(sftp *)",
+      "Bash(nc *)",
+      "Bash(powershell *)",
+      "Bash(powershell.exe *)",
+      "Bash(pwsh *)",
+      "Bash(cmd *)",
+      "Bash(cmd.exe *)",
+      "Bash(*Invoke-WebRequest*)",
+      "Bash(*Invoke-RestMethod*)",
+      "Bash(* --no-index*)",
+      "Bash(*--open-files-in-pager*)",
+      "Bash(git grep *-O*)",
+      "Bash(git * --output*)",
+      "Bash(git * --ext-diff*)",
+      "Bash(git * --textconv*)"
+    ]
+  },
+  "disableAllHooks": true,
+  "enableAllProjectMcpServers": false
+}

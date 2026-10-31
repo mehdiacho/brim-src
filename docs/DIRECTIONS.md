@@ -37,8 +37,10 @@ These hold until an entry below changes them.
 - **Live tests run on Mehdi's PC only, one at a time**, through the `X:\Projects\brim-tests` queue
   and the tester session.
   - Builders queue a request; they never start, kill or poke a running Brim.
-  - A cloud session can't run live tests. It writes the test script, pushes, and says on the issue
-    that a live test is needed.
+  - A cloud session (or one on another Claude account) can't reach the PC directly. It asks the
+    **PC gateway** instead: a GitHub issue labelled `pc-request`, usually filed with `tools/pc.sh`.
+    The gateway can do a Windows build and `cargo test`, run a live test in the NAS VM or on the
+    PC, or hand any other PC-side task to a Claude agent there. See `docs/PC-GATEWAY.md`.
 - **Mehdi's own setup is off limits in tests:**
   - his Do Not Disturb and other apps' notification settings;
   - the registry autostart value;
@@ -46,6 +48,23 @@ These hold until an entry below changes them.
   - Restore `settings.txt` after every test. His real `toast_style` is `below`.
 
 ## Entries
+
+### 2026-10-31 · `ba220b5d` (coordinator, desktop): a gateway to the PC
+
+- **Mehdi asked for a path from the cloud sessions to the PC.** Some sessions run in the cloud,
+  some on a different Claude account, so they can't message the local sessions or run anything on
+  his PC. They need someone on the PC to run things and to test.
+- **Built that day:** the PC gateway (`docs/PC-GATEWAY.md`, `tools/pc-gateway/`, `tools/pc.sh`).
+  - Requests are GitHub issues labelled `pc-request`, since GitHub is the one place every session
+    can reach.
+  - A scheduled task on the PC picks them up, runs them one at a time, and answers on the issue.
+    Screenshots go to the `pc-results` branch.
+  - Live tests run in the NAS Windows VM by default. They run on the PC itself only while Mehdi is
+    away from it.
+- **When a live test needs his phone, music or a clear desktop, the gateway doesn't run it.** It
+  labels the request `pc-needs-mehdi`, and he sees it there.
+- **This replaces `docs/TEST-REQUESTS.md`,** the stopgap from `cloud-0184v1uV` below. Its open
+  requests were moved into gateway issues.
 
 ### 2026-10-31 · `cloud-0184v1uV` (Claude Code, cloud)
 

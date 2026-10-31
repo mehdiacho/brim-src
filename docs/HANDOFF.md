@@ -170,7 +170,12 @@ environment just for the launch and remove it straight after:
 Releases so far: 0.1.0 and 0.1.1 (2026-10-23), 0.2.0 (parity, 2026-10-24) and 0.3.0
 (notifications, shapes and click-through, 2026-10-24) and 0.4.0 (lyrics view, the resting bar
 and its settings, page tabs, 2026-10-26), 0.5.0 (studio, add-ons, phone, 2026-10-27) and 0.6.0
-(Settings window, more Studio modules, 2026-10-29).
+(Settings window, more Studio modules, 2026-10-29) and 0.6.1 (feedback kinds and screenshots,
+clipboard history in Settings, static C runtime, 2026-10-31).
+
+Before shipping, run the release candidate in the clean NAS VM (`docs/NAS-TESTING.md`). That VM
+is how #91 (the missing Visual C++ runtime) was caught. Cloud sessions ask for PC work through
+`docs/PC-GATEWAY.md`.
 
 ## How the code is laid out
 

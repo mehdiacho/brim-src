@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# The ask agent's way to ask the gateway for a build, test or live run. It only works inside an ask
+# job the gateway started (job.ps1 checks a token), and job.ps1 applies every gate and limit again.
+#   pcjob build <branch> <commit>
+#   pcjob test  <branch> <commit> [filter]
+#   pcjob live  <branch> <commit> bench/live/<name>.ps1 [vm|pc|either] [args...]
+set -u
+export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
+here=$(cd "$(dirname "$0")" && (pwd -W 2>/dev/null || pwd))
+usage() { sed -n '4,6p' "$0" | sed 's/^#   //'; exit 2; }
+kind=${1:-}; branch=${2:-}; commit=${3:-}
+[ -n "$kind" ] && [ -n "$branch" ] && [ -n "$commit" ] || usage
+job=(powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$here/job.ps1" -FromAsk -SubKind "$kind" -SubBranch "$branch" -SubCommit "$commit")
+case "$kind" in
+  build) [ $# -eq 3 ] || usage ;;
+  test)  [ $# -le 4 ] || usage; [ -n "${4:-}" ] && job+=(-SubFilter "$4") ;;
+  live)
+    script=${4:-}; [ -n "$script" ] || usage
+    where=${5:-vm}; shift 5 2>/dev/null || shift $#
+    # Arguments go base64-encoded: a value starting with '-' would otherwise be read as a parameter name.
+    args=$(printf '%s' "$*" | base64 -w0)
+    job+=(-SubScript "$script" -SubWhere "$where")
+    [ -n "$args" ] && job+=(-SubArgsB64 "$args")
+    ;;
+  *) usage ;;
+esac
+exec "${job[@]}"
