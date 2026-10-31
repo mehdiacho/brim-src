@@ -130,6 +130,7 @@ Each JSON frame has a `t`. `vectors/messages.jsonl` has an example of every one,
 | `file_cancel` | `id`: giving up | `file` |
 | `settings_get` | send Brim's settings now, and again after every change | `settings` |
 | `set` | `id` (a row's id), `value` (a switch's wanted state 1/0, a choice's option index, or a slider's value) | `settings` |
+| `make_primary` | make this phone the primary one | `primary` |
 
 ### Brim → phone
 
@@ -146,6 +147,7 @@ Each JSON frame has a `t`. `vectors/messages.jsonl` has an example of every one,
 | `file_ok` | `id`: go ahead | `file` |
 | `file_no` | `id`, `why`: refused or failed; any partial file is gone | `file` |
 | `file_done` | `id`: it's on the shelf | `file` |
+| `primary` | `on` (this phone is the primary), `count` (phones paired). Sent after `welcome`, to every phone after a new pairing, and whenever the primary changes. | `primary` |
 | `settings` | `sections`: `[{name, rows}]`; each row has `k`: `group` (`label`), `info` (`label`, `note`), `switch` (`id`, `label`, `note`, `on`), `choice` (… `options`, `index`) or `slider` (… `min`, `max`, `step`, `value`). Sent after `settings_get` and after every change while that connection lasts. | `settings` |
 
 ### Files
@@ -158,7 +160,10 @@ or a dropped connection ends the transfer, and Brim deletes the partial file.
 
 - Strings are UTF-8. Unknown fields are ignored.
 - Clipboard text is cut at a character boundary to fit 256 KiB, never mid-character.
-- Brim keeps one paired phone; a new pairing replaces it. A newer connection from the same phone
-  replaces the older one.
+- Brim keeps up to 4 paired phones, each connected at once. Pairing another one past that drops the
+  oldest that isn't the primary. A newer connection from the same phone replaces its older one;
+  other phones stay connected. "Forget phone" drops every pairing.
+- One phone may be the primary (#66). A phone without the `primary` cap still works alongside the
+  others; it just never hears which one is primary.
 - Keys at rest: Brim's private key and pair keys are sealed with DPAPI; the phone's are sealed by a
   key that never leaves the Android Keystore.

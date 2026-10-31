@@ -55,8 +55,8 @@ function run(mode, psk, e, f) {
   const okm = hkdf(psk, Buffer.concat([ee, es, se]), th, 96);
   Object.assign(v, { [p + 'transcript']: hex(transcript), [p + 'th']: hex(th), [p + 'okm']: hex(okm),
     [p + 'k_up']: hex(okm.subarray(0, 32)), [p + 'k_down']: hex(okm.subarray(32, 64)), [p + 'pair_key']: hex(okm.subarray(64, 96)) });
-  const hello = Buffer.from(JSON.stringify({ t: 'hello', name: 'Pixel 8', model: 'Pixel 8', v: 2, caps: ['reply', 'clip', 'file', 'settings'] }));
-  const welcome = Buffer.from(JSON.stringify({ t: 'welcome', name: 'VANTA', v: 2, caps: ['reply', 'file', 'settings'] }));
+  const hello = Buffer.from(JSON.stringify({ t: 'hello', name: 'Pixel 8', model: 'Pixel 8', v: 2, caps: ['reply', 'clip', 'file', 'settings', 'primary'] }));
+  const welcome = Buffer.from(JSON.stringify({ t: 'welcome', name: 'VANTA', v: 2, caps: ['reply', 'file', 'settings', 'primary'] }));
   const ping = Buffer.from('{"t":"ping"}');
   v[p + 'hello_text'] = hello.toString(); v[p + 'hello_sealed'] = hex(seal(okm.subarray(0, 32), 0, hello));
   v[p + 'ping_text'] = ping.toString(); v[p + 'ping_sealed'] = hex(seal(okm.subarray(0, 32), 1, ping));
@@ -73,7 +73,7 @@ fs.writeFileSync(path.join(out, 'handshake.json'), JSON.stringify(v, null, 2) + 
 const icon = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
 const messages = [
   ['phone', 1, null, { t: 'hello', name: 'Pixel 8', model: 'Pixel 8' }],
-  ['phone', 2, null, { t: 'hello', name: 'Pixel 8', model: 'Pixel 8', v: 2, caps: ['reply', 'clip', 'file', 'settings'] }],
+  ['phone', 2, null, { t: 'hello', name: 'Pixel 8', model: 'Pixel 8', v: 2, caps: ['reply', 'clip', 'file', 'settings', 'primary'] }],
   ['phone', 1, null, { t: 'notif', key: '0|com.whatsapp|1|null|10123', pkg: 'com.whatsapp', app: 'WhatsApp', title: 'Sam', text: 'Lunch at 1?', when: 1793112345000, icon, actions: ['Reply', 'Mark as read'], reply: 0, sticky: false }],
   ['phone', 1, null, { t: 'removed', key: '0|com.whatsapp|1|null|10123' }],
   ['phone', 1, null, { t: 'battery', level: 18, charging: false }],
@@ -86,9 +86,11 @@ const messages = [
   ['phone', 2, 'file', { t: 'file_cancel', id: 7 }],
   ['phone', 2, 'settings', { t: 'settings_get' }],
   ['phone', 2, 'settings', { t: 'set', id: 12, value: 1 }],
+  ['phone', 2, 'primary', { t: 'make_primary' }],
   ['brim', 1, null, { t: 'welcome', name: 'VANTA' }],
-  ['brim', 2, null, { t: 'welcome', name: 'VANTA', v: 2, caps: ['reply', 'file', 'settings', 'clip'] }],
-  ['brim', 2, null, { t: 'caps', caps: ['reply', 'file', 'settings'] }],
+  ['brim', 2, null, { t: 'welcome', name: 'VANTA', v: 2, caps: ['reply', 'file', 'settings', 'primary', 'clip'] }],
+  ['brim', 2, null, { t: 'caps', caps: ['reply', 'file', 'settings', 'primary'] }],
+  ['brim', 2, 'primary', { t: 'primary', on: true, count: 2 }],
   ['brim', 1, null, { t: 'dismiss', key: '0|com.whatsapp|1|null|10123' }],
   ['brim', 1, null, { t: 'open', key: '0|com.whatsapp|1|null|10123' }],
   ['brim', 1, null, { t: 'action', key: '0|com.whatsapp|1|null|10123', i: 0, text: 'Yes, see you there' }],

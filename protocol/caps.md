@@ -9,5 +9,6 @@ whose cap the other side didn't list. "First in" is the first build of each app 
 | `clip` | A shared clipboard | phone always; Brim only while **Share clipboard** is on, re-announced with `caps` when it changes | phone stage 2; Brim stage 2 | `clip` both ways |
 | `file` | Files from the phone to the shelf | both | phone stage 2; Brim stage 2 | `file`, `file_end`, `file_cancel`, the chunk frame, `file_ok`, `file_no`, `file_done` |
 | `settings` | Brim's settings, changed from the phone (#56) | both | control centre (#56) | `settings_get`, `set`, `settings` |
+| `primary` | Several phones at once, one of them primary (#66) | both | #66 | `make_primary`, `primary` |
 
 A stage-1 phone and a stage-1 Brim (0.5.0) list no caps at all.

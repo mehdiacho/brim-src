@@ -12,6 +12,10 @@
 #   reaches the phone as `action`. The clipboard both ways, never what Windows marks private, never
 #   echoed. Files onto the shelf: a good one (safe name, Mark of the Web, on the shelf), and a too
 #   big, an out-of-order and a dropped one, which leave nothing behind.
+# - Several phones (issue #66): a second phone pairs without the first being forgotten, and both
+#   stay connected. A phone with the `primary` cap hears which one is primary; the shared clipboard goes to the primary
+#   only; `make_primary` from a phone and the settings' Primary phone choice both move it, and the
+#   pick survives a restart. The same notification key from two phones is two toasts.
 # Listens on 127.0.0.1 only (BRIM_COMPANION_BIND), and so registers no mDNS record either: the
 # firewall never asks. The test Brim keeps its files in a folder of its own (BRIM_DATA, under
 # TEMP, seeded with a copy of settings.txt and deleted afterwards), so Mehdi's settings, history,
@@ -134,7 +138,7 @@ function expect($L, $type, [int]$ms = 3000) {
   $null
 }
 # The handshake; returns the link (with its welcome), or $null if Brim hung up.
-function connect($mode, [byte[]]$psk, [string]$name = 'Fake Pixel', [string[]]$caps) {
+function connect($mode, [byte[]]$psk, [string]$name = 'Fake Pixel', [string[]]$caps, [int]$v = 2) {
   $e = newkey
   $tcp = [Net.Sockets.TcpClient]::new(); $tcp.Connect('127.0.0.1', $script:port); $s = $tcp.GetStream(); $s.ReadTimeout = 5000
   send_frame $s (utf8 (@{ v = 1; mode = $mode; id = (b64 $script:me); e = (b64 (pub $e)) } | ConvertTo-Json -Compress))
@@ -149,7 +153,7 @@ function connect($mode, [byte[]]$psk, [string]$name = 'Fake Pixel', [string[]]$c
     PairKey = [byte[]]$okm[64..95]
   }
   $hello = @{ t = 'hello'; name = $name; model = 'Fake'; v = 1 }
-  if ($caps) { $hello.v = 2; $hello.caps = $caps }
+  if ($caps) { $hello.v = $v; $hello.caps = $caps }
   seal $L $hello
   $L.Welcome = expect $L 'welcome'
   if ($null -eq $L.Welcome) { $tcp.Dispose(); return $null }
@@ -159,7 +163,8 @@ function hangup($L) { if ($L) { $L.Tcp.Dispose() } }
 # Brim hung up on this link (rather than just being quiet).
 function closed($L) {
   $L.S.ReadTimeout = 1500
-  try { $L.S.Read([byte[]]::new(1), 0, 1) -eq 0 } catch { $_.Exception.InnerException.SocketErrorCode -ne 'TimedOut' }
+  # PowerShell wraps the IOException, so the socket's own error is the innermost one.
+  try { $L.S.Read([byte[]]::new(1), 0, 1) -eq 0 } catch { $_.Exception.GetBaseException().SocketErrorCode -ne 'TimedOut' }
 }
 # A small solid PNG for the notification's icon.
 function icon_png {
@@ -293,7 +298,7 @@ try {
 
   'Stage 2, Share clipboard off'
   $all = @('reply', 'clip', 'file', 'settings')
-  $d = connect 'resume' $a.PairKey 'Fake Pixel' $all; $links += $d
+  $d = connect 'resume' $a.PairKey 'Fake Pixel' $all 2; $links += $d
   check "a stage-2 phone gets v2 and caps" ($d -and $d.Welcome.v -eq 2 -and $d.Welcome.caps -contains 'file' -and $d.Welcome.caps -contains 'reply')
   check "without clip while Share clipboard is off" ($d -and $d.Welcome.caps -notcontains 'clip')
   Set-Clipboard 'brim test: before'
@@ -328,9 +333,9 @@ try {
 
   # Every phone message in the protocol's examples (protocol/vectors/messages.jsonl), as the spec
   # writes it, where Brim listed its cap. Not the ones that change something: `set` (settings),
-  # `clip` (the clipboard) and the file messages (the shelf); the steps above and below cover those.
+  # `clip` (the clipboard), `make_primary` and the file messages (the shelf); other steps cover those.
   $examples = Get-Content "$PSScriptRoot\..\..\protocol\vectors\messages.jsonl" | ForEach-Object { $_ | ConvertFrom-Json } |
-    Where-Object { $_.from -eq 'phone' -and $_.msg.t -notin 'hello', 'set', 'clip', 'file', 'file_end', 'file_cancel' -and ($null -eq $_.cap -or $d.Welcome.caps -contains $_.cap) }
+    Where-Object { $_.from -eq 'phone' -and $_.msg.t -notin 'hello', 'set', 'clip', 'make_primary', 'file', 'file_end', 'file_cancel' -and ($null -eq $_.cap -or $d.Welcome.caps -contains $_.cap) }
   foreach ($x in $examples) { seal $d $x.msg }
   check "every example phone message ($(@($examples).Count), $(($examples | ForEach-Object { $_.msg.t } | Select-Object -Unique) -join ', ')) is taken and the link stays up" ($null -ne (expect $d 'pong' 4000) -and -not $script:proc.HasExited)
   hangup $d
@@ -338,7 +343,7 @@ try {
   'Stage 2, Share clipboard on'
   test_settings "toast_style=bell`npage=5`nkeep_history=1`nopen_on=hover`nphone_clipboard=1`n"
   launch
-  $e = connect 'resume' $a.PairKey 'Fake Pixel' $all; $links += $e
+  $e = connect 'resume' $a.PairKey 'Fake Pixel' $all 2; $links += $e
   check "with Share clipboard on, caps include clip" ($e -and $e.Welcome.caps -contains 'clip')
   $lan = open_to_lan
   check "paired, Brim still listens on loopback only ($($lan -join ', '))" (-not $lan)
@@ -426,6 +431,80 @@ try {
   hangup $e
   Start-Sleep -Milliseconds 1500
   check "which is gone when the link drops" ((parts).Count -eq 0)
+  check "Brim is still running" (-not $script:proc.HasExited)
+
+  'Several phones (#66)'
+  $withPrimary = @('reply', 'clip', 'file', 'settings', 'primary')
+  $pixel = @{ Key = $script:phone; Me = $script:me }
+  $galaxy = @{ Key = (newkey) }; $galaxy.Me = pub $galaxy.Key
+  function as_phone($p) { $script:phone = $p.Key; $script:me = $p.Me }
+  Remove-Item $linkFile -ErrorAction SilentlyContinue
+  launch -Pair
+  for ($i = 0; $i -lt 20 -and -not (Test-Path $linkFile); $i++) { Start-Sleep -Milliseconds 250 }
+  $q2 = [Web.HttpUtility]::ParseQueryString(([Uri](Get-Content $linkFile -Raw).Trim()).Query)
+  as_phone $pixel
+  $p1 = connect 'resume' $a.PairKey 'Fake Pixel' $withPrimary; $links += $p1
+  $pm = if ($p1) { expect $p1 'primary' } else { $null }
+  check "a phone with the primary cap hears it's the primary of one ($($pm | ConvertTo-Json -Compress))" ($pm -and $pm.on -eq $true -and $pm.count -eq 1)
+  check "and caps include primary" ($p1 -and $p1.Welcome.v -eq 2 -and $p1.Welcome.caps -contains 'primary')
+  as_phone $galaxy
+  $p2 = connect 'pair' (unb64 $q2['s']) 'Fake Galaxy' $withPrimary; $links += $p2
+  as_phone $pixel
+  check "a second phone pairs" ($null -ne $p2)
+  if (-not ($p1 -and $p2)) { throw 'two phones could not connect' }
+  $pm2 = expect $p2 'primary'
+  check "the second phone isn't primary, of two" ($pm2 -and $pm2.on -eq $false -and $pm2.count -eq 2)
+  $pm = expect $p1 'primary'
+  check "the first still is, and hears there are two" ($pm -and $pm.on -eq $true -and $pm.count -eq 2)
+  $stored = Get-Content $store -Raw
+  check "companion.txt keeps both phones" (([regex]::Matches($stored, '(?m)^phone=')).Count -eq 2 -and $stored -match 'Fake Pixel' -and $stored -match 'Fake Galaxy')
+  check "the first phone's link is still open" (-not (closed $p1))
+  seal $p1 @{ t = 'ping' }; seal $p2 @{ t = 'ping' }
+  check "both links answer" ($null -ne (expect $p1 'pong') -and $null -ne (expect $p2 'pong'))
+
+  Set-Clipboard 'brim test: for the primary'
+  $c1 = expect $p1 'clip' 3000
+  check "a copy on the PC goes to the primary" ($c1 -and $c1.text -eq 'brim test: for the primary')
+  check "and not to the other phone" ($null -eq (expect $p2 'clip' 1500))
+
+  seal $p2 @{ t = 'make_primary' }
+  $pm2 = expect $p2 'primary'; $pm = expect $p1 'primary'
+  check "make_primary from the second phone moves it ($($pm2.on), $($pm.on))" ($pm2 -and $pm2.on -eq $true -and $pm -and $pm.on -eq $false)
+  Start-Sleep -Milliseconds 300
+  check "companion.txt remembers the pick" ((Get-Content $store -Raw) -match "(?m)^primary=$([regex]::Escape((b64 $galaxy.Me)))")
+  Set-Clipboard 'brim test: for the new primary'
+  $c2 = expect $p2 'clip' 3000
+  check "now the clipboard goes to the second phone" ($c2 -and $c2.text -eq 'brim test: for the new primary')
+  check "and not to the first" ($null -eq (expect $p1 'clip' 1500))
+
+  $same = '0|com.example.chat|1|null|20002'
+  $toasts = ([regex]::Matches((logged), 'companion: notification from com\.example\.chat')).Count
+  seal $p1 @{ t = 'notif'; key = $same; pkg = 'com.example.chat'; app = 'Chat'; title = 'Sam'; text = 'To both phones'; when = 0 }
+  seal $p2 @{ t = 'notif'; key = $same; pkg = 'com.example.chat'; app = 'Chat'; title = 'Sam'; text = 'To both phones'; when = 0 }
+  Start-Sleep -Milliseconds 900
+  shot (window 'BrimWindow') 'multi-1-notification' | ForEach-Object Dispose
+  check "the same notification on two phones is two toasts" (([regex]::Matches((logged), 'companion: notification from com\.example\.chat')).Count -eq $toasts + 2)
+
+  # The settings window's Primary phone choice, reached the way the phone reaches any setting.
+  seal $p1 @{ t = 'settings_get' }
+  $set = expect $p1 'settings' 4000
+  $choice = @($set.sections | Where-Object { $_.name -eq 'Phone' } | ForEach-Object { $_.rows }) | Where-Object { $_.k -eq 'choice' -and $_.label -eq 'Primary phone' } | Select-Object -First 1
+  check "the Phone section has a Primary phone choice ($($choice.options -join ', '); $($choice.index))" ($choice -and $choice.options.Count -eq 2 -and $choice.options[$choice.index] -eq 'Fake Galaxy')
+  if ($choice) {
+    seal $p1 @{ t = 'set'; id = $choice.id; value = [array]::IndexOf($choice.options, 'Fake Pixel') }
+    $pm = expect $p1 'primary' 4000
+    check "picking the first phone there makes it primary again" ($pm -and $pm.on -eq $true)
+  }
+  hangup $p1; hangup $p2
+  launch
+  $p1 = connect 'resume' $a.PairKey 'Fake Pixel' $withPrimary; $links += $p1
+  $pm = if ($p1) { expect $p1 'primary' } else { $null }
+  check "after a restart the pick holds, with both still paired" ($pm -and $pm.on -eq $true -and $pm.count -eq 2)
+  as_phone $galaxy
+  $p2 = connect 'resume' $p2.PairKey 'Fake Galaxy' @('reply', 'clip', 'file', 'settings'); $links += $p2
+  as_phone $pixel
+  check "a phone without the primary cap still resumes alongside" ($p2 -and $p2.Welcome.v -eq 2)
+  check "and hears nothing about primaries" ($p2 -and $null -eq (expect $p2 'primary' 1500))
   check "Brim is still running" (-not $script:proc.HasExited)
 } finally {
   foreach ($l in $links) { hangup $l }

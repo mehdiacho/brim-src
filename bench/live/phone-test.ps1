@@ -101,23 +101,39 @@ function click_dip($x, $y) {
   [P]::PostMessageW($h, 0x0201, [IntPtr]1, $l) | Out-Null; [P]::PostMessageW($h, 0x0202, [IntPtr]0, $l) | Out-Null
 }
 function listening { ((adb shell dumpsys notification) -split 'Live notification listeners')[1] -split 'Snoozed' | Select-Object -First 1 | Select-String -Quiet $pkg }
-# Live notifications only: dumpsys also lists removed ones in its archive.
-# Tap the middle of the first on-screen view whose text matches $pattern, scrolling down for it if need be.
+# Tap the middle of the first on-screen view whose text matches $pattern, scrolling down for it if
+# need be. A slow emulator's "isn't responding" dialog is waited out first, so the tap lands on the app.
 function tap_text($pattern) {
-  for ($i = 0; $i -lt 6; $i++) {
+  # uiautomator writes UTF-8 (the app's ▸ and ▾ among it); read it as that, whatever the console says.
+  [Console]::OutputEncoding = [Text.Encoding]::UTF8
+  # From the top, so a view above the first one shown is found too.
+  1..3 | ForEach-Object { adb shell input swipe 500 700 500 1700 200 | Out-Null }
+  Start-Sleep -Milliseconds 600
+  for ($i = 0; $i -lt 10; $i++) {
+    adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS | Out-Null
     adb shell uiautomator dump /data/local/tmp/brim-ui.xml | Out-Null
     $xml = [xml](adb shell cat /data/local/tmp/brim-ui.xml)
-    $node = $xml.SelectNodes('//node') | Where-Object { $_.text -match $pattern } | Select-Object -First 1
+    $wait = $xml.SelectNodes('//node') | Where-Object { $_.'resource-id' -eq 'android:id/aerr_wait' } | Select-Object -First 1
+    if ($wait -and $wait.bounds -match '\[(\d+),(\d+)\]\[(\d+),(\d+)\]') {
+      adb shell input tap ([int](([int]$Matches[1] + [int]$Matches[3]) / 2)) ([int](([int]$Matches[2] + [int]$Matches[4]) / 2)) | Out-Null
+      Start-Sleep -Milliseconds 800
+      continue
+    }
+    # A clickable Compose row reports its children's text merged, so a label may be followed by its note.
+    $node = $xml.SelectNodes('//node') | Where-Object { $_.text -cmatch $pattern -or $_.'content-desc' -cmatch $pattern } | Select-Object -First 1
     if ($node -and $node.bounds -match '\[(\d+),(\d+)\]\[(\d+),(\d+)\]') {
+      Write-Host "       tapping '$($node.text)$($node.'content-desc')' at $($node.bounds)"
       adb shell input tap ([int](([int]$Matches[1] + [int]$Matches[3]) / 2)) ([int](([int]$Matches[2] + [int]$Matches[4]) / 2)) | Out-Null
       Start-Sleep -Milliseconds 800
       return $true
     }
-    adb shell input swipe 500 1500 500 700 300 | Out-Null
-    Start-Sleep -Milliseconds 600
+    # The first few misses wait for Brim's settings to arrive; then scroll, slowly enough not to fling.
+    if ($i -ge 3) { adb shell input swipe 500 1500 500 1000 800 | Out-Null }
+    Start-Sleep -Milliseconds 1000
   }
   $false
 }
+# Live notifications only: dumpsys also lists removed ones in its archive.
 function on_phone { (adb shell cmd notification list) -match '\|brimtest\|' }
 
 if ($Apk) {
@@ -247,8 +263,8 @@ try {
   adb shell am start -n "$pkg/.MainActivity" | Out-Null
   check "the app's screen asks Brim for its settings" (wait_log 'companion: settings asked for' 10)
   $earsBefore = [regex]::Match((Get-Content $settings -Raw), '(?m)^ears=(\d)').Groups[1].Value
-  check "the Notch section opens" (tap_text '^. Notch$')
-  check "and Flared ears changes on the PC" ((tap_text '^Flared ears$') -and (wait_log 'companion: setting \d+ changed from the phone' 10))
+  check "the Notch section opens" (tap_text '(^|\s)Notch$')
+  check "and Flared ears changes on the PC" ((tap_text '^Flared ears') -and (wait_log 'companion: setting \d+ changed from the phone' 10))
   Start-Sleep -Milliseconds 500
   $earsAfter = [regex]::Match((Get-Content $settings -Raw), '(?m)^ears=(\d)').Groups[1].Value
   check "settings.txt has the new value (ears $earsBefore -> $earsAfter)" ($earsAfter -ne '' -and $earsAfter -ne $earsBefore)

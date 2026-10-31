@@ -136,7 +136,8 @@ pub struct Snapshot {
     pub autostart: bool,
     pub paused: bool,
     pub update: Status,
-    pub phone: Option<String>,
+    /// The paired phones, in the order they were paired.
+    pub phones: Vec<crate::companion::Paired>,
     /// The Add-ons page's items, as the add-on host lists them.
     pub addons: Vec<Item>,
     /// Each module: its slot, and its typed setting (what it asks for, and what's there now).
@@ -261,15 +262,8 @@ pub fn rows(section: Section, v: &Snapshot) -> Vec<Row> {
             rows
         }
         Section::Addons => addon_rows(&v.addons),
-        Section::Phone => match &v.phone {
-            Some(status) => vec![
-                group("Paired"),
-                Row::Info { icon: "\u{E8EA}", label: status.clone(), note: "Notifications, battery and media from your phone".into() },
-                switch(ID_PHONE_CLIPBOARD, "\u{E77F}", "Share clipboard", "Copied text goes both ways, never what Windows marks private", s.phone_clipboard),
-                button(ID_FORGET_PHONE, "\u{E74D}", "Forget phone", "It will need pairing again", "Forget"),
-            ],
-            None => vec![group("Android"), button(ID_PAIR_PHONE, "\u{E8EA}", "Pair a phone", "Shows your phone's notifications, battery and music in the notch", "Pair…")],
-        },
+        Section::Phone if v.phones.is_empty() => vec![group("Android"), button(ID_PAIR_PHONE, "\u{E8EA}", "Pair a phone", "Shows your phone's notifications, battery and music in the notch", "Pair…")],
+        Section::Phone => phone_rows(&v.phones, s.phone_clipboard),
         Section::Updates => {
             let mut rows = vec![group("This version")];
             let (id, label, action) = match &v.update {
@@ -294,6 +288,37 @@ pub fn rows(section: Section, v: &Snapshot) -> Vec<Row> {
             button(ID_FEEDBACK, "\u{ED15}", "Send feedback", "Goes straight to Mehdi, with your Brim version and Windows build", "Write…"),
         ],
     }
+}
+
+/// The Phone section once a phone is paired. With several, one is picked as primary (#66).
+fn phone_rows(phones: &[crate::companion::Paired], clipboard: bool) -> Vec<Row> {
+    let several = phones.len() > 1;
+    let mut rows = vec![group("Paired")];
+    for p in phones {
+        let note = if several && p.primary { "Primary phone" } else { "Notifications, battery and media from your phone" };
+        rows.push(Row::Info { icon: "\u{E8EA}", label: p.status.clone(), note: note.into() });
+    }
+    if several {
+        rows.push(Row::Choice {
+            id: ID_PRIMARY_PHONE,
+            icon: "\u{E734}",
+            label: "Primary phone".into(),
+            note: "Its music shows and its banners go first; the clipboard goes to it".into(),
+            options: phones.iter().map(|p| p.name.clone()).collect(),
+            index: phones.iter().position(|p| p.primary).unwrap_or(0),
+            base: Some(0),
+        });
+    }
+    rows.extend([
+        switch(ID_PHONE_CLIPBOARD, "\u{E77F}", "Share clipboard", "Copied text goes both ways, never what Windows marks private", clipboard),
+        button(ID_PAIR_PHONE, "\u{E710}", "Pair another phone", "Up to four at once", "Pair…"),
+        if several {
+            button(ID_FORGET_PHONE, "\u{E74D}", "Forget phones", "They will all need pairing again", "Forget all")
+        } else {
+            button(ID_FORGET_PHONE, "\u{E74D}", "Forget phone", "It will need pairing again", "Forget")
+        },
+    ]);
+    rows
 }
 
 /// The add-on host's page items, as rows: a note goes under the row above it, a separator starts
@@ -365,6 +390,20 @@ pub const INTERNAL: &[&str] = &["version", "page", "hotkey"];
 mod tests {
     use super::*;
 
+    fn phone(name: &str, primary: bool) -> crate::companion::Paired {
+        crate::companion::Paired { name: name.into(), status: format!("{name} · Connected"), primary }
+    }
+
+    /// One phone: no Primary row. Two: a choice of them, the primary lit.
+    #[test]
+    fn primary_phone_shows_with_two() {
+        let one = Snapshot { phones: vec![phone("Pixel 8", true)], ..snapshot() };
+        assert!(!rows(Section::Phone, &one).iter().any(|r| matches!(r, Row::Choice { id: ID_PRIMARY_PHONE, .. })));
+        let two = Snapshot { phones: vec![phone("Pixel 8", false), phone("Galaxy", true)], ..snapshot() };
+        let choice = rows(Section::Phone, &two).into_iter().find(|r| matches!(r, Row::Choice { id: ID_PRIMARY_PHONE, .. }));
+        assert!(matches!(choice, Some(Row::Choice { index: 1, base: Some(0), ref options, .. }) if options == &["Pixel 8", "Galaxy"]));
+    }
+
     fn snapshot() -> Snapshot {
         let mut settings = Settings::default();
         settings.modules = vec![(Kind::Weather, Slot::Left)];
@@ -374,7 +413,7 @@ mod tests {
             autostart: false,
             paused: false,
             update: Status::Idle,
-            phone: None,
+            phones: Vec::new(),
             addons: vec![Item::Header { id: 0, title: "Add-ons".into(), detail: "Each runs on its own".into() }, Item::Separator, Item::Toggle { id: 0x10000, icon: "\u{E713}", label: "Crosshair".into(), on: false }, Item::Note("1 MB".into())],
             modules: Kind::ALL.iter().map(|&k| (k, (k == Kind::Weather).then_some(Slot::Left), (k == Kind::Weather).then(|| ("Place", "Lyon".to_string())))).collect(),
             corner_now: 8,
@@ -387,7 +426,7 @@ mod tests {
         let v = snapshot();
         let mut reached: Vec<&str> = INTERNAL.to_vec();
         // The Phone section's switches show once a phone is paired.
-        let paired = Snapshot { phone: Some("Pixel 8 · Connected".into()), ..v.clone() };
+        let paired = Snapshot { phones: vec![phone("Pixel 8", true), phone("Galaxy", false)], ..v.clone() };
         for section in Section::ALL {
             for row in rows(section, &v).into_iter().chain(rows(section, &paired)) {
                 match row {

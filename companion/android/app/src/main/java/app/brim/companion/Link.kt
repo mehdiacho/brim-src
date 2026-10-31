@@ -43,6 +43,10 @@ object Link {
   var brimCaps: Set<String> by mutableStateOf(emptySet())
     private set
 
+  /** Whether this phone is the PC's primary and how many phones it has; null until Brim says. */
+  var primary: Wire.Primary? by mutableStateOf(null)
+    private set
+
   /** The notification listener, when it's running: it answers Brim's dismiss, open and action. */
   @Volatile var handler: ((JSONObject) -> Unit)? = null
 
@@ -96,6 +100,11 @@ object Link {
 
   fun send(msg: JSONObject) {
     if (status is Status.Connected) outbox.offer(msg.toString().toByteArray())
+  }
+
+  /** Ask Brim to make this phone its primary one; Brim answers with `primary`. */
+  fun makePrimary() {
+    if (has("primary")) send(Wire.makePrimary())
   }
 
   /** Whether the connected Brim takes [cap]. */
@@ -233,6 +242,7 @@ object Link {
           when (msg.optString("t")) {
             "pong" -> {}
             "caps" -> brimCaps = Wire.caps(msg)
+            "primary" -> primary = Wire.primary(msg)
             "file_ok", "file_no", "file_done" -> Files.fromBrim(msg)
             "clip" -> Clip.fromBrim(context, msg)
             "settings" -> Remote.fromBrim(msg)
@@ -243,6 +253,7 @@ object Link {
         writer.interrupt()
         generation++
         brimCaps = emptySet()
+        primary = null
         Files.linkLost()
         Remote.linkLost()
         if (e is IOException) throw e

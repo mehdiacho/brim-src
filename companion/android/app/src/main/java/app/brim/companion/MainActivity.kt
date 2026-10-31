@@ -38,6 +38,14 @@ class MainActivity : ComponentActivity() {
   private var unrestricted by mutableStateOf(false)
   private var message by mutableStateOf<String?>(null)
 
+  /** The in-app scanner (#64): a code it read goes straight into pairing. */
+  private val scan = registerForActivityResult(ScanActivity.Contract()) { r ->
+    when {
+      r.link != null -> pair(r.link)
+      r.why != null -> message = r.why
+    }
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
@@ -81,7 +89,6 @@ class MainActivity : ComponentActivity() {
 
   @Composable
   private fun Screen() {
-    var typed by remember { mutableStateOf("") }
     Column(
       Modifier.safeDrawingPadding().padding(20.dp).verticalScroll(rememberScrollState()),
       verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -96,6 +103,8 @@ class MainActivity : ComponentActivity() {
           }
         }
       }
+
+      Link.primary?.takeIf { it.count > 1 && Link.status is Status.Connected }?.let { p -> PrimaryCard(p) }
 
       if (Link.status is Status.Connected) {
         Card(Modifier.fillMaxWidth()) {
@@ -117,14 +126,41 @@ class MainActivity : ComponentActivity() {
       if (paired) SyncCard(this@MainActivity)
       PermissionsCard(this@MainActivity, access, unrestricted)
 
-      if (!paired) {
-        Card(Modifier.fillMaxWidth()) {
-          Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Pair with your PC", style = MaterialTheme.typography.titleMedium)
-            Text("In Brim, open the tray menu and choose Pair a phone…. Point your camera at the code and open the link it finds. Or paste the link here:")
-            OutlinedTextField(typed, { typed = it }, Modifier.fillMaxWidth(), placeholder = { Text("brim://pair?…") }, singleLine = true)
-            Button(onClick = { pair(typed) }, enabled = typed.isNotBlank()) { Text("Pair") }
-          }
+      if (!paired) PairCard()
+    }
+  }
+
+  /** Pairing: scan the code in the app, open it from the camera app, or paste the link. */
+  @Composable
+  private fun PairCard() {
+    var typed by remember { mutableStateOf("") }
+    Card(Modifier.fillMaxWidth()) {
+      Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Pair with your PC", style = MaterialTheme.typography.titleMedium)
+        Text("In Brim on your PC, open Settings, then Phone, and choose Pair a phone. A code shows on the screen.")
+        if (ScanActivity.decoder != null) {
+          Button(onClick = { scan.launch(Unit) }, Modifier.fillMaxWidth()) { Text("Scan the code on your PC") }
+          Text("Or point your camera app at the code and open the link it finds, or paste the link here:")
+        } else {
+          Text("Point your camera at the code and open the link it finds. Or paste the link here:")
+        }
+        OutlinedTextField(typed, { typed = it }, Modifier.fillMaxWidth(), placeholder = { Text("brim://pair?…") }, singleLine = true)
+        Button(onClick = { pair(typed) }, enabled = typed.isNotBlank()) { Text("Pair") }
+      }
+    }
+  }
+
+  /** With several phones paired to the PC: whether this one is primary, and a way to make it so. */
+  @Composable
+  private fun PrimaryCard(p: Wire.Primary) {
+    Card(Modifier.fillMaxWidth()) {
+      Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Primary phone", style = MaterialTheme.typography.titleMedium)
+        if (p.on) {
+          Text("This is the PC's primary phone, of ${p.count}. Its music shows in Brim, its notifications come first and the clipboard comes here.")
+        } else {
+          Text("The PC has ${p.count} phones paired, and another one is primary. Its music shows in Brim, its notifications come first and the clipboard goes to it.")
+          Button(onClick = { Link.makePrimary() }) { Text("Make this the primary phone") }
         }
       }
     }

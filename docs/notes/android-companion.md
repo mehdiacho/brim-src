@@ -73,10 +73,17 @@ dropped, because it needs wireless debugging.
    - `k`: Brim's static P-256 public key (X‖Y, 64 bytes, base64url).
    - `s`: a 16-byte random secret, base64url. It is good for one pairing and dies when the window
      closes, or after 10 minutes.
-3. The phone's own camera reads the code and offers to open the `brim://pair` link, which the
-   companion registers for. The app needs no CAMERA permission and no scanner library. Pasting the
-   link into the app works too. (The Google code scanner would be nicer, but it is a Play services
-   download, so it waits for Mehdi's OK.) The app connects and runs the handshake in pairing mode
+3. The phone reads the code in one of three ways:
+   - **Scan the code on your PC** in the app (#64). Android's own camera prompt comes first. The
+     camera is the framework's Camera2 (`Scan.kt`), and each frame's brightness goes to a QR
+     decoder: ML Kit's barcode scanning with its model bundled, so it needs no Play services
+     (Mehdi's pick in #49, 2026-10-30). Its native library is 3-6 MB per ABI, so the build also
+     makes one APK per ABI (`app-arm64-v8a-*.apk` fits almost every phone) next to the universal one.
+   - The phone's own camera app, which offers to open the `brim://pair` link that the companion
+     registers for.
+   - Pasting the link into the app.
+
+   The app connects and runs the handshake in pairing mode
    with `s` as the pre-shared key. A phone without the secret can't pair. A Brim without the private key for `k`
    can't finish the handshake, so the phone knows it reached the right PC.
 4. Both sides keep what they learnt:
@@ -251,9 +258,27 @@ stage 2 and the settings window (#55).
   - running in the background (battery optimisation);
   - screen capture and accessibility: listed, and asked for when mirroring arrives.
 - **Tested:** `remote.rs` unit tests; `fake-phone.ps1` (settings_get, set, buttons refused);
-  `phone-test.ps1` on the emulator, where the app's screen asks for the settings and opens a
-  section. Its tap-a-switch check (open Notch, flip Flared ears, settings.txt changes) is queued
-  with the tester.
+  `phone-test.ps1` on the emulator, which passed on 2026-10-30 at d1fa2ad. The app's screen asks for
+  the settings, a tap opens Notch, a tap on Flared ears changes settings.txt, and Brim logs "setting
+  14 changed from the phone".
+
+## Several phones and the primary (#66, built 2026-10-30)
+
+- Up to four phones stay paired and connected at once. Pairing a fifth forgets the oldest one that
+  isn't the primary. **Forget phones** forgets them all.
+- **The primary** is the first phone paired, until another is picked: the settings window's
+  **Primary phone** choice (Phone section, ID 64, shown once two are paired), or **Make this the
+  primary phone** in the app (`make_primary`). The pick is stored in `companion.txt`
+  (`primary=<key>`).
+  - Its now playing is the one shown. Another phone's shows only when the primary has none,
+    playing ones first. Play/pause goes to whichever phone's music is showing.
+  - Its banners go ahead of other phones' when several are waiting. Windows' own and anything
+    sticky (alarms, calls) keep their place.
+  - The shared clipboard goes to it, and only to it. Any phone may still send its clipboard,
+    files and settings changes to the PC.
+- With several phones, a toast's app line names its phone ("Chat · Pixel 8"). A toast's id hashes
+  the phone's key with the notification key, so the same notification on two phones is two
+  toasts.
 
 ## Stage 3: screen mirroring
 
@@ -320,7 +345,9 @@ on by the user.
 companion/android/        Kotlin + Jetpack Compose app (Gradle 9.6, AGP 9.2, Kotlin 2.4,
                           compileSdk 37, minSdk 29), package app.brim.companion
   app/src/main/java/app/brim/companion/
-    MainActivity.kt         pairing (camera link or paste), status, and the cards below
+    MainActivity.kt         pairing (scan, camera link or paste), status, the primary phone,
+                            and the cards below
+    Scan.kt                 Scan the code on your PC: Camera2 frames to ML Kit's QR reader
     ControlCentre.kt        the Brim-on-your-PC, This-phone-sends and Permissions cards (#56)
     Remote.kt               Brim's settings from the phone: settings_get, set, parsing
     Sync.kt                 what the phone sends (notifications, now playing)
@@ -367,7 +394,8 @@ and versioned in this doc.
     to that file. It reads the on-screen QR back with zxing (`bench/live/qr-decode.js`), then pairs
     as a phone and checks the toast, the dismiss, `removed`, media, a refused second pairing, a
     refused wrong key, and resume (including after a restart).
-- **App.** `gradlew assembleDebug testDebugUnitTest` with JDK 21 and the Android SDK.
+- **App.** `gradlew assembleDebug testDebugUnitTest` with JDK 21 and the Android SDK. The APKs are
+  `app-<abi>-debug.apk` and `app-universal-debug.apk` (#64).
   - Until junit is in the Gradle cache, `companion/android/jvm-checks/run.sh` runs CryptoTest and
     WireTest on the plain JVM. It uses the Kotlin compiler from the Gradle cache and a small JUnit
     stand-in. Run it with the sandbox off.
@@ -400,4 +428,5 @@ and versioned in this doc.
 - The minimum Android version. The app targets API 29 (Android 10) for now. API 26 would be
   enough for adaptive icons, notification channels and `continueStroke`.
 - Whether a Play listing is wanted at all, given the accessibility policy for stage 3.
-- Several paired phones. The store already keeps a list, but stage 1's UI handles one.
+- Forgetting one phone of several from the PC. Today the Settings window forgets them all, and
+  "Forget this PC" on a phone doesn't tell Brim.

@@ -51,6 +51,8 @@ pub const ID_KEEP_HISTORY: u32 = 70;
 pub const ID_PAIR_PHONE: u32 = 60;
 pub const ID_FORGET_PHONE: u32 = 62;
 pub const ID_PHONE_CLIPBOARD: u32 = 63;
+/// Which paired phone is primary: the value is its place in the list (settings window only).
+pub const ID_PRIMARY_PHONE: u32 = 64;
 /// The other live activities, each on or off.
 pub const ID_LIVE_DOWNLOADS: u32 = 80;
 pub const ID_LIVE_CALLS: u32 = 81;
