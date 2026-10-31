@@ -1,0 +1,29 @@
+Display set to 2560x1600 (code 0, 0 is fine)
+shot dark-1-notch
+shot dark-2-bar
+shot dark-3-live
+shot dark-4-notifications
+shot dark-5-lyrics
+shot dark-6-look
+shot dark-7-modules
+shot dark-8-addons
+shot dark-9-phone
+shot dark-10-updates
+shot dark-11-about
+shot dark-live-0-before
+shot dark-live-1-shape
+shot dark-live-2-width
+settings.txt was shape=sun; now: shape=pill, bar_width=60
+shot dark-tray-menu
+shot light-1-notch
+shot light-2-bar
+shot light-3-live
+shot light-4-notifications
+shot light-5-lyrics
+shot light-6-look
+shot light-7-modules
+shot light-8-addons
+shot light-9-phone
+shot light-10-updates
+shot light-11-about
+settings.txt restored
