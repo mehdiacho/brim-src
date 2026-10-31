@@ -47,6 +47,13 @@ These hold until an entry below changes them.
 
 ## Entries
 
+### 2026-10-31 · `cloud-0184v1uV` (Claude Code, cloud)
+
+- **Cloud sessions' test requests go in `docs/TEST-REQUESTS.md`** for now. Mehdi is having the PC's
+  main session set up a relay so cloud sessions can hand commands to the tester session directly;
+  he'll say how it works once it's built. Until then, a cloud session lists what needs running on the
+  PC there (branch, commands, what passing looks like, which issue to report on) and on the issue.
+
 ### 2026-10-30 · `ba220b5d` (coordinator, desktop): Android answers
 
 - **QR scanner (#64):** CameraX plus bundled ML Kit barcode scanning, with no Play services. He OK'd the download.
