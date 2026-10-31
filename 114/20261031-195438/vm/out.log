@@ -1,0 +1,9 @@
+Display set to 2560x1600 (code 0, 0 is fine)
+fake-phone.ps1 needs PowerShell 7 (pwsh).
+At X:\Projects\brim\bench\live\fake-phone.ps1:28 char:46
++ ... on.Major -lt 7) { throw 'fake-phone.ps1 needs PowerShell 7 (pwsh).' }
++                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : OperationStopped: (fake-phone.ps1 ...Shell 7 (pwsh).:String) [], RuntimeException
+    + FullyQualifiedErrorId : fake-phone.ps1 needs PowerShell 7 (pwsh).
+ 
+

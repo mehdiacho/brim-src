@@ -1,0 +1,14 @@
+Pausing the android emulator container
+Sending fake-phone.ps1 and 1.6 MB brim.exe to brimvm
+Display set to 2560x1600 (code 0, 0 is fine)
+fake-phone.ps1 needs PowerShell 7 (pwsh).
+At X:\Projects\brim\bench\live\fake-phone.ps1:28 char:46
++ ... on.Major -lt 7) { throw 'fake-phone.ps1 needs PowerShell 7 (pwsh).' }
++                       ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : OperationStopped: (fake-phone.ps1 ...Shell 7 (pwsh).:String) [], RuntimeException
+    + FullyQualifiedErrorId : fake-phone.ps1 needs PowerShell 7 (pwsh).
+ 
+
+Starting the android emulator container again
+Results in X:\Projects\brim-tests\gateway\jobs\114-20261031-195438\vmout
+
