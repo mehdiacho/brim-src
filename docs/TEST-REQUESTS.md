@@ -51,6 +51,21 @@ report. Commands are run from a checkout of that branch, never from Mehdi's work
 - **Passes when:** a signed, verified APK; nothing secret in the output.
 - **Report on:** #85.
 
+### 5. The phone notch spike on the Redmi (#77)
+
+- **APK:** the `debug-apks` artifact of the newest green CI run on `mehdiacho/brim-android` branch
+  `claude/notch-spike`, `app-arm64-v8a-debug.apk`. It must be a **debug** build: the spike is only
+  in those.
+- **Run:** `& .\bench\live\run.ps1 .\bench\live\notch-spike-test.ps1 '-Apk <path> -LockScreen -Accessibility'`.
+  No PC Brim is needed. It puts back everything it changes on the phone.
+- **Answers it collects:** whether the ring shows around the camera hole; whether a tap on the
+  ring inside the status bar reaches the app or opens the shade; whether a tap on the lip below it
+  does; the lock screen; whether the accessibility overlay sits above the status bar and takes a tap
+  there. Screenshots and the app's log go to `bench\live\notch-spike\`.
+- **By hand afterwards** (the script prints how): full-screen video, HyperOS's pop-up-window
+  permission if the ring didn't show, and a night's battery.
+- **Report on:** #77, with the answers block the script prints and the screenshots.
+
 ## Done
 
 (none yet)
