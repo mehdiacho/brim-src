@@ -66,6 +66,26 @@ report. Commands are run from a checkout of that branch, never from Mehdi's work
   permission if the ring didn't show, and a night's battery.
 - **Report on:** #77, with the answers block the script prints and the screenshots.
 
+### 6. Focus timer lengths of your own (#102)
+
+- **Branch:** `brim-src` `claude/timer-durations`.
+- **Run:** `cargo test --release` (the timer's six tests ran here outside Brim; with Brim they also
+  check that every Settings row's key is known). Then, in the NAS VM: open Settings → Live
+  activities → Focus timer, set Focus to 10 and Rounds to 2, and check the Focus page reads 10:00 and
+  "round 1 of 2", that `settings.txt` gets `focus_min=10` and `focus_rounds=2`, and that a restart
+  keeps them.
+- **Report on:** #102.
+
+### 7. Left and Right switch pages (#99)
+
+- **Branch:** `brim-src` `claude/arrow-pages`.
+- **Run:** `cargo test --release` (`hooks::tests::only_bare_left_and_right_page`), then in the NAS VM
+  only: `bench\vm\vm-run.ps1 tabs-test.ps1 '-Arrows' -Exe <that branch's brim.exe>`. It refuses to
+  run outside the VM, since real key presses reach the app in front.
+- **Passes when:** "arrow checks: all passed" (Right to the next page, Left back, Left wrapping round,
+  and nothing with the panel closed).
+- **Report on:** #99.
+
 ## Done
 
 (none yet)
