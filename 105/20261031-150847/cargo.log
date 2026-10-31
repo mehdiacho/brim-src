@@ -1,0 +1,211 @@
+== cargo.exe (exit 0)
+== stdout
+
+== stderr
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling windows-link v0.2.1
+   Compiling brim v0.6.1 (X:\Projects\brim-tests\gateway\wt\current)
+   Compiling windows-strings v0.5.1
+   Compiling windows-result v0.4.1
+   Compiling windows-threading v0.2.1
+   Compiling syn v2.0.119
+   Compiling windows-interface v0.59.3
+   Compiling windows-implement v0.60.2
+   Compiling windows-core v0.62.2
+   Compiling windows-future v0.3.2
+   Compiling windows-numerics v0.3.1
+   Compiling windows-collections v0.3.2
+   Compiling windows v0.62.2
+   Compiling brim-addon v0.1.0 (X:\Projects\brim-tests\gateway\wt\current\addons\sdk)
+   Compiling brim-crosshair v0.1.0 (X:\Projects\brim-tests\gateway\wt\current\addons\crosshair)
+    Finished `release` profile [optimized] target(s) in 9m 45s
+
+== cargo.exe (exit 0)
+== stdout
+
+running 138 tests
+test addons::tests::colours_and_interning ... ok
+test bubble::tests::styles_round_trip ... ok
+test addons::tests::reads_declared_options ... ok
+test bubble::tests::hanging_blob_hides_its_top_corners ... ok
+test apps::tests::icons_come_out_premultiplied_and_square ... ok
+test addons::tests::page_ids_round_trip ... ok
+test banners::tests::the_file_keeps_what_each_app_had ... ok
+test bubble::tests::buds_then_grows_then_goes_back_the_same_way ... ok
+test capture::tests::call_prefers_the_camera ... ok
+test companion::crypto::tests::base64_round_trip ... ok
+test companion::qr::tests::dump_for_a_decoder ... ignored
+test companion::crypto::tests::rejects_points_off_the_curve ... ok
+test capture::tests::names_read_well ... ok
+test companion::qr::tests::alignment_matches_the_standard ... ok
+test companion::qr::tests::capacities_match_the_standard ... ok
+test companion::qr::tests::generator_degree_7 ... ok
+test companion::crypto::tests::hkdf_matches_rfc5869_case_1 ... ok
+test companion::tests::percent_encodes_names ... ok
+test chime::tests::wav_header_matches_length ... ok
+test companion::tests::phone_ids_stay_in_their_half ... ok
+test fx::tests::dark_colours_are_lifted ... ok
+test edge::tests::centre_snaps_and_reaches_the_ends ... ok
+test edge::tests::frames_round_trip ... ok
+test emoji::tests::most_used_lead_the_row ... ok
+test feedback::tests::endpoint_override_is_loopback_only ... ok
+test edge::tests::corners_make_islands ... ok
+test feedback::tests::settings_keep_only_safe_keys ... ok
+test feeds::tests::dates_round_trip ... ok
+test downloads::tests::names_and_sizes ... ok
+test feedback::tests::body_leaves_settings_out_unless_asked ... ok
+test feedback::tests::corners_fade_and_middle_stays ... ok
+test feeds::tests::ics_next_up_follows_rules_exceptions_and_moves ... ok
+test feeds::tests::rules_count_until_and_monthly_weekdays ... ok
+test fx::tests::sampling_walks_the_stops ... ok
+test feeds::tests::weather_words_and_short_names ... ok
+test feedback::tests::body_carries_every_field ... ok
+test history::tests::ago_reads_like_a_clock ... ok
+test history::tests::newest_first_without_repeats_and_capped ... ok
+test companion::qr::tests::pairing_link_fits ... ok
+test history::tests::kept_list_reads_back_as_written ... ok
+test history::tests::scroll_stays_in_range_as_rows_go ... ok
+test lyrics::tests::picks_the_synced_result_closest_in_length ... ok
+test lyrics::tests::parses_lrc ... ok
+test lyrics::tests::keeps_lrclib_order_when_lengths_dont_decide ... ok
+test mascot::tests::a_blink_nearly_shuts_and_reopens_with_a_little_bounce ... ok
+test companion::crypto::tests::agreement_and_seal_round_trip ... ok
+test mascot::tests::a_cheer_hops_and_settles ... ok
+test companion::crypto::tests::dpapi_round_trip ... ok
+test modules::battery::tests::spans_read_short ... ok
+test modules::battery::tests::faces_for_each_state ... ok
+test modules::clipboard::tests::entries_read_on_one_line ... ok
+test modules::clipboard::tests::history_keeps_the_newest_once ... ok
+test mascot::tests::blinks_are_brief_and_regular ... ok
+test modules::clipboard::tests::keys_follow_the_text ... ok
+test modules::clipboard::tests::wiped_strings_are_zeros ... ok
+test modules::dock::tests::items_parse_tidily ... ok
+test modules::gpu::tests::memory_is_the_fullest_card ... ok
+test modules::gpu::tests::sizes_read_short ... ok
+test modules::gpu::tests::the_busiest_engine_sums_its_processes ... ok
+test modules::media::tests::long_titles_are_cut ... ok
+test modules::mic::tests::faces_say_who_is_listening ... ok
+test modules::tests::cpu_and_rates_read_sensibly ... ok
+test modules::tests::module_lists_round_trip_and_skip_junk ... ok
+test modules::tests::off_modules_do_not_exist ... ok
+test modules::tests::slots_cycle_off_left_right ... ok
+test modules::tests::stopwatch_banks_time_across_pauses_and_restarts ... ok
+test notifications::tests::activator_follows_the_application_id ... ok
+test notifications::tests::file_urls_decode ... ok
+test notifications::tests::priority_apps_come_out_of_the_profile_blob ... ok
+test nudge::tests::chips_fade_in_and_out_with_the_pointer ... ok
+test nudge::tests::file_round_trips_and_skips_nonsense ... ok
+test nudge::tests::labels_read_as_seconds ... ok
+test nudge::tests::remembers_only_shifted_songs ... ok
+test nudge::tests::shift_lights_up_then_dims ... ok
+test nudge::tests::songs_key_on_folded_artist_and_title ... ok
+test nudge::tests::steps_by_quarters_within_ten_seconds ... ok
+test pomodoro::tests::fourth_round_earns_the_long_break ... ok
+test pomodoro::tests::skipping_the_long_break_starts_new_rounds ... ok
+test pomodoro::tests::pause_keeps_the_time_left ... ok
+test reach::tests::hotkeys_parse ... ok
+test reach::tests::hit_tests_sort_into_what_is_beneath ... ok
+test settings::tests::bar_choices_cycle_through_every_option ... ok
+test settings::tests::fonts_round_trip_and_cycle ... ok
+test reach::tests::window_buttons_are_asked_about_from_just_below ... ok
+test power::tests::alerts ... ok
+test nudge::tests::latest_change_goes_last_and_oldest_drop_off ... ok
+test settings::tests::open_on_round_trips ... ok
+test settings::tests::widths_snap_to_a_step_in_range ... ok
+test settings::tests::studio_settings_round_trip ... ok
+test settings_app::rows::tests::addon_items_become_rows ... ok
+test settings_app::rows::tests::modules_get_their_field ... ok
+test shape::tests::round_follows_nusa ... ok
+test shape::tests::choices_round_trip ... ok
+test shape::tests::half_oval_hover_follows_the_curve ... ok
+test settings_app::rows::tests::a_radius_of_your_own_lights_no_preset ... ok
+test settings_app::rows::tests::choices_are_in_range ... ok
+test settings_app::rows::tests::the_clipboard_lists_its_clips_only_while_on ... ok
+test sheet::tests::lines_fade_out_towards_the_ends ... ok
+test settings_app::rows::tests::every_setting_has_a_control ... ok
+test shape::tests::curve_is_measured_evenly ... ok
+test settings_app::rows::tests::settings_round_trip ... ok
+test shelf::tests::alpha_is_premultiplied_once ... ok
+test sheet::tests::a_note_stands_for_the_wait_and_the_gaps ... ok
+test shelf::tests::drops_never_move_real_files ... ok
+test shelf::tests::group_descriptors_parse ... ok
+test shelf::tests::links_become_shortcuts ... ok
+test shelf::tests::list_round_trips ... ok
+test shelf::tests::names_are_numbered_when_taken ... ok
+test spring::tests::default_preset_overshoots_slightly ... ok
+test spring::tests::settles_on_target ... ok
+test spring::tests::substeps_clamp ... ok
+test textline::tests::editing_ignores_control_chars_and_joins_surrogates ... ok
+test shelf::tests::only_shelf_files_count_as_ours ... ok
+test shelf::tests::shelf_dedupes_and_keeps_scroll_in_range ... ok
+test todo::tests::a_new_day_drops_finished_tasks_and_rearms_the_rest ... ok
+test shelf::tests::names_are_made_safe ... ok
+test shelf::tests::verbatim_prefix_is_dropped_from_drive_paths ... ok
+test textline::tests::caret_stays_in_view ... ok
+test todo::tests::reminders_fire_once_and_come_back_later ... ok
+test shelf::tests::only_files_on_a_reachable_drive_are_gone ... ok
+test textline::tests::paste_takes_the_first_line_and_stops_at_the_limit ... ok
+test todo::tests::text_format_round_trips ... ok
+test shelf::tests::virtual_files_land_inside_the_shelf ... ok
+test todo::tests::title_keys_go_to_the_title_and_tab_switches_fields ... ok
+test todo::tests::time_field_takes_digits_in_order ... ok
+test todo::tests::time_mask_parses_and_validates ... ok
+test together::tests::bands_keep_the_half_sun_wide ... ok
+test todo::tests::wheel_scrolls_a_row_a_notch ... ok
+test together::tests::styles_round_trip ... ok
+test todo::tests::list_is_sorted_and_forms_add_and_edit ... ok
+test update::tests::versions ... ok
+test water::tests::a_snooze_absorbs_the_slots_it_spans ... ok
+test water::tests::bottle_empties_after_its_sips ... ok
+test notifications::tests::scenario_is_read_from_the_root ... ok
+test water::tests::moving_the_start_recounts_fired_slots ... ok
+test notifications::tests::reply_box_pairs_with_its_send_button ... ok
+test water::tests::reminders_fire_once_per_slot ... ok
+test water::tests::splits_the_goal_into_sips ... ok
+
+test result: ok. 137 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+
+running 4 tests
+test json::tests::round_trips_a_message ... ok
+test json::tests::reads_escapes_and_surrogates ... ok
+test json::tests::refuses_bad_input ... ok
+test base64::tests::round_trips ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 3 tests
+test look::tests::out_of_range_values_are_clamped ... ok
+test look::tests::looks_round_trip ... ok
+test look::tests::draws_a_solid_centre_for_a_dot_and_a_hollow_one_for_a_cross ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+
+== stderr
+   Compiling windows-link v0.2.1
+   Compiling windows-strings v0.5.1
+   Compiling windows-result v0.4.1
+   Compiling windows-threading v0.2.1
+   Compiling windows-core v0.62.2
+   Compiling windows-collections v0.3.2
+   Compiling windows-numerics v0.3.1
+   Compiling windows-future v0.3.2
+   Compiling windows v0.62.2
+   Compiling brim-addon v0.1.0 (X:\Projects\brim-tests\gateway\wt\current\addons\sdk)
+   Compiling brim-crosshair v0.1.0 (X:\Projects\brim-tests\gateway\wt\current\addons\crosshair)
+   Compiling brim v0.6.1 (X:\Projects\brim-tests\gateway\wt\current)
+    Finished `release` profile [optimized] target(s) in 7m 52s
+     Running unittests src\main.rs (X:\Projects\brim-tests\gateway\target\release\deps\brim-11d3b516287788d9.exe)
+     Running unittests src\lib.rs (X:\Projects\brim-tests\gateway\target\release\deps\brim_addon-dfb5c349c8ac8dab.exe)
+     Running unittests src\main.rs (X:\Projects\brim-tests\gateway\target\release\deps\brim_crosshair-4ffc67e8268e635e.exe)
+   Doc-tests brim_addon
+
