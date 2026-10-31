@@ -68,8 +68,19 @@ try {
   Get-Content X:\Projects\brim-tests\settings.baseline.txt | Where-Object { $_ -notmatch '^version=' } |
     Set-Content "$env:LOCALAPPDATA\Brim\settings.txt"
   Clear-Desktop
-  & { "Display set to 2560x1600 (code $script:display, 0 is fine)"; & X:\Projects\brim\bench\live\run.ps1 $Script $with } *> "$box\out.log"
-  $code = if ($?) { 0 } else { 1 }
+  # Tests that need PowerShell 7 (fake-phone, phone-test) run under the VM's pwsh 7.6.9, installed
+  # 2026-10-31; the others under Windows PowerShell, as on the PC.
+  $pwsh = 'C:\Program Files\PowerShell\7\pwsh.exe'
+  $text = Get-Content "X:\Projects\brim\bench\live\$Script" -Raw
+  $needs7 = $text -match 'PSVersion\.Major\s+-lt\s+[67]\b' -or $text -match '(?im)^\s*#requires\s+-version\s+[67]'
+  if ($needs7 -and (Test-Path $pwsh)) {
+    & { "Display set to 2560x1600 (code $script:display, 0 is fine); running under pwsh 7"
+        & $pwsh -NoProfile -ExecutionPolicy Bypass -File X:\Projects\brim\bench\live\run.ps1 $Script $with } *> "$box\out.log"
+    $code = if ($LASTEXITCODE) { 1 } else { 0 }
+  } else {
+    & { "Display set to 2560x1600 (code $script:display, 0 is fine)"; & X:\Projects\brim\bench\live\run.ps1 $Script $with } *> "$box\out.log"
+    $code = if ($?) { 0 } else { 1 }
+  }
 } catch {
   $_ | Out-String | Add-Content "$box\out.log"
 } finally {

@@ -33,6 +33,10 @@ In the VM none of that touches his desktop.
   - The 150% is set once for the `brim` user: `LogPixels`=144 and `Win8DpiScaling`=1 under
     `HKCU\Control Panel\Desktop`, then a restart.
   - A rebuilt VM needs that step again.
+- **PowerShell 7.6.9** (the PC's version) is installed, from Microsoft's MSI checked against its
+  published SHA-256 (2026-10-31, at Mehdi's OK). `vm-go.ps1` runs tests that need pwsh 7
+  (`fake-phone.ps1`, `phone-test.ps1`) under it, and the rest under Windows PowerShell. A rebuilt VM
+  needs it installed again.
 - **Memory:** the NAS has little to spare, so `vm-run.ps1` stops Mehdi's Android emulator
   container (`android`) for each run and starts it again afterwards. He chose that. Pass
   `-KeepAndroid` when a test needs the emulator too.
@@ -77,7 +81,7 @@ Run a release candidate in it before shipping.
 ## What still needs Mehdi's PC
 
 - Anything that needs his phone, his real notifications, Spotify, or another real app's media
-  session. The VM has none of them.
+  session. (The fake phone, `fake-phone.ps1`, does run in the VM.) The VM has none of them.
 - Multi-monitor checks, and other DPI settings. The VM has one 2560×1600 screen at 150%.
 - Perf numbers. The VM is too slow for them to mean anything.
 - Release checks (`ship.ps1`) and the signed MSIX install. The signing key never leaves his PC.
