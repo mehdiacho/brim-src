@@ -270,7 +270,10 @@ function Invoke-PcLive([hashtable]$Req, [hashtable]$Plan, [string]$Where, [strin
     if (Test-Path $vmOut) {
       foreach ($f in Get-ChildItem $vmOut -Recurse -File) {
         if ($script:PcCfg.UploadExt -notcontains $f.Extension.ToLowerInvariant()) { continue }
-        Copy-PcScrubbed $f.FullName (Join-Path $Stage ('vm\' + $f.FullName.Substring($vmOut.Length + 1)))
+        $rel = $f.FullName.Substring($vmOut.Length + 1)
+        # What vm-run.ps1 sent in (app icons, the stripped settings baseline) isn't a result.
+        if ($rel -match '^Projects\\(brim\\packaging|brim-tests)\\') { continue }
+        Copy-PcScrubbed $f.FullName (Join-Path $Stage ('vm\' + $rel))
       }
     }
     return $res
