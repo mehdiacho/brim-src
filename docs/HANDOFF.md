@@ -109,7 +109,7 @@ that one waits for the lock too. To restart Mehdi's Brim at the end, run
 | `history-test.ps1` | the Notifications page |
 | `gaps-test.ps1` | a shortcut-only test app (activator and icon from its Start menu shortcut), removal from the notification centre, the list kept across a restart, a reply from the page with an emoji; refuses to click if anything but its own toasts arrived |
 | `fake-phone.ps1 [-Exe path]` (pwsh 7; `qr-decode.js` reads the QR back) | the Android companion's Brim side on loopback: pairing window and QR, a pwsh "phone" that pairs, sends a notification, battery and media, the close button dismissing on the phone, refused pairings, and resume after a restart; shots in `bench\live\fake-phone\` |
-| `phone-test.ps1 [-Exe path] [-Adb path]` (pwsh 7; the app installed on a phone on adb) | the companion end to end on a real phone: `adb reverse` to a loopback Brim, pairing by link, notification access, a notification shown and dismissed on the phone by the close button, reconnect after a restart; clears the app's access and data afterwards; shots in `bench\live\phone\` |
+| `phone-test.ps1 [-Exe path] [-Adb path] [-Apk path] [-Serial s]` (pwsh 7; the debug app, `app.brim.companion.debug`, on a device on adb) | the companion end to end: `adb reverse` to a loopback Brim, pairing by link, notification access, a notification shown and dismissed on the phone by the close button, reconnect after a restart, a force-stop; clears only the debug app's access and data afterwards, never the everyday app; kills Mehdi's Brim and doesn't restart it, so run it where that's handled (the gateway does); shots in `bench\live\phone\` |
 | `bubble-test.ps1 -Style split\|below\|bell [-Hover x,y] [-Click x,y]` | how a new notification appears; burst contact sheets |
 | `latency-test.ps1` | ms from toast sent to Brim seeing it (Brim must already run with `BRIM_LOG`) |
 | `dnd-watch.ps1`, `dnd_dump.ps1`, `quiet-check.ps1` | Do Not Disturb state (read-only) |
@@ -237,6 +237,7 @@ Everything up to 0.5.0 is merged into phase3. `git branch --no-merged phase3` li
   - the Add-ons page and the crosshair;
   - emoji replies.
 - **Android companion:**
+  - Never run a phone job pinned to a commit before dcfd20f: those scripts `pm clear` the everyday app.
   - The first real pairing needs a firewall OK for private networks.
   - The newer AndroidX, junit and the Google code scanner need an OK to download.
   - Stages 2 and 3 are planned in `docs/notes/android-companion.md`.
