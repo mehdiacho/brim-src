@@ -1,7 +1,7 @@
 # The Android companion end to end, with Mehdi's phone over wireless adb (docs/notes/android-companion.md).
 # - A test Brim listens on 127.0.0.1 only, and `adb reverse` carries the phone's own 127.0.0.1 to it,
 #   so the firewall never asks and nothing listens on the LAN.
-# - The app (app.brim.companion, installed beforehand) opens the pairing link the way the camera
+# - The app's debug build (app.brim.companion.debug, installed beforehand) opens the pairing link the way the camera
 #   would and pairs, then gets notification access.
 # - A notification posted on the phone shows as a toast; its close button clears it on the phone.
 # - After Brim restarts, the phone reconnects by itself.
@@ -40,7 +40,9 @@ public static class P {
 }
 '@
 [P]::SetProcessDPIAware() | Out-Null
-$pkg = 'app.brim.companion'; $listener = "$pkg/$pkg.NotifyService"
+# The debug build: its own package beside the everyday app, so this test's `pm clear` can't cost the
+# phone its real pairing. Its classes keep the app's namespace, so activities are named in full.
+$pkg = 'app.brim.companion.debug'; $cls = 'app.brim.companion'; $listener = "$pkg/$cls.NotifyService"
 # Mehdi's settings are only read, as the starting point for the test's own.
 $original = Get-Content "$env:LOCALAPPDATA\Brim\settings.txt" -Raw
 $data = Join-Path ([IO.Path]::GetTempPath()) "brim-phone-test-$PID"
@@ -112,8 +114,11 @@ function tap_text($pattern) {
   for ($i = 0; $i -lt 10; $i++) {
     adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS | Out-Null
     adb shell uiautomator dump /data/local/tmp/brim-ui.xml | Out-Null
-    $xml = [xml](adb shell cat /data/local/tmp/brim-ui.xml)
-    $wait = $xml.SelectNodes('//node') | Where-Object { $_.'resource-id' -eq 'android:id/aerr_wait' } | Select-Object -First 1
+    # A busy emulator can fail the dump and leave no file: look again rather than stop the test.
+    $raw = adb shell cat /data/local/tmp/brim-ui.xml
+    if ($raw -notmatch '<hierarchy') { Start-Sleep -Seconds 2; continue }
+    $xml = [xml]$raw
+    $wait =$xml.SelectNodes('//node') | Where-Object { $_.'resource-id' -eq 'android:id/aerr_wait' } | Select-Object -First 1
     if ($wait -and $wait.bounds -match '\[(\d+),(\d+)\]\[(\d+),(\d+)\]') {
       adb shell input tap ([int](([int]$Matches[1] + [int]$Matches[3]) / 2)) ([int](([int]$Matches[2] + [int]$Matches[4]) / 2)) | Out-Null
       Start-Sleep -Milliseconds 800
@@ -139,6 +144,8 @@ function on_phone { (adb shell cmd notification list) -match '\|brimtest\|' }
 if ($Apk) {
   "installing $Apk (tap Install on the phone if it asks)"
   $r = adb install -r $Apk
+  # Each CI run signs debug builds with its own throwaway key. Only the test build is ever removed.
+  if ($r -match 'INSTALL_FAILED_UPDATE_INCOMPATIBLE') { adb uninstall $pkg | Out-Null; $r = adb install -r $Apk }
   if ($r -notmatch 'Success') { throw "the app didn't install: $r" }
 }
 if ((adb shell pm list packages $pkg) -notmatch [regex]::Escape("package:$pkg")) { throw "$pkg isn't installed on the phone" }
@@ -194,24 +201,43 @@ try {
   launch
   check "after a restart Brim listens again" (wait_log 'companion: listening on 127\.0\.0\.1' 5)
   # The app backs off up to a minute between tries; reopening it makes it try at once.
-  adb shell am start -n "$pkg/.MainActivity" | Out-Null
+  adb shell am start -n "$pkg/$cls.MainActivity" | Out-Null
   check "the phone reconnects" (wait_log 'companion: connected' 70)
   Start-Sleep -Milliseconds 1500
   phone_shot 'app-reconnected'
   shot (window 'BrimWindow') 'reconnected'
   check "Brim is still running" (-not $script:proc.HasExited)
 
+  # What a phone's cleaner does (HyperOS's OneKeyClean, SwipeUpClean): the pairing has to outlive it.
+  'Force-stopped by the phone'
+  $phonesBefore = @((Get-Content $store) -match '^phone=').Count
+  $script:logStart = (Get-Item $logFile).Length
+  adb shell am force-stop $pkg | Out-Null
+  check "Brim sees the link drop" (wait_log 'companion: .*closed' 15)
+  # Not a pass or fail: says whether anything brings it back before the app is opened.
+  Start-Sleep -Seconds 20
+  "       on its own after 20 s: connected=$((logged) -match 'companion: connected') listener=$([bool](listening))"
+  # Android may already have brought it back (stock does; HyperOS may not), so an earlier line counts.
+  adb shell am start -n "$pkg/$cls.MainActivity" | Out-Null
+  check "it's connected once the app is open, with no new pairing" (wait_log 'companion: connected' 30)
+  check "Brim still has the same one phone" (@((Get-Content $store) -match '^phone=').Count -eq $phonesBefore)
+  $bound = $false
+  for ($i = 0; $i -lt 40 -and -not $bound; $i++) { $bound = [bool](listening); if (-not $bound) { Start-Sleep -Milliseconds 500 } }
+  check "the notification listener comes back" $bound
+  phone_shot 'app-after-force-stop'
+  check "Brim is still running" (-not $script:proc.HasExited)
+
   'Stage 2'
   $script:logStart = (Get-Item $logFile).Length
   test_settings "phone_clipboard=1`n"
   launch
-  adb shell am start -n "$pkg/.MainActivity" | Out-Null
+  adb shell am start -n "$pkg/$cls.MainActivity" | Out-Null
   check "the phone reconnects with Share clipboard on" (wait_log 'companion: connected' 70)
   Start-Sleep -Milliseconds 1500
   phone_shot 'app-stage2'
   # Text shared from any app to "Send to PC".
   $fromPhone = "brim phone test $(Get-Random -Maximum 100000)"
-  adb shell am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "'$fromPhone'" -n "$pkg/.ShareActivity" | Out-Null
+  adb shell am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "'$fromPhone'" -n "$pkg/$cls.ShareActivity" | Out-Null
   check "shared text reaches Brim" (wait_log 'companion: clip from the phone' 10)
   Start-Sleep -Milliseconds 800
   check "and lands on the PC's clipboard" ((Get-Clipboard -Raw) -eq $fromPhone)
@@ -236,14 +262,14 @@ try {
   $script:logStart = (Get-Item $logFile).Length
   $via = $null
   if ($id) {
-    adb shell am start -a android.intent.action.SEND -t application/octet-stream --grant-read-uri-permission --eu android.intent.extra.STREAM "content://media/external/file/$id" -n "$pkg/.ShareActivity" | Out-Null
+    adb shell am start -a android.intent.action.SEND -t application/octet-stream --grant-read-uri-permission --eu android.intent.extra.STREAM "content://media/external/file/$id" -n "$pkg/$cls.ShareActivity" | Out-Null
     if (wait_log 'companion: file \d+ coming' 8) { $via = 'a media-store URI' }
   }
   if (-not $via) {
     adb push $local /data/local/tmp/brim-phone-test.bin | Out-Null
     adb shell chmod 644 /data/local/tmp/brim-phone-test.bin | Out-Null
     adb shell run-as $pkg cp /data/local/tmp/brim-phone-test.bin files/brim-phone-test.bin | Out-Null
-    adb shell am start -a android.intent.action.SEND -t application/octet-stream --eu android.intent.extra.STREAM "file:///data/user/0/$pkg/files/brim-phone-test.bin" -n "$pkg/.ShareActivity" | Out-Null
+    adb shell am start -a android.intent.action.SEND -t application/octet-stream --eu android.intent.extra.STREAM "file:///data/user/0/$pkg/files/brim-phone-test.bin" -n "$pkg/$cls.ShareActivity" | Out-Null
     if (wait_log 'companion: file \d+ coming' 8) { $via = "the app's own folder (run-as)" }
   }
   Start-Sleep -Milliseconds 800
@@ -260,7 +286,7 @@ try {
   }
 
   # The app's own screen shows Brim's settings (#56): open Notch, flip Flared ears, see it land.
-  adb shell am start -n "$pkg/.MainActivity" | Out-Null
+  adb shell am start -n "$pkg/$cls.MainActivity" | Out-Null
   check "the app's screen asks Brim for its settings" (wait_log 'companion: settings asked for' 10)
   $earsBefore = [regex]::Match((Get-Content $settings -Raw), '(?m)^ears=(\d)').Groups[1].Value
   check "the Notch section opens" (tap_text '(^|\s)Notch$')
@@ -272,6 +298,7 @@ try {
   check "Brim is still running" (-not $script:proc.HasExited)
 } finally {
   adb shell cmd notification disallow_listener $listener | Out-Null
+  if ($pkg -notlike '*.debug') { throw "won't clear ${pkg}: only the test build" }
   adb shell pm clear $pkg | Out-Null
   if ($port) { adb reverse --remove "tcp:$port" | Out-Null }
   Get-Process brim -ErrorAction SilentlyContinue | Stop-Process -Force

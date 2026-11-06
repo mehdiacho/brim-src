@@ -104,9 +104,13 @@ struct State {
     keys: BTreeMap<u32, (PublicKey, String)>,
     /// "Share clipboard" is on.
     clip: bool,
+    /// `companion.txt` lines that couldn't be decrypted today. Saved back as they were: a phone
+    /// isn't dropped for good because Windows wouldn't read its key once.
+    unread: Vec<String>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
+    unread: Vec::new(),
     me: None,
     phones: Vec::new(),
     primary: None,
@@ -183,11 +187,12 @@ fn event(e: Event) {
 
 /// At start-up: read the store, and listen if a phone is paired. With none, nothing runs.
 pub fn start() {
-    let (me, phones, primary) = load();
+    let stored = load();
     let mut s = STATE.lock().unwrap();
-    s.me = me.map(Arc::new);
-    s.phones = phones;
-    s.primary = primary;
+    s.me = stored.me.map(Arc::new);
+    s.phones = stored.phones;
+    s.primary = stored.primary;
+    s.unread = stored.unread;
     if s.me.is_some() && !s.phones.is_empty() {
         listen(&mut s);
     }
@@ -203,9 +208,18 @@ pub fn start() {
 pub fn begin_pairing() -> Option<String> {
     let mut s = STATE.lock().unwrap();
     if s.me.is_none() {
-        let key = KeyPair::generate().ok()?;
-        s.me = Some(Arc::new(key));
-        save(&s);
+        // Ask again before making a new key: a new one would strand every phone already paired.
+        let stored = load();
+        if stored.me.is_some() {
+            s.me = stored.me.map(Arc::new);
+            s.phones = stored.phones;
+            s.primary = stored.primary;
+            s.unread = stored.unread;
+        } else {
+            keep_a_copy(&s);
+            s.me = Some(Arc::new(KeyPair::generate().ok()?));
+            save(&s);
+        }
     }
     let mut secret = [0u8; 16];
     crypto::random(&mut secret);
@@ -235,6 +249,7 @@ pub fn end_pairing() {
 pub fn forget() {
     let mut s = STATE.lock().unwrap();
     s.phones.clear();
+    s.unread.clear();
     s.primary = None;
     s.pairing = None;
     save(&s);
@@ -978,46 +993,83 @@ impl Drop for Registration {
 }
 
 /// `companion.txt`: Brim's private key (DPAPI-sealed) and the paired phones.
-fn load() -> (Option<KeyPair>, Vec<Phone>, Option<PublicKey>) {
-    let pairs = crate::util::load_pairs(FILE);
+fn load() -> Stored {
+    parse_store(&crate::util::load_pairs(FILE), &|sealed| crypto::unprotect(sealed).ok())
+}
+
+/// What `companion.txt` holds.
+struct Stored {
+    me: Option<KeyPair>,
+    phones: Vec<Phone>,
+    primary: Option<PublicKey>,
+    /// Phone lines that couldn't be read, word for word, so saving doesn't lose them.
+    unread: Vec<String>,
+}
+
+fn parse_store(pairs: &[(String, String)], unprotect: &dyn Fn(&[u8]) -> Option<Vec<u8>>) -> Stored {
     let me = pairs
         .iter()
         .find(|(k, _)| k == "key")
         .and_then(|(_, v)| unb64(v))
-        .and_then(|sealed| crypto::unprotect(&sealed).ok())
+        .and_then(|sealed| unprotect(&sealed))
         .and_then(|bytes| KeyPair::from_private(&bytes).ok());
-    let phones = pairs
-        .iter()
-        .filter(|(k, _)| k == "phone")
-        .filter_map(|(_, v)| {
+    let (mut phones, mut unread) = (Vec::new(), Vec::new());
+    for (_, v) in pairs.iter().filter(|(k, _)| k == "phone") {
+        let phone = (|| {
             let mut parts = v.splitn(3, ' ');
             let id: PublicKey = unb64(parts.next()?)?.try_into().ok()?;
             let sealed = unb64(parts.next()?)?;
-            let pair_key: [u8; 32] = crypto::unprotect(&sealed).ok()?.try_into().ok()?;
+            let pair_key: [u8; 32] = unprotect(&sealed)?.try_into().ok()?;
             Some(Phone { id, pair_key, name: parts.next().unwrap_or("Phone").to_string() })
-        })
-        .collect();
+        })();
+        match phone {
+            Some(p) => phones.push(p),
+            None => {
+                log("companion: a paired phone's key couldn't be read; keeping it");
+                unread.push(v.clone());
+            }
+        }
+    }
     let primary = pairs.iter().find(|(k, _)| k == "primary").and_then(|(_, v)| unb64(v)).and_then(|v| v.try_into().ok());
-    (me, phones, primary)
+    Stored { me, phones, primary, unread }
 }
 
-fn save(s: &State) {
+/// Before Brim replaces a key it couldn't read: a copy of the file, in case Windows can read it later.
+fn keep_a_copy(s: &State) {
+    if s.unread.is_empty() && crate::util::load_pairs(FILE).iter().all(|(k, _)| k != "key") {
+        return;
+    }
+    let dir = crate::util::data_dir();
+    if let Err(e) = std::fs::copy(dir.join(FILE), dir.join("companion.unreadable.txt")) {
+        log(format!("companion: couldn't keep a copy of the store: {e}"));
+    }
+}
+
+/// Writes everything or nothing: a key that won't encrypt today mustn't cost a phone its pairing.
+fn store_text(s: &State, protect: &dyn Fn(&[u8]) -> Option<Vec<u8>>) -> Option<String> {
     let mut text = String::from("# Brim companion. The keys are encrypted for this Windows user (DPAPI).\n");
-    if let Some(me) = &s.me
-        && let Ok(private) = me.private_bytes()
-        && let Ok(sealed) = crypto::protect(&private)
-    {
+    if let Some(me) = &s.me {
+        let sealed = protect(&me.private_bytes().ok()?)?;
         text.push_str(&format!("key={}\n", b64(&sealed)));
     }
     for p in &s.phones {
-        if let Ok(sealed) = crypto::protect(&p.pair_key) {
-            text.push_str(&format!("phone={} {} {}\n", b64(&p.id), b64(&sealed), p.name.replace(['\r', '\n'], " ")));
-        }
+        let sealed = protect(&p.pair_key)?;
+        text.push_str(&format!("phone={} {} {}\n", b64(&p.id), b64(&sealed), p.name.replace(['\r', '\n'], " ")));
+    }
+    for line in &s.unread {
+        text.push_str(&format!("phone={line}\n"));
     }
     if let Some(primary) = s.primary {
         text.push_str(&format!("primary={}\n", b64(&primary)));
     }
-    crate::util::save_text(FILE, &text);
+    Some(text)
+}
+
+fn save(s: &State) {
+    match store_text(s, &|plain| crypto::protect(plain).ok()) {
+        Some(text) => crate::util::save_text(FILE, &text),
+        None => log("companion: couldn't encrypt the store; left the file as it was"),
+    }
 }
 
 #[cfg(test)]
@@ -1032,6 +1084,56 @@ mod tests {
             assert_ne!(toast_id(&a, key), toast_id(&b, key));
         }
         assert_ne!(toast_id(&a, "a"), toast_id(&a, "b"));
+    }
+
+    /// A stand-in for DPAPI that fails on demand.
+    fn sealed(b: &[u8]) -> Vec<u8> {
+        let mut v = b"ok".to_vec();
+        v.extend_from_slice(b);
+        v
+    }
+
+    fn opened(b: &[u8]) -> Option<Vec<u8>> {
+        b.strip_prefix(b"ok").map(<[u8]>::to_vec)
+    }
+
+    #[test]
+    fn a_phone_that_cannot_be_read_survives_a_save() {
+        let id = [7u8; 64];
+        let good = format!("{} {} Redmi", b64(&id), b64(&sealed(&[9u8; 32])));
+        let bad = format!("{} {} Pixel", b64(&[8u8; 64]), b64(b"xxunreadable"));
+        let pairs = vec![("phone".to_string(), good), ("phone".to_string(), bad.clone())];
+
+        let stored = parse_store(&pairs, &opened);
+        assert_eq!(stored.phones.len(), 1);
+        assert_eq!(stored.phones[0].name, "Redmi");
+        assert_eq!(stored.unread, vec![bad.clone()]);
+
+        let state = State { phones: stored.phones, unread: stored.unread, ..empty_state() };
+        let text = store_text(&state, &|p| Some(sealed(p))).unwrap();
+        assert!(text.contains(&format!("phone={bad}\n")), "the unread line is saved word for word");
+        assert_eq!(text.matches("phone=").count(), 2);
+    }
+
+    #[test]
+    fn a_key_that_will_not_encrypt_leaves_the_file_alone() {
+        let phone = Phone { id: [7u8; 64], name: "Redmi".into(), pair_key: [9u8; 32] };
+        let state = State { phones: vec![phone], ..empty_state() };
+        assert!(store_text(&state, &|_| None).is_none());
+    }
+
+    fn empty_state() -> State {
+        State {
+            unread: Vec::new(),
+            me: None,
+            phones: Vec::new(),
+            primary: None,
+            pairing: None,
+            listening: None,
+            links: Vec::new(),
+            keys: BTreeMap::new(),
+            clip: false,
+        }
     }
 
     #[test]

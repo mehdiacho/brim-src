@@ -25,13 +25,13 @@ if (-not (Test-Path $Adb)) { $Adb = 'X:\ai.tools\bin\platform-tools\adb.exe' }
 if (-not $env:BRIM_LIVE_HELD) { throw 'Run live tests through bench\live\run.ps1, which makes them take turns.' }
 if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'notch-spike-test.ps1 needs PowerShell 7 (pwsh).' }
 $ErrorActionPreference = 'Stop'
-$pkg = 'app.brim.companion'; $listener = "$pkg/$pkg.NotifyService"; $a11y = "$pkg/$pkg.SpikeAccessibility"
+$pkg = 'app.brim.companion.debug'; $cls = 'app.brim.companion'; $listener = "$pkg/$cls.NotifyService"; $a11y = "$pkg/$cls.SpikeAccessibility"
 $device = if ($Serial) { @('-s', $Serial) } else { @() }
 function adb { & $Adb @device @args 2>&1 | Out-String }
 $out = "$PSScriptRoot\notch-spike"; New-Item -ItemType Directory $out -Force | Out-Null
 function phone_shot($name) { & $Adb @device exec-out screencap -p > "$out\$name.png" }
 function spike_log { adb shell run-as $pkg cat files/notch-spike.log }
-function spike($on) { adb shell am broadcast -a "$pkg.NOTCH_SPIKE" -n "$pkg/.SpikeReceiver" --ez on $(if ($on) { 'true' } else { 'false' }) | Out-Null }
+function spike($on) { adb shell am broadcast -a "$cls.NOTCH_SPIKE" -n "$pkg/$cls.SpikeReceiver" --ez on $(if ($on) { 'true' } else { 'false' }) | Out-Null }
 function shade_open { (adb shell dumpsys window) -match 'mCurrentFocus=.*(NotificationShade|StatusBar)' }
 $script:answers = [ordered]@{}
 function answer($q, $a) { $script:answers[$q] = $a; "  $q`: $a" }
@@ -49,7 +49,7 @@ try {
   adb shell run-as $pkg rm -f files/notch-spike.log | Out-Null
   adb shell cmd notification allow_listener $listener | Out-Null
   adb shell appops set $pkg SYSTEM_ALERT_WINDOW allow | Out-Null
-  adb shell am start -n "$pkg/.MainActivity" | Out-Null
+  adb shell am start -n "$pkg/$cls.MainActivity" | Out-Null
   Start-Sleep -Seconds 3
   adb shell input keyevent KEYCODE_HOME | Out-Null
   Start-Sleep -Seconds 1
