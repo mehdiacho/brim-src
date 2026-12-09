@@ -17,7 +17,7 @@ use windows::core::{HSTRING, PCWSTR, PWSTR, h, w};
 use crate::modules::{Face, Module, Prefs, bright, dim, glyph};
 use crate::util::{from_wide, log};
 
-const USER_AGENT: &str = "Brim/0.1 (Windows notch; mehdiacho.tech/brim)";
+const USER_AGENT: &str = "Brim/0.1 (Windows notch; mehdiacho.dev/brim)";
 const CALENDAR_EVERY: Duration = Duration::from_secs(15 * 60);
 const WEATHER_EVERY: Duration = Duration::from_secs(30 * 60);
 /// After a failed fetch, try again this much sooner.

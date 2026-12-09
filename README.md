@@ -16,7 +16,7 @@ An optional mascot can sit in the idle notch.
 
 This repo holds the source. Builds and the download page are in the public
 [`mehdiacho/brim`](https://github.com/mehdiacho/brim) repo, served at
-<https://mehdiacho.tech/brim/>.
+<https://mehdiacho.dev/brim/>.
 
 ## Status
 

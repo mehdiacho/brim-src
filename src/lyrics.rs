@@ -11,7 +11,7 @@ use crate::app::WM_LYRICS;
 use crate::media::SHARED;
 use crate::util::{log, post};
 
-const USER_AGENT: &str = "Brim/0.1 (Windows notch; mehdiacho.tech/brim)";
+const USER_AGENT: &str = "Brim/0.1 (Windows notch; mehdiacho.dev/brim)";
 
 #[derive(Clone, Debug)]
 pub struct Lyrics {
