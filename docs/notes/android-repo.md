@@ -180,7 +180,7 @@ runner.
     everyone, one of these is needed (asked in #49):
     - make `brim-android` public, or
     - keep it private and copy each APK to a public place as well: a public releases-only
-      repository, or the site (`mehdiacho.tech/brim`).
+      repository, or the site (`mehdiacho.dev/brim`).
   - Play, F-Droid or both are still open (#40). A Play listing would use the `play` flavour's AAB.
 - **Issues and the board:** new Android issues go on `brim-android`, and the Brim Dev project
   (number 4) takes items from both repositories. Existing open `android` issues can move with

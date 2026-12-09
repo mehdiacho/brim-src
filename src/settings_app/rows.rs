@@ -347,7 +347,7 @@ pub fn rows(section: Section, v: &Snapshot) -> Vec<Row> {
         Section::About => vec![
             group("Brim"),
             Row::Info { icon: "\u{E946}", label: format!("Brim {} · beta", env!("CARGO_PKG_VERSION")), note: "A living notch for Windows. Free and open source (MIT).".into() },
-            button(ID_ABOUT, "\u{E774}", "Website", "mehdiacho.tech/brim", "Open"),
+            button(ID_ABOUT, "\u{E774}", "Website", "mehdiacho.dev/brim", "Open"),
             group("Feedback"),
             button(ID_FEEDBACK, "\u{ED15}", "Send feedback", "Goes straight to Mehdi, with your Brim version and Windows build", "Write…"),
         ],

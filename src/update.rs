@@ -28,7 +28,7 @@ use crate::app::WM_UPDATE;
 use crate::util::{self, log, post_with};
 
 pub const FEED: &str = "https://github.com/mehdiacho/brim/releases/latest/download/latest.json";
-pub const PAGE: &str = "https://mehdiacho.tech/brim/";
+pub const PAGE: &str = "https://mehdiacho.dev/brim/";
 const USER_AGENT: &str = concat!("Brim/", env!("CARGO_PKG_VERSION"), " (updater)");
 const FIRST_CHECK: Duration = Duration::from_secs(30);
 const INTERVAL: Duration = Duration::from_secs(6 * 3600);

@@ -20,7 +20,7 @@ output in `X:\Soft\NusaSetup\look\`. Never copy Nusa's code or art.
 |---|---|
 | Source (private) | `X:\Projects\brim`, GitHub `mehdiacho/brim-src` |
 | Working branch | `phase3` (master is fast-forwarded to it at each release) |
-| Site and releases (public) | `X:\Projects\brim-public`, GitHub `mehdiacho/brim`, served at <https://mehdiacho.tech/brim/> |
+| Site and releases (public) | `X:\Projects\brim-public`, GitHub `mehdiacho/brim`, served at <https://mehdiacho.dev/brim/> |
 | Update feed the app polls | `https://github.com/mehdiacho/brim/releases/latest/download/latest.json` |
 | Feedback Worker | `feedback/` in this repo; Cloudflare Worker `brim-feedback`. Each message becomes an issue labelled `feedback` in the project's Feedback column; screenshots on branch `feedback-assets`. Its GitHub token is the Worker secret `GH_TOKEN` |
 | Signing key | `%USERPROFILE%\.secrets\brim-signing.pfx` + `brim-signing.password.txt`. Never in a repo. Public cert: `packaging\Brim.cer` (`CN=Mehdi Acho`, valid to 2031-10-23) |

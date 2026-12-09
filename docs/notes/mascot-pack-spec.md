@@ -16,7 +16,7 @@ Brim shows exactly one group at a time by setting `display` to `inline` or `none
 the document into the pill at (CX − 62, 0) with the pill's height, scaled by h/22.
 
 ## Manifest
-`https://mehdiacho.tech/brim/mascots/index.json`, served from the public repo
+`https://mehdiacho.dev/brim/mascots/index.json`, served from the public repo
 (`mehdiacho/brim`, folder `mascots/`):
 
 ```json
